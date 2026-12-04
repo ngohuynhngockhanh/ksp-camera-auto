@@ -59,10 +59,34 @@
     .sidebar { display: flex; }
   }
 
+  .sidebar-brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+    min-height: calc(var(--topbar-h) + var(--safe-top));
+  }
+  .sidebar-brand-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 0.95rem;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
   .sidebar-collapsed { --sidebar-w: 64px; }
   .sidebar-collapsed .nav-label,
   .sidebar-collapsed .nav-section-title,
   .sidebar-collapsed .brand-text { display: none; }
+
+  @media (max-width: 480px) {
+    .logout-link .logout-text { display: none; }
+    .topbar { padding-inline: var(--space-3); gap: 6px; }
+  }
 
   .nav-section-title {
     padding: var(--space-3) var(--space-3) var(--space-1);

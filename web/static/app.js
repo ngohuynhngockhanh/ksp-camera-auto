@@ -22,17 +22,17 @@ const ICONS = {
 // hàng loạt / Kết quả live on one page (#cameras) so users don't have to
 // jump tabs mid-workflow.
 const NAV_ITEMS = [
-  { hash: 'dashboard', label: 'Tổng quan', short: 'Tổng quan', icon: ICONS.home, bottom: true },
-  { hash: 'scan', label: 'Quét mạng', short: 'Quét', icon: ICONS.radar, bottom: true },
-  { hash: 'cameras', label: 'Kho camera', short: 'Camera', icon: ICONS.camera, bottom: true },
-  { hash: 'review', label: 'Xem lại', short: 'Xem lại', icon: ICONS.radar, bottom: true },
-  { hash: 'shinobi', label: 'Shinobi NVR', short: 'Shinobi', icon: ICONS.video, bottom: false },
-  { hash: 'redbida', label: 'RedBida / OTA', short: 'RedBida', icon: ICONS.settings, bottom: false },
-  // bottom: false — mobile bottom nav stays at 4 items + Menu so it doesn't
-  // get crowded; import (an occasional setup action, unlike the other four
-  // which are used every visit) is reachable from the sidebar and the drawer.
-  { hash: 'import', label: 'Nhập Shinobi', short: 'Nhập', icon: ICONS.upload, bottom: false },
-  { hash: 'help', label: 'Trợ giúp', short: 'Trợ giúp', icon: ICONS.help, bottom: false },
+  { group: 'Vận hành', hash: 'dashboard', label: 'Tổng quan', short: 'Tổng quan', icon: ICONS.home, bottom: true },
+  { group: 'Vận hành', hash: 'cameras', label: 'Kho camera', short: 'Camera', icon: ICONS.camera, bottom: true },
+  { group: 'Vận hành', hash: 'review', label: 'Xem lại', short: 'Xem lại', icon: ICONS.video, bottom: true },
+  { group: 'Vận hành', hash: 'scan', label: 'Quét mạng', short: 'Quét', icon: ICONS.radar, bottom: true },
+  { group: 'NVR & Tự động', hash: 'nvr', label: 'Đầu ghi NVR', short: 'Đầu ghi', icon: ICONS.camera, bottom: false },
+  { group: 'NVR & Tự động', hash: 'shinobi', label: 'Shinobi NVR', short: 'Shinobi', icon: ICONS.video, bottom: false },
+  { group: 'NVR & Tự động', hash: 'import', label: 'Nhập Shinobi', short: 'Nhập', icon: ICONS.upload, bottom: false },
+  { group: 'NVR & Tự động', hash: 'automation', label: 'Tự động hóa', short: 'Tự động', icon: ICONS.settings, bottom: false },
+  { group: 'Cấu hình', hash: 'redbida', label: 'RedBida / OTA', short: 'RedBida', icon: ICONS.settings, bottom: false },
+  { group: 'Cấu hình', hash: 'system', label: 'Hệ thống', short: 'Hệ thống', icon: ICONS.settings, bottom: false },
+  { group: 'Cấu hình', hash: 'help', label: 'Trợ giúp', short: 'Trợ giúp', icon: ICONS.help, bottom: false },
 ];
 // Old bookmarks/links to the now-merged or renamed tabs still land somewhere
 // sensible. 'cameras/devices' was split: per-camera config moved to the camera
@@ -40,6 +40,11 @@ const NAV_ITEMS = [
 const HASH_ALIASES = {
   bulk: 'cameras/bulk',
   results: 'cameras/results',
+  nvr: 'cameras/nvr',
+  automation: 'cameras/scheduler',
+  'automation/scheduler': 'cameras/scheduler',
+  'automation/anti-a': 'cameras/anti-a',
+  'automation/traffic': 'cameras/traffic',
   'cameras/devices': 'cameras/nvr',
 };
 const CAMERA_TASKS = ['list', 'bulk', 'nvr', 'anti-a', 'traffic', 'scheduler', 'results'];
@@ -284,6 +289,7 @@ function setRoute() {
   closeDrawer();
   if (hash === 'cameras') renderCameraTask();
   if (hash === 'dashboard') renderDashboard();
+  if (hash === 'system' && window.__kspSystem?.show) window.__kspSystem.show();
   if (hash === 'shinobi') renderShinobiView();
   if (hash === 'redbida') {
     if (window.redbidaOnShow) window.redbidaOnShow();
@@ -301,21 +307,25 @@ function goto(hash) { location.hash = '#' + hash; }
 
 /* ---------- nav rendering (sidebar / bottom-nav / drawer) ---------- */
 
-// appRole gates the UI: a "viewer" login only sees the "Xem lại" (review) view.
-let appRole = 'admin';
+// appRole gates the UI fail-closed until /api/config returns.
+let appRole = null;
 let appRedbidaEnabled = false;
 function navItems() {
-  if (appRole === 'viewer') return NAV_ITEMS.filter(n => n.hash === 'review');
+  if (appRole !== 'admin') return NAV_ITEMS.filter(n => n.hash === 'review');
   return NAV_ITEMS.filter(n => n.hash !== 'redbida' || appRedbidaEnabled);
 }
 
 function buildNav() {
   const items = navItems();
   const sidebar = document.getElementById('sidebar-nav');
-  sidebar.innerHTML = items.map(n => `
-    <a class="nav-link" href="#${n.hash}" data-nav-hash="${n.hash}">
-      ${n.icon}<span>${n.label}</span>
-    </a>`).join('');
+  let lastGroup = '';
+  sidebar.innerHTML = items.map(n => {
+    const hdr = (n.group && n.group !== lastGroup)
+      ? `<div class="nav-section-title">${escapeHtml(n.group)}</div>`
+      : '';
+    lastGroup = n.group || lastGroup;
+    return `${hdr}<a class="nav-link" href="#${n.hash}" data-nav-hash="${n.hash}">${n.icon}<span class="nav-label">${n.label}</span></a>`;
+  }).join('');
 
   const bottomnav = document.getElementById('bottomnav');
   bottomnav.innerHTML = items.filter(n => n.bottom !== false).map(n => `
@@ -325,13 +335,11 @@ function buildNav() {
   `;
 
   const drawer = document.getElementById('drawer-nav');
-  // Anything not in the bottom nav (bottom: false) still needs a way in on
-  // mobile — list it here so it isn't stranded.
   drawer.innerHTML = items.filter(n => n.bottom === false).map(n => `
     <a class="drawer-item" href="#${n.hash}" data-nav-hash="${n.hash}">${n.icon}<span>${n.label}</span></a>
   `).join('') + `
     <button class="drawer-item" id="drawer-theme-btn" type="button">${ICONS.moon}<span>Đổi giao diện sáng/tối</span></button>
-    <a class="drawer-item" href="/logout">${ICONS.logout}<span>Đăng xuất</span></a>
+    <a class="drawer-item logout-link" href="${new URL('logout', document.baseURI).toString()}">${ICONS.logout}<span>Đăng xuất</span></a>
   `;
 }
 
@@ -360,24 +368,19 @@ function toggleTheme() { setTheme(effectiveTheme() === 'dark' ? 'light' : 'dark'
 /* ---------- dashboard ---------- */
 
 function renderDashboard() {
-  document.getElementById('stat-total').textContent = cameras.length;
-  document.getElementById('stat-dahua').textContent = cameras.filter(c => c.vendor === 'dahua').length;
-  document.getElementById('stat-hik').textContent = cameras.filter(c => c.vendor === 'hikvision').length;
-  const lastEl = document.getElementById('stat-lastrun');
-  const recentEl = document.getElementById('dash-recent');
-  if (!lastRun) {
-    lastEl.textContent = '–';
-    lastEl.className = 'stat-value';
-    recentEl.textContent = 'Chưa có hoạt động nào trong phiên này.';
-    recentEl.className = 'muted';
+  window.__kspBootState = Object.assign(window.__kspBootState || {}, {
+    role: appRole, redbidaEnabled: appRedbidaEnabled, cameras, lastRun,
+  });
+  if (window.__kspDashboard?.render) {
+    window.__kspDashboard.render({ cameras, lastRun });
     return;
   }
-  lastEl.textContent = `${lastRun.ok} OK / ${lastRun.fail} lỗi`;
-  lastEl.className = 'stat-value ' + (lastRun.fail ? 'fail' : 'ok');
-  const label = lastRun.type === 'password' ? 'Đổi mật khẩu' : 'Áp dụng cấu hình';
-  recentEl.innerHTML = `${escapeHtml(label)} lúc ${escapeHtml(lastRun.time)} — ${lastRun.total} camera: ` +
-    `<span style="color:var(--success)">${lastRun.ok} thành công</span>` +
-    (lastRun.fail ? `, <span style="color:var(--danger)">${lastRun.fail} lỗi</span>` : '.');
+  const totalEl = document.getElementById('stat-total');
+  const dahuaEl = document.getElementById('stat-dahua');
+  const hikEl = document.getElementById('stat-hik');
+  if (totalEl) totalEl.textContent = cameras.length;
+  if (dahuaEl) dahuaEl.textContent = cameras.filter(c => c.vendor === 'dahua').length;
+  if (hikEl) hikEl.textContent = cameras.filter(c => c.vendor === 'hikvision').length;
 }
 
 /* ---------- cameras table ---------- */
@@ -3932,17 +3935,38 @@ function wireShinobiTabEvents() {
 /* ---------- init ---------- */
 
 async function init() {
-  // Learn the session role first so the nav/views can be gated for a viewer.
+  // Learn the session role first fail-closed so the nav/views can be gated for a viewer.
   try {
     const cfg = await api('/api/config');
-    if (cfg && cfg.role) appRole = cfg.role;
+    appRole = (cfg && cfg.role === 'admin') ? 'admin' : 'viewer';
     appRedbidaEnabled = cfg?.redbidaEnabled === true;
-  } catch (e) { /* keep optional surfaces disabled */ }
+  } catch (e) {
+    appRole = 'viewer';
+    appRedbidaEnabled = false;
+  }
+  window.__kspBootState = Object.assign(window.__kspBootState || {}, {
+    role: appRole, redbidaEnabled: appRedbidaEnabled, cameras, lastRun,
+  });
+  if (window.__kspCore?.store) {
+    window.__kspCore.store.set('session.redbidaEnabled', appRedbidaEnabled);
+    window.__kspCore.store.set('session.role', appRole);
+  }
+  try {
+    const savedHash = sessionStorage.getItem('kspcam_return_hash');
+    if (savedHash && (!location.hash || location.hash === '#dashboard')) {
+      sessionStorage.removeItem('kspcam_return_hash');
+      location.hash = savedHash;
+    }
+  } catch (_) {}
   if (appRole === 'viewer') {
     document.body.classList.add('role-viewer');
     if (currentHash() !== 'review') location.hash = '#review';
   }
   buildNav();
+  document.getElementById('topbar-back')?.addEventListener('click', () => {
+    if (history.length > 1) history.back();
+    else goto('cameras/list');
+  });
   wireShinobiTabEvents();
   initQuickPtzDialog();
 

@@ -690,7 +690,7 @@
     "/dev/shm/kspcam-clips",
     "faststart"
    ],
-   "ui": "",
+   "ui": "#nvr",
    "related": [
     "xem-lai",
     "shinobi-nvr"
@@ -712,7 +712,7 @@
     "go2rtc on-demand",
     "chạy gánh"
    ],
-   "ui": "",
+   "ui": "#system",
    "related": [
     "nvr-bridge",
     "shinobi-nvr"
@@ -889,7 +889,7 @@
     "tác vụ",
     "full color"
    ],
-   "ui": "#cameras",
+   "ui": "#automation",
    "related": [
     "hinh-anh-mau-sac",
     "kho-camera",

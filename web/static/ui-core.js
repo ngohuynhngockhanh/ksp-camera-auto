@@ -205,9 +205,14 @@ function livePreview(els, source) {
 const jsonHeaders = { 'Accept': 'application/json', 'Content-Type': 'application/json' };
 
 async function api(path, opts) {
-  const res = await fetch(path, Object.assign({ headers: jsonHeaders }, opts || {}));
+  const clean = String(path || '').replace(/^\/+/, '');
+  const url = new URL(clean, document.baseURI).toString();
+  const res = await fetch(url, Object.assign({ headers: jsonHeaders }, opts || {}));
   if (res.status === 401) {
-    location.href = '/login';
+    if (location.hash && !location.hash.startsWith('#login')) {
+      try { sessionStorage.setItem('kspcam_return_hash', location.hash); } catch (_) {}
+    }
+    location.href = new URL('login', document.baseURI).toString();
     throw new Error('unauthorized');
   }
   const text = await res.text();

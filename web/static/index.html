@@ -5,13 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ksp-camera-auto</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2338bdf8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='6' width='12' height='12' rx='2'/%3E%3Cpath d='M15 10l6-3v10l-6-3'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/shell.css">
+<link rel="stylesheet" href="css/components.css">
 <link rel="stylesheet" href="vis-timeline-graph2d.min.css">
 <link rel="stylesheet" href="style.css">
+<link rel="modulepreload" href="js/core/url.js">
+<link rel="modulepreload" href="js/core/api.js">
+<link rel="modulepreload" href="js/core/store.js">
+<link rel="modulepreload" href="js/core/router.js">
 <script>
-  // Apply saved theme before first paint to avoid a flash of the wrong theme.
+  // Apply saved theme before first paint (Dark Cockpit default).
   (function () {
     var t = localStorage.getItem('kspcam-theme');
-    if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t);
+    document.documentElement.setAttribute('data-theme', (t === 'light' || t === 'dark') ? t : 'dark');
   })();
 </script>
 </head>
@@ -20,15 +28,22 @@
 
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-brand">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="M15 10l6-3v10l-6-3"/></svg>
-        <span>ksp-camera-auto</span>
+        <div class="sidebar-brand-title">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="M15 10l6-3v10l-6-3"/></svg>
+          <span class="brand-text">ksp-camera-auto</span>
+        </div>
+        <button class="btn-icon btn-ghost" id="sidebar-collapse-btn" type="button" title="Thu gọn thanh bên" aria-label="Thu gọn thanh bên" aria-expanded="true">☰</button>
       </div>
       <nav class="sidebar-nav" id="sidebar-nav"></nav>
     </aside>
 
     <div class="main-wrap">
       <header class="topbar">
-        <h1 id="view-title">Tổng quan</h1>
+        <button class="btn-icon btn-ghost" id="topbar-back" type="button" aria-label="Quay lại" hidden>←</button>
+        <h1 class="topbar-title" id="view-title">Tổng quan</h1>
+        <div class="topbar-spacer"></div>
+        <button class="job-pill" id="topbar-job-pill" type="button" hidden></button>
+        <span class="badge" id="role-badge"></span>
         <!-- Timeout là thiết lập toàn cục (mọi lời gọi API đọc nó) nên nằm ở
              topbar, không chôn trong một card của tab Chỉnh hàng loạt nữa. -->
         <div class="topbar-settings">
@@ -42,9 +57,9 @@
           </div>
         </div>
         <button class="btn-icon theme-toggle" id="theme-toggle" type="button" title="Đổi giao diện" aria-label="Đổi giao diện sáng/tối"></button>
-        <a class="logout-link" href="/logout">
+        <a class="logout-link" href="logout">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
-          Đăng xuất
+          <span class="logout-text">Đăng xuất</span>
         </a>
       </header>
 
@@ -53,15 +68,24 @@
         <!-- Tổng quan -->
         <section class="view" id="view-dashboard" data-view="dashboard">
           <h2 class="page-title">Tổng quan</h2>
-          <div class="stat-grid">
-            <div class="stat-card"><div class="stat-label">Tổng camera</div><div class="stat-value" id="stat-total">–</div></div>
-            <div class="stat-card"><div class="stat-label">Dahua / KBVision</div><div class="stat-value" id="stat-dahua">–</div></div>
-            <div class="stat-card"><div class="stat-label">Hikvision</div><div class="stat-value" id="stat-hik">–</div></div>
-            <div class="stat-card"><div class="stat-label">Kết quả áp dụng gần nhất</div><div class="stat-value" id="stat-lastrun">–</div></div>
+          <div class="stat-grid kpi-grid">
+            <div class="stat-card kpi-card"><div class="stat-label kpi-label">Tổng camera</div><div class="stat-value kpi-value" id="stat-total">–</div></div>
+            <div class="stat-card kpi-card"><div class="stat-label kpi-label">Dahua / KBVision</div><div class="stat-value kpi-value" id="stat-dahua">–</div></div>
+            <div class="stat-card kpi-card"><div class="stat-label kpi-label">Hikvision</div><div class="stat-value kpi-value" id="stat-hik">–</div></div>
+            <div class="stat-card kpi-card"><div class="stat-label kpi-label">Kết quả áp dụng gần nhất</div><div class="stat-value kpi-value" id="stat-lastrun">–</div></div>
           </div>
+          <div class="dash-vendor-strip" id="dash-vendor-breakdown"></div>
           <div class="quick-actions">
             <button class="btn" data-goto="scan">Quét mạng</button>
             <button class="btn btn-secondary" data-goto="cameras">Quản lý camera</button>
+            <button class="btn btn-ghost" data-goto="review">Xem lại</button>
+          </div>
+          <div class="card">
+            <div class="card-head-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+              <div class="card-title" style="margin:0;">Sức khỏe Edge Box</div>
+              <button class="btn btn-ghost btn-sm" type="button" id="dash-metrics-refresh">Làm mới</button>
+            </div>
+            <div id="dash-box-health" class="muted">Đang đọc thông số box…</div>
           </div>
           <div class="card">
             <div class="card-title">Hoạt động gần đây</div>
@@ -1511,6 +1535,19 @@
           </div>
         </section>
 
+        <!-- Hệ thống (#system) -->
+        <section class="view" id="view-system" data-view="system">
+          <div class="page-heading">
+            <div>
+              <h2 class="page-title">Hệ thống &amp; Edge Box</h2>
+              <p class="page-lead">Giám sát tài nguyên box, cầu nối NVR Bridge, cứu hộ box và cấu hình sự kiện.</p>
+            </div>
+            <button class="btn btn-ghost" type="button" id="system-refresh-btn">Làm mới thông số</button>
+          </div>
+          <div id="system-metrics-cards" class="section-gap"></div>
+          <div id="system-ops-host"></div>
+        </section>
+
         <!-- Trợ giúp -->
         <section class="view" id="view-help" data-view="help">
           <h2 class="page-title">Trợ giúp</h2>
@@ -1822,7 +1859,26 @@
       </form>
     </dialog>
 
+    <dialog id="sse-job-dialog" class="sheet-dialog" data-size="wide" data-mobile-sheet="true">
+      <div class="sheet-shell">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 id="sse-job-title">Tiến trình thực thi</h3>
+          <button class="btn-icon btn-ghost" type="button" onclick="this.closest('dialog').close()" aria-label="Đóng">✕</button>
+        </div>
+        <div class="sheet-body">
+          <p class="muted" id="sse-job-sub"></p>
+          <div class="sse-runner-list" id="sse-job-list"></div>
+        </div>
+        <div class="sheet-footer">
+          <button class="btn btn-danger" type="button" id="sse-job-cancel">Dừng tác vụ</button>
+          <button class="btn btn-ghost" type="button" onclick="this.closest('dialog').close()">Thu gọn</button>
+        </div>
+      </div>
+    </dialog>
+
   </div>
+  <script type="module" src="js/phase1-boot.js"></script>
   <script src="ui-core.js"></script>
   <script src="app.js"></script>
   <script src="scheduler.js"></script>

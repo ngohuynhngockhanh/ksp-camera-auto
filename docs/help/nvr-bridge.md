@@ -10,6 +10,7 @@ keywords:
   - không thẻ nhớ
   - /dev/shm/kspcam-clips
   - faststart
+ui: "#nvr"
 covers:
   - /api/v1/bridge/status
   - /api/v1/bridge/recordings

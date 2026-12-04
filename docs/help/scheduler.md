@@ -4,7 +4,7 @@ title: "Lập lịch hẹn giờ camera"
 section: admin
 order: 35
 keywords: [hẹn giờ, scheduler, lịch trình, tự động, day night, màu sắc, reboot, khởi động lại, camera, tác vụ, full color]
-ui: "#cameras"
+ui: "#automation"
 covers: ["/api/scheduler/jobs", "/api/scheduler/jobs/update", "/api/scheduler/jobs/delete", "/api/scheduler/jobs/toggle", "/api/scheduler/jobs/run", "/api/scheduler/history"]
 related: [hinh-anh-mau-sac, kho-camera, bao-tri-thiet-bi]
 ---

@@ -14,7 +14,7 @@ module.exports = defineConfig({
     { name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } },
     {
       name: 'mobile',
-      testMatch: ['**/mobile.spec.js', '**/nav.spec.js'],
+      testMatch: ['**/mobile.spec.js', '**/nav.spec.js', '**/auth_viewer.spec.js'],
       use: { ...devices['Pixel 5'], viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
     },
   ],

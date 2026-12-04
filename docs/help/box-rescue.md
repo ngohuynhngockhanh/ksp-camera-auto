@@ -10,6 +10,7 @@ keywords:
   - failover
   - go2rtc on-demand
   - chạy gánh
+ui: "#system"
 covers:
   - /api/rescue/status
   - /api/rescue/activate

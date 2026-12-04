@@ -1,4 +1,5 @@
 /* ksp-camera-auto — dashboard styles. Vanilla CSS, no build step. */
+@layer legacy {
 
 :root {
   color-scheme: dark;
@@ -2286,4 +2287,7 @@ details.danger-zone[open] > summary::before { content: '▾ '; }
 .sched-day-label:hover {
   border-color: var(--accent);
 }
+
+}
+
 
