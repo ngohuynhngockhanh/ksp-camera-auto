@@ -19,6 +19,7 @@ module.exports = defineConfig({
         '**/cameras.spec.js', '**/m1_challenger.spec.js',
         '**/detail.spec.js', '**/bulk.spec.js', '**/m1_challenger2.spec.js',
         '**/review.spec.js',
+        '**/scan.spec.js', '**/nvr.spec.js', '**/ops_views.spec.js',
       ],
       use: { ...devices['Pixel 5'], viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
     },

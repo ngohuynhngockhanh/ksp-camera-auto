@@ -1,10 +1,11 @@
 /**
- * Phase 1 + 2a + 2b ESM Bootstrap & Legacy Bridge:
- * Wires AppShell, Dashboard, System, Camera List/Modals, Camera Detail (7 tabs),
- * Bulk/Results/Firmware (SSEJobRunner), and NVR view cleanly with zero boot races.
+ * Phase 1–4 ESM Bootstrap & Legacy Bridge:
+ * Wires AppShell, Dashboard, Cameras, Camera Detail (7 tabs), Bulk/Results/Firmware,
+ * Review + Canvas Scrubber, Scan, NVR, Shinobi, Scheduler, Anti-A, Traffic & Admin System Console.
  */
 import { store } from './core/store.js';
 import { initAppShell } from './components/app-shell.js';
+import { abortActiveSseJob } from './components/sse-job-runner.js';
 import { initDashboardView, renderDashboard } from './views/dashboard.js';
 import { initSystemView, renderSystemView } from './views/system.js';
 import {
@@ -35,8 +36,44 @@ import {
 } from './views/cameras-bulk.js';
 import { initResultsView, renderResults } from './views/cameras-results.js';
 import { initFirmwareView } from './views/firmware.js';
-import { initNvrView, renderNvrList } from './views/nvr.js';
 import { reviewOnShow } from './views/review.js';
+import { initScanView, renderScanResults } from './views/scan.js';
+import {
+  initNvrView,
+  renderNvrList,
+  nvrStatusLabel,
+  loadNvrListHealth,
+  saveNvrWatchdog,
+  checkNvrHealth,
+  openNvrLinkModal,
+} from './views/nvr.js';
+import {
+  initShinobiView,
+  renderShinobiView,
+  loadShinobiStatus,
+  loadShinobiMonitors,
+  shinobiSetState,
+  shinobiDeleteMonitor,
+  openShinobiEditModal,
+  openShinobiVideosModal,
+} from './views/shinobi.js';
+import {
+  initSchedulerView,
+  renderSchedulerPanel,
+  openSchedulerModal,
+} from './views/scheduler.js';
+import {
+  initAntiAView,
+  renderAntiAPanel,
+  saveAntiAConfig,
+  triggerAntiANow,
+} from './views/anti-a.js';
+import {
+  initTrafficView,
+  renderTrafficPanel,
+  startTrafficStream,
+  stopTrafficStream,
+} from './views/traffic.js';
 
 const SIDEBAR_COLLAPSED_KEY = 'kspcam_sidebar_collapsed';
 
@@ -82,6 +119,51 @@ window.__kspNvr = {
   render: renderNvrList,
 };
 window.reviewOnShow = reviewOnShow;
+window.__kspOps = {
+  scan: { init: initScanView, render: renderScanResults },
+  nvr: {
+    init: initNvrView,
+    render: renderNvrList,
+    statusLabel: nvrStatusLabel,
+    loadHealth: loadNvrListHealth,
+    saveWatchdog: saveNvrWatchdog,
+    checkHealth: checkNvrHealth,
+    openLinkModal: openNvrLinkModal,
+  },
+  shinobi: {
+    init: initShinobiView,
+    render: renderShinobiView,
+    loadStatus: loadShinobiStatus,
+    loadMonitors: loadShinobiMonitors,
+    setState: shinobiSetState,
+    deleteMonitor: shinobiDeleteMonitor,
+    openEditModal: openShinobiEditModal,
+    openVideosModal: openShinobiVideosModal,
+  },
+  scheduler: {
+    init: initSchedulerView,
+    render: renderSchedulerPanel,
+    openModal: openSchedulerModal,
+  },
+  antiA: {
+    init: initAntiAView,
+    render: renderAntiAPanel,
+    saveConfig: saveAntiAConfig,
+    triggerNow: triggerAntiANow,
+  },
+  traffic: {
+    init: initTrafficView,
+    render: renderTrafficPanel,
+    start: startTrafficStream,
+    stop: stopTrafficStream,
+  },
+  system: {
+    init: initSystemView,
+    show: renderSystemView,
+  },
+};
+window.renderSchedulerPanel = renderSchedulerPanel;
+window.openSchedulerModal = openSchedulerModal;
 
 function syncFromBootState() {
   const b = window.__kspBootState;
@@ -90,6 +172,30 @@ function syncFromBootState() {
     if (b.role) store.set('session.role', b.role);
     renderDashboard({ cameras: b.cameras || [], lastRun: b.lastRun || null });
   }
+}
+
+function flushPendingOps() {
+  const pending = window.__kspOpsPending;
+  const rendered = new Set();
+  if (pending && pending.size) {
+    for (const key of pending) rendered.add(key);
+    pending.clear();
+  }
+  const isAdmin = (store.get('session.role') || window.__kspBootState?.role) === 'admin';
+  if (isAdmin) {
+    if (document.getElementById('view-system')?.classList.contains('active')) rendered.add('system');
+    if (document.getElementById('view-nvr')?.classList.contains('active')) rendered.add('nvr');
+    const schedPanel = document.getElementById('camera-task-scheduler');
+    if (document.getElementById('view-automation')?.classList.contains('active') && schedPanel && !schedPanel.hidden) {
+      rendered.add('scheduler');
+    }
+  }
+  if (rendered.has('nvr')) renderNvrList();
+  if (rendered.has('shinobi')) renderShinobiView();
+  if (rendered.has('anti-a')) renderAntiAPanel();
+  if (rendered.has('traffic')) renderTrafficPanel();
+  if (rendered.has('scheduler')) renderSchedulerPanel();
+  if (rendered.has('system')) renderSystemView();
 }
 
 function boot() {
@@ -101,12 +207,20 @@ function boot() {
   initBulkView();
   initResultsView();
   initFirmwareView();
+  initScanView();
   initNvrView();
+  initShinobiView();
+  initSchedulerView();
+  initAntiAView();
+  initTrafficView();
   syncFromBootState();
   const h = (location.hash || '').replace(/^#/, '');
   if (h === 'review' || h.startsWith('review/') || document.getElementById('view-review')?.classList.contains('active')) {
     reviewOnShow();
   }
+  flushPendingOps();
+
+  document.getElementById('sse-job-cancel')?.addEventListener('click', abortActiveSseJob);
 
   const savedCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
   syncSidebarCollapse(savedCollapsed);

@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="css/views/cameras.css">
 <link rel="stylesheet" href="css/views/camera-detail.css">
 <link rel="stylesheet" href="css/views/review.css">
+<link rel="stylesheet" href="css/views/ops.css">
 <link rel="stylesheet" href="style.css">
 <link rel="modulepreload" href="js/core/url.js">
 <link rel="modulepreload" href="js/core/api.js">
@@ -284,6 +285,7 @@
               </div>
             </div>
           </section>
+
 
           <div class="card" data-camera-panel="list">
             <div class="card-head-row">
@@ -843,13 +845,13 @@
               <table class="reflow iftop-table" id="traffic-table">
                 <thead>
                   <tr>
-                    <th style="min-width: 240px;">Luồng Kết Nối (Nguồn ⇄ Đích)</th>
-                    <th style="min-width: 120px;">Dịch vụ</th>
+                    <th>Luồng Kết Nối (Nguồn ⇄ Đích)</th>
+                    <th>Dịch vụ</th>
                     <th style="text-align: right;">2s Rate</th>
                     <th style="text-align: right;">10s Rate</th>
                     <th style="text-align: right;">40s Rate</th>
                     <th style="text-align: right;">Tổng Byte</th>
-                    <th style="min-width: 130px;">Tỷ lệ Băng Thông</th>
+                    <th>Tỷ lệ Băng Thông</th>
                   </tr>
                 </thead>
                 <tbody id="traffic-tbody">
@@ -858,6 +860,7 @@
               </table>
             </div>
           </div>
+
         </section>
 
         <!-- Xem lại video (timeline review) -->
@@ -1420,7 +1423,7 @@
           <!-- Card 1: Trạng thái kết nối & API -->
           <div class="card">
             <div class="card-title">Trạng thái kết nối Shinobi NVR</div>
-            <div class="shinobi-status-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1rem;margin-bottom:1rem;">
+            <div class="shinobi-status-grid ops-stat-grid">
               <div class="stat-card">
                 <div class="stat-label">Kết nối REST API</div>
                 <div class="stat-value" id="shinobi-stat-conn" style="font-size:1.1rem;display:flex;align-items:center;gap:0.5rem;">
@@ -1451,16 +1454,16 @@
           <div class="card">
             <div class="card-title">Đồng bộ dữ liệu (Bi-directional Manual Sync)</div>
             <p class="card-sub">Thao tác thủ công theo yêu cầu (không chạy ngầm tự động). Chọn chiều đồng bộ tương ứng bên dưới:</p>
-            <div class="sync-actions-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem;margin-top:0.75rem;">
-              <div style="padding:1rem;border:1px solid var(--border);border-radius:6px;background:var(--bg-subtle,rgba(0,0,0,0.02));">
-                <div style="font-weight:600;margin-bottom:0.35rem;display:flex;align-items:center;gap:0.4rem;">
+            <div class="sync-actions-grid ops-sync-grid">
+              <div class="ops-sync-card">
+                <div class="ops-sync-title">
                   <span>⬆ Đồng bộ từ KSP-Cam sang Shinobi</span>
                 </div>
                 <p class="muted" style="font-size:0.85rem;margin-bottom:0.75rem;">Đẩy toàn bộ danh sách camera từ <code>cameras.yaml</code> lên Shinobi monitors với URL RTSP chuẩn hóa và codec <code>copy</code> (0% CPU transcoding).</p>
                 <button class="btn btn-primary" id="shinobi-sync-to-btn" type="button">Đồng bộ từ KSP-Cam sang Shinobi</button>
               </div>
-              <div style="padding:1rem;border:1px solid var(--border);border-radius:6px;background:var(--bg-subtle,rgba(0,0,0,0.02));">
-                <div style="font-weight:600;margin-bottom:0.35rem;display:flex;align-items:center;gap:0.4rem;">
+              <div class="ops-sync-card">
+                <div class="ops-sync-title">
                   <span>⬇ Đồng bộ từ Shinobi về KSP-Cam</span>
                 </div>
                 <p class="muted" style="font-size:0.85rem;margin-bottom:0.75rem;">Kéo danh sách monitors từ Shinobi NVR về nạp vào kho <code>cameras.yaml</code>, tự động bóc tách IP, tài khoản, hãng và kênh NVR.</p>
@@ -1496,96 +1499,104 @@
           </div>
 
           <!-- Modal Thêm / Sửa Monitor -->
-          <dialog id="shinobi-edit-modal" class="modal" style="max-width:550px;">
-            <div class="modal-header">
-              <h3 id="shinobi-edit-title">Thêm Monitor mới</h3>
-              <button class="btn-icon" id="shinobi-edit-close" type="button">✕</button>
+          <dialog id="shinobi-edit-modal" class="sheet-dialog" data-mobile-sheet="true">
+            <div class="sheet-shell">
+              <div class="sheet-handle"></div>
+              <div class="sheet-header">
+                <h3 id="shinobi-edit-title">Thêm Monitor mới</h3>
+                <button class="btn-icon btn-ghost" id="shinobi-edit-close" type="button" aria-label="Đóng">✕</button>
+              </div>
+              <form id="shinobi-edit-form" class="sheet-form">
+                <div class="sheet-body" style="display:flex;flex-direction:column;gap:0.75rem;">
+                  <div class="field field-sm">
+                    <label for="mon-preset">Tự điền nhanh từ camera có sẵn trong kho:</label>
+                    <select id="mon-preset"><option value="">-- Chọn camera trong kho --</option></select>
+                  </div>
+                  <div class="row">
+                    <div class="field field-sm">
+                      <label for="mon-mid">Monitor ID (mid) *</label>
+                      <input id="mon-mid" required placeholder="cam_192_168_1_10_37777">
+                    </div>
+                    <div class="field field-sm">
+                      <label for="mon-name">Tên hiển thị *</label>
+                      <input id="mon-name" required placeholder="Bàn 1">
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="field field-sm">
+                      <label for="mon-host">Camera IP / Host *</label>
+                      <input id="mon-host" required placeholder="192.168.1.10">
+                    </div>
+                    <div class="field field-sm">
+                      <label for="mon-port">Cổng RTSP</label>
+                      <input id="mon-port" value="554">
+                    </div>
+                  </div>
+                  <div class="field field-sm">
+                    <label for="mon-path">RTSP Path</label>
+                    <input id="mon-path" placeholder="/cam/realmonitor?channel=1&subtype=0">
+                  </div>
+                  <div class="row">
+                    <div class="field field-sm">
+                      <label for="mon-user">Tài khoản RTSP</label>
+                      <input id="mon-user" placeholder="admin">
+                    </div>
+                    <div class="field field-sm">
+                      <label for="mon-pass">Mật khẩu RTSP</label>
+                      <input id="mon-pass" type="password" placeholder="••••••">
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="field field-sm">
+                      <label for="mon-mode">Chế độ hoạt động</label>
+                      <select id="mon-mode">
+                        <option value="record" selected>Ghi hình (Record)</option>
+                        <option value="start">Xem trực tiếp (Watch/Start)</option>
+                        <option value="idle">Nghỉ (Idle)</option>
+                        <option value="stop">Tắt (Stop)</option>
+                      </select>
+                    </div>
+                    <div class="field field-sm">
+                      <label for="mon-vcodec">Video Codec</label>
+                      <select id="mon-vcodec">
+                        <option value="copy" selected>copy (0% CPU Transcode)</option>
+                        <option value="h264">h264</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="msg" id="shinobi-modal-msg"></div>
+                </div>
+                <div class="sheet-footer">
+                  <button class="btn btn-secondary" type="button" id="shinobi-modal-cancel">Hủy</button>
+                  <button class="btn btn-primary" type="submit" id="shinobi-modal-submit">Lưu Monitor</button>
+                </div>
+              </form>
             </div>
-            <form id="shinobi-edit-form" class="modal-body" style="display:flex;flex-direction:column;gap:0.75rem;">
-              <div class="field field-sm">
-                <label for="mon-preset">Tự điền nhanh từ camera có sẵn trong kho:</label>
-                <select id="mon-preset"><option value="">-- Chọn camera trong kho --</option></select>
-              </div>
-              <div class="row">
-                <div class="field field-sm">
-                  <label for="mon-mid">Monitor ID (mid) *</label>
-                  <input id="mon-mid" required placeholder="cam_192_168_1_10_37777">
-                </div>
-                <div class="field field-sm">
-                  <label for="mon-name">Tên hiển thị *</label>
-                  <input id="mon-name" required placeholder="Bàn 1">
-                </div>
-              </div>
-              <div class="row">
-                <div class="field field-sm">
-                  <label for="mon-host">Camera IP / Host *</label>
-                  <input id="mon-host" required placeholder="192.168.1.10">
-                </div>
-                <div class="field field-sm">
-                  <label for="mon-port">Cổng RTSP</label>
-                  <input id="mon-port" value="554">
-                </div>
-              </div>
-              <div class="field field-sm">
-                <label for="mon-path">RTSP Path</label>
-                <input id="mon-path" placeholder="/cam/realmonitor?channel=1&subtype=0">
-              </div>
-              <div class="row">
-                <div class="field field-sm">
-                  <label for="mon-user">Tài khoản RTSP</label>
-                  <input id="mon-user" placeholder="admin">
-                </div>
-                <div class="field field-sm">
-                  <label for="mon-pass">Mật khẩu RTSP</label>
-                  <input id="mon-pass" type="password" placeholder="••••••">
-                </div>
-              </div>
-              <div class="row">
-                <div class="field field-sm">
-                  <label for="mon-mode">Chế độ hoạt động</label>
-                  <select id="mon-mode">
-                    <option value="record" selected>Ghi hình (Record)</option>
-                    <option value="start">Xem trực tiếp (Watch/Start)</option>
-                    <option value="idle">Nghỉ (Idle)</option>
-                    <option value="stop">Tắt (Stop)</option>
-                  </select>
-                </div>
-                <div class="field field-sm">
-                  <label for="mon-vcodec">Video Codec</label>
-                  <select id="mon-vcodec">
-                    <option value="copy" selected>copy (0% CPU Transcode)</option>
-                    <option value="h264">h264</option>
-                  </select>
-                </div>
-              </div>
-              <div class="msg" id="shinobi-modal-msg"></div>
-              <div class="modal-actions" style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;">
-                <button class="btn btn-secondary" type="button" id="shinobi-modal-cancel">Hủy</button>
-                <button class="btn btn-primary" type="submit" id="shinobi-modal-submit">Lưu Monitor</button>
-              </div>
-            </form>
           </dialog>
 
           <!-- Modal Danh sách Video Recordings của Monitor -->
-          <dialog id="shinobi-videos-modal" class="modal" style="max-width:700px;">
-            <div class="modal-header">
-              <h3 id="shinobi-videos-title">Video đã ghi hình</h3>
-              <button class="btn-icon" id="shinobi-videos-close" type="button">✕</button>
-            </div>
-            <div class="modal-body">
-              <div class="table-wrap">
-                <table class="reflow" id="shinobi-videos-table">
-                  <thead><tr>
-                    <th>Tên file</th>
-                    <th>Thời gian</th>
-                    <th>Thời lượng / Kết thúc</th>
-                    <th>Dung lượng</th>
-                    <th>Thao tác</th>
-                  </tr></thead>
-                  <tbody id="shinobi-videos-tbody">
-                    <tr><td colspan="5" class="empty-hint">Đang tải video…</td></tr>
-                  </tbody>
-                </table>
+          <dialog id="shinobi-videos-modal" class="sheet-dialog" data-size="wide" data-mobile-sheet="true">
+            <div class="sheet-shell">
+              <div class="sheet-handle"></div>
+              <div class="sheet-header">
+                <h3 id="shinobi-videos-title">Video đã ghi hình</h3>
+                <button class="btn-icon btn-ghost" id="shinobi-videos-close" type="button" aria-label="Đóng">✕</button>
+              </div>
+              <div class="sheet-body">
+                <div class="table-wrap">
+                  <table class="reflow" id="shinobi-videos-table">
+                    <thead><tr>
+                      <th>Tên file</th>
+                      <th>Thời gian</th>
+                      <th>Thời lượng / Kết thúc</th>
+                      <th>Dung lượng</th>
+                      <th>Thao tác</th>
+                    </tr></thead>
+                    <tbody id="shinobi-videos-tbody">
+                      <tr><td colspan="5" class="empty-hint">Đang tải video…</td></tr>
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </dialog>
@@ -1671,37 +1682,45 @@
 
     <div class="toast-container" id="toast-container" role="status" aria-live="polite"></div>
 
-    <dialog id="nvr-link-dialog" class="dialog-wide">
-      <div class="dialog-title">Liên kết đầu ghi (NVR)</div>
-      <div class="grid">
-        <div class="field"><label for="nvr-host">Host / IP đầu ghi</label><input id="nvr-host" placeholder="192.168.0.44"></div>
-        <div class="field"><label for="nvr-port">Cổng</label><input id="nvr-port" type="number" placeholder="37777"></div>
-        <div class="field"><label for="nvr-user">Tài khoản</label><input id="nvr-user" placeholder="admin"></div>
-        <div class="field"><label for="nvr-pass">Mật khẩu</label><input id="nvr-pass" type="password" placeholder="(giữ nếu đã lưu)"></div>
-        <div class="field"><label for="nvr-vendor">Hãng đầu ghi</label>
-          <select id="nvr-vendor">
-            <option value="hikvision" selected>Hikvision</option>
-            <option value="dahua">Dahua</option>
-            <option value="raysharp">Raysharp / Advantech</option>
-            <option value="xiongmai">Xiongmai / XMEye / iCSee</option>
-            <option value="tvt">TVT / Secuvision (NVMS-9000)</option>
-            <option value="tiandy">Tiandy</option>
-          </select>
+    <dialog id="nvr-link-dialog" class="sheet-dialog dialog-wide" data-size="wide" data-mobile-sheet="true">
+      <div class="sheet-shell">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3>Liên kết đầu ghi (NVR)</h3>
+          <button class="btn-icon btn-ghost" type="button" onclick="this.closest('dialog').close()" aria-label="Đóng">✕</button>
         </div>
-      </div>
-      <div class="row">
-        <button class="btn" type="button" id="nvr-scan-btn">Quét đầu ghi</button>
-        <span class="muted" id="nvr-scan-msg"></span>
-      </div>
-      <div class="table-wrap section-gap">
-        <table class="reflow" id="nvr-table">
-          <thead><tr><th>Kênh</th><th>Cam ở đầu ghi</th><th>Gán camera</th><th>Không bộ nhớ → dùng NVR</th></tr></thead>
-          <tbody id="nvr-tbody"><tr><td colspan="4" class="empty-hint">Nhập đầu ghi rồi bấm "Quét đầu ghi".</td></tr></tbody>
-        </table>
-      </div>
-      <div class="dialog-actions">
-        <button class="btn btn-secondary" type="button" id="nvr-close-btn">Đóng</button>
-        <button class="btn btn-primary" type="button" id="nvr-save-btn" disabled>Lưu liên kết</button>
+        <div class="sheet-body">
+          <div class="grid">
+            <div class="field"><label for="nvr-host">Host / IP đầu ghi</label><input id="nvr-host" placeholder="192.168.0.44"></div>
+            <div class="field"><label for="nvr-port">Cổng</label><input id="nvr-port" type="number" placeholder="37777"></div>
+            <div class="field"><label for="nvr-user">Tài khoản</label><input id="nvr-user" placeholder="admin"></div>
+            <div class="field"><label for="nvr-pass">Mật khẩu</label><input id="nvr-pass" type="password" placeholder="(giữ nếu đã lưu)"></div>
+            <div class="field"><label for="nvr-vendor">Hãng đầu ghi</label>
+              <select id="nvr-vendor">
+                <option value="hikvision" selected>Hikvision</option>
+                <option value="dahua">Dahua</option>
+                <option value="raysharp">Raysharp / Advantech</option>
+                <option value="xiongmai">Xiongmai / XMEye / iCSee</option>
+                <option value="tvt">TVT / Secuvision (NVMS-9000)</option>
+                <option value="tiandy">Tiandy</option>
+              </select>
+            </div>
+          </div>
+          <div class="row section-gap">
+            <button class="btn" type="button" id="nvr-scan-btn">Quét đầu ghi</button>
+            <span class="muted" id="nvr-scan-msg"></span>
+          </div>
+          <div class="table-wrap section-gap">
+            <table class="reflow" id="nvr-table">
+              <thead><tr><th>Kênh</th><th>Cam ở đầu ghi</th><th>Gán camera</th><th>Không bộ nhớ → dùng NVR</th></tr></thead>
+              <tbody id="nvr-tbody"><tr><td colspan="4" class="empty-hint">Nhập đầu ghi rồi bấm "Quét đầu ghi".</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="sheet-footer">
+          <button class="btn btn-secondary" type="button" id="nvr-close-btn">Đóng</button>
+          <button class="btn btn-primary" type="button" id="nvr-save-btn" disabled>Lưu liên kết</button>
+        </div>
       </div>
     </dialog>
 
@@ -1881,108 +1900,160 @@
     </dialog>
 
     <!-- Modal Thêm / Sửa Lịch trình Scheduler -->
-    <dialog id="scheduler-job-modal" class="modal" style="max-width: 600px;">
-      <div class="modal-header">
-        <h3 id="scheduler-modal-title">Thêm lịch trình mới</h3>
-        <button class="btn-icon" id="scheduler-modal-close" type="button">✕</button>
+    <dialog id="scheduler-job-modal" class="sheet-dialog" data-size="wide" data-mobile-sheet="true">
+      <div class="sheet-shell">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 id="scheduler-modal-title">Thêm lịch trình mới</h3>
+          <button class="btn-icon btn-ghost" id="scheduler-modal-close" type="button" aria-label="Đóng">✕</button>
+        </div>
+        <form id="scheduler-job-form" class="sheet-form">
+          <div class="sheet-body" style="display:flex; flex-direction:column; gap:0.85rem;">
+            <input type="hidden" id="sched-form-id">
+
+            <div class="field field-sm">
+              <label for="sched-form-name">Tên lịch trình <span style="color:var(--danger)">*</span></label>
+              <input id="sched-form-name" type="text" placeholder="Ví dụ: Chuyển Full Color ban ngày" required>
+            </div>
+
+            <div class="row" style="gap: 1rem; align-items: flex-start; flex-wrap: wrap;">
+              <div class="field field-sm" style="flex: 1; min-width: 120px;">
+                <label for="sched-form-time">Giờ chạy (HH:MM) <span style="color:var(--danger)">*</span></label>
+                <input id="sched-form-time" type="time" value="07:00" required>
+              </div>
+              <div class="field field-sm" style="flex: 1; min-width: 160px;">
+                <label for="sched-form-action-type">Loại hành động</label>
+                <select id="sched-form-action-type">
+                  <option value="picture_day_night">Chỉnh màu Ngày/Đêm (Picture Day/Night)</option>
+                  <option value="reboot">Khởi động lại (Reboot)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field field-sm">
+              <label>Các ngày lặp lại:</label>
+              <div class="sched-day-picker" id="sched-form-days">
+                <label class="sched-day-label"><input type="checkbox" value="1" checked> <span>T2</span></label>
+                <label class="sched-day-label"><input type="checkbox" value="2" checked> <span>T3</span></label>
+                <label class="sched-day-label"><input type="checkbox" value="3" checked> <span>T4</span></label>
+                <label class="sched-day-label"><input type="checkbox" value="4" checked> <span>T5</span></label>
+                <label class="sched-day-label"><input type="checkbox" value="5" checked> <span>T6</span></label>
+                <label class="sched-day-label"><input type="checkbox" value="6" checked> <span>T7</span></label>
+                <label class="sched-day-label"><input type="checkbox" value="0" checked> <span>CN</span></label>
+                <button type="button" class="btn btn-sm btn-secondary" id="sched-days-all-btn" style="margin-left:auto; padding:2px 8px; font-size:0.75rem;">Hàng ngày</button>
+              </div>
+            </div>
+
+            <!-- Picture Day/Night settings -->
+            <div id="sched-daynight-fields" style="background:var(--surface-2, rgba(255,255,255,0.03)); border:1px solid var(--border); border-radius:8px; padding:10px 12px;">
+              <div class="row" style="gap: 1rem; align-items: center; flex-wrap: wrap;">
+                <div class="field field-sm" style="flex: 2; min-width: 180px;">
+                  <label for="sched-form-daynight-color">Chế độ màu Ngày/Đêm (DayNightColor)</label>
+                  <select id="sched-form-daynight-color">
+                    <option value="0">0 - Full Color (Luôn màu sắc ban ngày)</option>
+                    <option value="1">1 - Auto (Tự động chuyển ngày/đêm)</option>
+                    <option value="2">2 - B&amp;W (Luôn đen trắng ban đêm)</option>
+                  </select>
+                </div>
+                <div class="field field-sm" style="flex: 2; min-width: 180px;">
+                  <label for="sched-form-daynight-light">Đèn trợ sáng (Supplement Light)</label>
+                  <select id="sched-form-daynight-light">
+                    <option value="auto">Tự động (Ngày bật màu / Đêm hồng ngoại IR)</option>
+                    <option value="keep">Giữ nguyên (Không can thiệp đèn LED/IR)</option>
+                    <option value="InfraredMode">Hồng ngoại (InfraredMode)</option>
+                    <option value="WhiteLightMode">Đèn LED trắng (WhiteLightMode)</option>
+                    <option value="Off">Tắt hẳn đèn (Off)</option>
+                  </select>
+                </div>
+                <div class="field field-sm" style="flex: 1; min-width: 90px;">
+                  <label for="sched-form-channel">Kênh (Channel)</label>
+                  <input id="sched-form-channel" type="number" min="0" max="64" value="0">
+                </div>
+              </div>
+              <p class="muted" style="margin: 4px 0 0; font-size: 0.78rem;">Tự động gửi lệnh thiết lập và đối chiếu phản hồi (read-back) để đảm bảo camera đã chuyển đúng chế độ.</p>
+            </div>
+
+            <!-- Reboot settings hint -->
+            <div id="sched-reboot-fields" style="display:none; background:var(--surface-2, rgba(255,255,255,0.03)); border:1px solid var(--border); border-radius:8px; padding:10px 12px;">
+              <p class="muted" style="margin:0; font-size:0.82rem;">Gửi lệnh khởi động lại (Reboot) an toàn đến các camera đã chọn.</p>
+            </div>
+
+            <!-- Camera selection -->
+            <div class="field field-sm">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:4px;">
+                <label style="margin:0;">Camera áp dụng <span style="color:var(--danger)">*</span>:</label>
+                <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-secondary" id="sched-cam-all-btn" style="padding:2px 8px; font-size:0.75rem;">Chọn tất cả</button>
+                  <button type="button" class="btn btn-sm btn-secondary" id="sched-cam-dahua-btn" style="padding:2px 8px; font-size:0.75rem;">Chỉ Dahua</button>
+                  <button type="button" class="btn btn-sm btn-secondary" id="sched-cam-none-btn" style="padding:2px 8px; font-size:0.75rem;">Bỏ chọn</button>
+                </div>
+              </div>
+              <div class="sched-cam-picker" id="sched-form-cameras">
+                <span class="muted" style="padding:8px;">Đang tải danh sách camera...</span>
+              </div>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:8px;">
+              <input type="checkbox" id="sched-form-enabled" checked>
+              <label for="sched-form-enabled" style="cursor:pointer; margin:0; font-weight:500;">Kích hoạt lịch trình ngay sau khi lưu</label>
+            </div>
+
+            <div class="msg" id="sched-form-msg"></div>
+          </div>
+
+          <div class="sheet-footer">
+            <button class="btn btn-secondary" type="button" id="sched-modal-cancel">Hủy</button>
+            <button class="btn btn-primary" type="submit" id="sched-modal-submit">Lưu lịch trình</button>
+          </div>
+        </form>
       </div>
-      <form id="scheduler-job-form" class="modal-body" style="display:flex; flex-direction:column; gap:0.85rem;">
-        <input type="hidden" id="sched-form-id">
+    </dialog>
 
-        <div class="field field-sm">
-          <label for="sched-form-name">Tên lịch trình <span style="color:var(--danger)">*</span></label>
-          <input id="sched-form-name" type="text" placeholder="Ví dụ: Chuyển Full Color ban ngày" required>
+    <!-- Modal Kích hoạt Box Rescue -->
+    <dialog id="rescue-activate-dialog" class="sheet-dialog" data-size="wide" data-mobile-sheet="true" data-testid="rescue-activate-dialog">
+      <div class="sheet-shell">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3>Kích hoạt Zero-Idle Box Rescue</h3>
+          <button class="btn-icon btn-ghost" id="rescue-activate-close" type="button" aria-label="Đóng">✕</button>
         </div>
-
-        <div class="row" style="gap: 1rem; align-items: flex-start; flex-wrap: wrap;">
-          <div class="field field-sm" style="flex: 1; min-width: 120px;">
-            <label for="sched-form-time">Giờ chạy (HH:MM) <span style="color:var(--danger)">*</span></label>
-            <input id="sched-form-time" type="time" value="07:00" required>
-          </div>
-          <div class="field field-sm" style="flex: 1; min-width: 160px;">
-            <label for="sched-form-action-type">Loại hành động</label>
-            <select id="sched-form-action-type">
-              <option value="picture_day_night">Chỉnh màu Ngày/Đêm (Picture Day/Night)</option>
-              <option value="reboot">Khởi động lại (Reboot)</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="field field-sm">
-          <label>Các ngày lặp lại:</label>
-          <div class="sched-day-picker" id="sched-form-days">
-            <label class="sched-day-label"><input type="checkbox" value="1" checked> <span>T2</span></label>
-            <label class="sched-day-label"><input type="checkbox" value="2" checked> <span>T3</span></label>
-            <label class="sched-day-label"><input type="checkbox" value="3" checked> <span>T4</span></label>
-            <label class="sched-day-label"><input type="checkbox" value="4" checked> <span>T5</span></label>
-            <label class="sched-day-label"><input type="checkbox" value="5" checked> <span>T6</span></label>
-            <label class="sched-day-label"><input type="checkbox" value="6" checked> <span>T7</span></label>
-            <label class="sched-day-label"><input type="checkbox" value="0" checked> <span>CN</span></label>
-            <button type="button" class="btn btn-sm btn-secondary" id="sched-days-all-btn" style="margin-left:auto; padding:2px 8px; font-size:0.75rem;">Hàng ngày</button>
-          </div>
-        </div>
-
-        <!-- Picture Day/Night settings -->
-        <div id="sched-daynight-fields" style="background:var(--surface-2, rgba(255,255,255,0.03)); border:1px solid var(--border); border-radius:8px; padding:10px 12px;">
-          <div class="row" style="gap: 1rem; align-items: center; flex-wrap: wrap;">
-            <div class="field field-sm" style="flex: 2; min-width: 180px;">
-              <label for="sched-form-daynight-color">Chế độ màu Ngày/Đêm (DayNightColor)</label>
-              <select id="sched-form-daynight-color">
-                <option value="0">0 - Full Color (Luôn màu sắc ban ngày)</option>
-                <option value="1">1 - Auto (Tự động chuyển ngày/đêm)</option>
-                <option value="2">2 - B&W (Luôn đen trắng ban đêm)</option>
-              </select>
+        <form id="rescue-activate-form" class="sheet-form">
+          <div class="sheet-body" style="display:flex; flex-direction:column; gap:0.75rem;">
+            <p class="muted" style="margin:0;">Tiếp quản VIP + danh sách camera của box bị hỏng ở chế độ Zero-Idle (0 FFmpeg chạy nền, xem trực tiếp go2rtc lazy và xem lại qua NVR Bridge).</p>
+            <div class="sys-form-grid">
+              <div class="field field-sm">
+                <label for="rescue-peer-name">Tên box cứu hộ (peerName) *</label>
+                <input id="rescue-peer-name" required placeholder="inut_205_122" data-testid="rescue-peer-name">
+              </div>
+              <div class="field field-sm">
+                <label for="rescue-iface">Card mạng (iface)</label>
+                <input id="rescue-iface" value="lan0" placeholder="lan0" data-testid="rescue-iface">
+              </div>
+              <div class="field field-sm">
+                <label for="rescue-vip">Virtual IP / CIDR (vip)</label>
+                <input id="rescue-vip" placeholder="192.168.5.122/24" data-testid="rescue-vip">
+              </div>
+              <div class="field field-sm">
+                <label for="rescue-camera-offset">Camera Offset (0 = tự tính)</label>
+                <input id="rescue-camera-offset" type="number" min="0" value="0" data-testid="rescue-camera-offset">
+              </div>
             </div>
-            <div class="field field-sm" style="flex: 2; min-width: 180px;">
-              <label for="sched-form-daynight-light">Đèn trợ sáng (Supplement Light)</label>
-              <select id="sched-form-daynight-light">
-                <option value="auto">Tự động (Ngày bật màu / Đêm hồng ngoại IR)</option>
-                <option value="keep">Giữ nguyên (Không can thiệp đèn LED/IR)</option>
-                <option value="InfraredMode">Hồng ngoại (InfraredMode)</option>
-                <option value="WhiteLightMode">Đèn LED trắng (WhiteLightMode)</option>
-                <option value="Off">Tắt hẳn đèn (Off)</option>
-              </select>
+            <div class="field field-sm">
+              <label for="rescue-match-hosts">Match Hosts (ngăn cách dấu phẩy)</label>
+              <input id="rescue-match-hosts" placeholder="192.168.5.122, store-magic-1.video.io.vn" data-testid="rescue-match-hosts">
             </div>
-            <div class="field field-sm" style="flex: 1; min-width: 90px;">
-              <label for="sched-form-channel">Kênh (Channel)</label>
-              <input id="sched-form-channel" type="number" min="0" max="64" value="0">
+            <div class="field field-sm">
+              <label for="rescue-monitors-json">Monitors Backup JSON (monitorsJson) *</label>
+              <textarea id="rescue-monitors-json" rows="6" required placeholder='[{"mid":"camera01","name":"Camera01","host":"192.168.1.50","port":"554","path":"/Streaming/Channels/101"}]' data-testid="rescue-monitors-json"></textarea>
             </div>
+            <div class="msg" id="rescue-activate-msg"></div>
           </div>
-          <p class="muted" style="margin: 4px 0 0; font-size: 0.78rem;">Tự động gửi lệnh thiết lập và đối chiếu phản hồi (read-back) để đảm bảo camera đã chuyển đúng chế độ.</p>
-        </div>
-
-        <!-- Reboot settings hint -->
-        <div id="sched-reboot-fields" style="display:none; background:var(--surface-2, rgba(255,255,255,0.03)); border:1px solid var(--border); border-radius:8px; padding:10px 12px;">
-          <p class="muted" style="margin:0; font-size:0.82rem;">Gửi lệnh khởi động lại (Reboot) an toàn đến các camera đã chọn.</p>
-        </div>
-
-        <!-- Camera selection -->
-        <div class="field field-sm">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-            <label style="margin:0;">Camera áp dụng <span style="color:var(--danger)">*</span>:</label>
-            <div style="display:flex; gap:4px;">
-              <button type="button" class="btn btn-sm btn-secondary" id="sched-cam-all-btn" style="padding:2px 8px; font-size:0.75rem;">Chọn tất cả</button>
-              <button type="button" class="btn btn-sm btn-secondary" id="sched-cam-dahua-btn" style="padding:2px 8px; font-size:0.75rem;">Chỉ Dahua</button>
-              <button type="button" class="btn btn-sm btn-secondary" id="sched-cam-none-btn" style="padding:2px 8px; font-size:0.75rem;">Bỏ chọn</button>
-            </div>
+          <div class="sheet-footer">
+            <button class="btn btn-secondary" type="button" id="rescue-activate-cancel">Hủy</button>
+            <button class="btn btn-primary" type="submit" id="rescue-activate-submit" data-testid="rescue-activate-submit">Kích hoạt Rescue</button>
           </div>
-          <div class="sched-cam-picker" id="sched-form-cameras">
-            <span class="muted" style="padding:8px;">Đang tải danh sách camera...</span>
-          </div>
-        </div>
-
-        <div style="display:flex; align-items:center; gap:8px;">
-          <input type="checkbox" id="sched-form-enabled" checked>
-          <label for="sched-form-enabled" style="cursor:pointer; margin:0; font-weight:500;">Kích hoạt lịch trình ngay sau khi lưu</label>
-        </div>
-
-        <div class="msg" id="sched-form-msg"></div>
-
-        <div class="modal-actions" style="display:flex; justify-content:flex-end; gap:0.5rem; margin-top:0.5rem;">
-          <button class="btn btn-secondary" type="button" id="sched-modal-cancel">Hủy</button>
-          <button class="btn btn-primary" type="submit" id="sched-modal-submit">Lưu lịch trình</button>
-        </div>
-      </form>
+        </form>
+      </div>
     </dialog>
 
     <dialog id="sse-job-dialog" class="sheet-dialog" data-size="wide" data-mobile-sheet="true">
@@ -2007,7 +2078,6 @@
   <script type="module" src="js/phase1-boot.js"></script>
   <script src="ui-core.js"></script>
   <script src="app.js"></script>
-  <script src="scheduler.js"></script>
   <script src="redbida.js"></script>
   <script src="help.js"></script>
   <script src="qrcode.min.js"></script>
