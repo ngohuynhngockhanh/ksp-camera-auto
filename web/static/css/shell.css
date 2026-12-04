@@ -1,0 +1,145 @@
+/* App Shell: Desktop Collapsible Sidebar, Tablet Rail, Safe-Area Topbar & Mobile BottomNav. */
+@layer shell {
+  .app {
+    display: flex;
+    min-height: 100dvh;
+    width: 100%;
+  }
+
+  .main-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Fix Dynamic Island / Notch collapse: explicit calc() on min-height + padding-top */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-topbar);
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: calc(var(--topbar-h) + var(--safe-top));
+    padding: var(--safe-top) var(--space-4) 0;
+    background: var(--glass-bg);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .topbar-title {
+    margin: 0;
+    font-size: 1.0625rem;
+    font-weight: 700;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .topbar-spacer { flex: 1 1 auto; }
+
+  .sidebar {
+    position: sticky;
+    top: 0;
+    height: 100dvh;
+    width: var(--sidebar-w);
+    flex: 0 0 var(--sidebar-w);
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    display: none;
+    flex-direction: column;
+    z-index: var(--z-nav);
+    transition: width var(--transition);
+  }
+  @media (min-width: 768px) {
+    .sidebar { display: flex; }
+  }
+
+  .sidebar-collapsed { --sidebar-w: 64px; }
+  .sidebar-collapsed .nav-label,
+  .sidebar-collapsed .nav-section-title,
+  .sidebar-collapsed .brand-text { display: none; }
+
+  .nav-section-title {
+    padding: var(--space-3) var(--space-3) var(--space-1);
+    font-size: 0.6875rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+  }
+
+  .bottomnav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: var(--z-nav);
+    display: flex;
+    align-items: stretch;
+    justify-content: space-around;
+    height: calc(var(--bottomnav-h) + var(--safe-bottom));
+    padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
+    background: var(--glass-bg);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border-top: 1px solid var(--border);
+  }
+  @media (min-width: 768px) {
+    .bottomnav { display: none; }
+  }
+  .bottomnav-item {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: var(--tap-min);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    color: var(--muted);
+    text-decoration: none;
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    padding: 4px 2px;
+  }
+  .bottomnav-item.active {
+    color: var(--accent);
+  }
+
+  .main-content {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: var(--space-4);
+    padding-bottom: calc(var(--bottomnav-h) + var(--safe-bottom) + var(--space-6));
+  }
+  @media (min-width: 768px) {
+    .main-content {
+      padding: var(--space-5) var(--space-6);
+    }
+  }
+
+  /* Drawer / Bottom Sheet Navigation */
+  .drawer {
+    z-index: var(--z-drawer);
+  }
+
+  /* Strict Viewer Role Chrome Override */
+  body.role-viewer .sidebar,
+  body.role-viewer .bottomnav,
+  body.role-viewer [data-admin-only="true"],
+  body.role-viewer #settings-toggle,
+  body.role-viewer #settings-popover {
+    display: none !important;
+  }
+  body.role-viewer .main-content {
+    padding-bottom: calc(var(--safe-bottom) + var(--space-4));
+  }
+}

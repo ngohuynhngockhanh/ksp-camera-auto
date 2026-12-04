@@ -1,0 +1,325 @@
+/* Shared UI Components: DataView, SheetModal, KpiGrid, SSEJobRunner, Touch PTZ & Tabs. */
+@layer components {
+  /* Native <select> safety: toolbar sits OUTSIDE horizontal table scroll with overflow:visible */
+  .dv-toolbar {
+    position: relative;
+    z-index: var(--z-sticky);
+    overflow: visible;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+  }
+  .dv-toolbar-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .table-scroll {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+  }
+
+  /* Mobile Card List for DataView (<=767px) */
+  .dv-cards {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .dv-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: var(--space-3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .dv-card.is-selected {
+    border-color: var(--accent);
+    background: var(--glass-bg-accent);
+  }
+  .dv-card-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--tap-min);
+  }
+  .dv-card-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    cursor: pointer;
+  }
+  .dv-card-title {
+    font-weight: 600;
+    font-size: 0.9375rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dv-card-sub {
+    font-size: 0.8125rem;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .dv-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .dv-card-details {
+    border-top: 1px solid var(--border);
+    padding-top: var(--space-2);
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: var(--space-2);
+    font-size: 0.8125rem;
+  }
+
+  .dv-pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+    font-size: 0.8125rem;
+    color: var(--muted);
+  }
+
+  /* Unified Modal / SheetModal — fixes previously unstyled .modal* classes */
+  dialog.sheet-dialog, dialog.modal {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    color: var(--text);
+    padding: 0;
+    width: min(94vw, 560px);
+    max-width: 94vw;
+    max-height: 90dvh;
+    box-shadow: var(--shadow-lg);
+    overflow: hidden;
+    z-index: var(--z-modal);
+  }
+  dialog.sheet-dialog::backdrop, dialog.modal::backdrop {
+    background: rgba(2, 6, 23, 0.68);
+    backdrop-filter: blur(4px);
+  }
+  dialog.sheet-dialog[data-size="wide"] { width: min(96vw, 820px); }
+  dialog.sheet-dialog[data-size="sm"] { width: min(92vw, 400px); }
+
+  .sheet-shell, .modal-content {
+    display: flex;
+    flex-direction: column;
+    max-height: 90dvh;
+  }
+  .sheet-handle { display: none; }
+  .sheet-header, .modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--border);
+    flex: 0 0 auto;
+  }
+  .sheet-header h3, .modal-header h3 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
+  }
+  .sheet-body, .modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--space-4);
+  }
+  .sheet-footer, .modal-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
+    padding-bottom: calc(var(--space-3) + var(--safe-bottom));
+    border-top: 1px solid var(--border);
+    background: var(--surface-2);
+    flex: 0 0 auto;
+  }
+
+  @media (max-width: 767px) {
+    dialog.sheet-dialog[data-mobile-sheet="true"] {
+      position: fixed;
+      inset: auto 0 0 0;
+      margin: 0;
+      width: 100vw;
+      max-width: 100vw;
+      max-height: 92dvh;
+      border-radius: 16px 16px 0 0;
+      border-left: 0;
+      border-right: 0;
+      border-bottom: 0;
+    }
+    dialog.sheet-dialog[data-mobile-sheet="true"] .sheet-shell {
+      max-height: 92dvh;
+    }
+    dialog.sheet-dialog[data-mobile-sheet="true"] .sheet-handle {
+      display: block;
+      width: 38px;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--border);
+      margin: 8px auto 0;
+      flex: 0 0 auto;
+    }
+  }
+
+  /* Unified KPI Grid */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+  @media (min-width: 768px) {
+    .kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  .kpi-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: var(--space-3) var(--space-4);
+    min-width: 0;
+  }
+  .kpi-label { font-size: 0.75rem; color: var(--muted); font-weight: 600; }
+  .kpi-value {
+    font-size: 1.375rem;
+    font-weight: 700;
+    line-height: 1.2;
+    margin-top: 4px;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kpi-sub { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+
+  /* Horizontal snap-scroll Pill Tabs */
+  .pill-tabs {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .pill-tabs::-webkit-scrollbar { display: none; }
+  .pill-tabs > * {
+    flex: 0 0 auto;
+    scroll-snap-align: start;
+    min-height: 36px;
+  }
+  @media (max-width: 767px) {
+    .pill-tabs > * { min-height: var(--tap-min); }
+  }
+
+  /* Touch PTZ Controls — anti-selection/callout on ALL directional + Zoom + Focus buttons */
+  .touch-ptz-btn,
+  [data-ptz],
+  [data-qptz] {
+    min-width: 56px;
+    min-height: 56px;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  /* Live Preview + iOS CSS Pseudo-Fullscreen fallback */
+  .live-preview-shell.is-pseudo-fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-modal);
+    background: #000000;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  }
+  .live-preview-shell.is-pseudo-fullscreen img {
+    width: 100%;
+    max-height: 85dvh;
+    object-fit: contain;
+  }
+
+  /* Toast & Floating Bar Layering (above bottomnav & drawer) */
+  .toast-container {
+    z-index: var(--z-toast) !important;
+  }
+  @media (max-width: 767px) {
+    .toast-container {
+      bottom: calc(var(--bottomnav-h) + var(--safe-bottom) + 12px);
+      left: var(--space-3);
+      right: var(--space-3);
+    }
+  }
+
+  /* Topbar SSE Job Pill & SSE Runner Sheet */
+  .job-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
+    background: var(--glass-bg-accent);
+    border: 1px solid var(--glass-border-accent);
+    color: var(--accent);
+    font-size: 0.75rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    min-height: 32px;
+  }
+  .sse-runner-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sse-runner-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    font-size: 0.8125rem;
+  }
+
+  /* Mini tables inside Detail tabs */
+  .mini-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.8125rem;
+  }
+  .mini-table th, .mini-table td {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+  }
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: var(--space-3);
+  }
+}

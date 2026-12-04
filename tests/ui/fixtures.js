@@ -122,6 +122,47 @@ const DEFAULTS = {
   '/api/recordings': { recordings: [] },
   '/api/export-progress': { done: 0, total: 0, phase: '', error: '' },
   '/api/playback-token': { token: 'tok', exp: '2026-07-26T12:00:00Z' },
+  '/api/system/metrics': {
+    cpu_pct: 18.4, load_avg_1m: 0.42, temp_c: 49.5,
+    ram_total_mb: 1923, ram_used_mb: 612, ram_pct: 31.8,
+    kspcam_rss_mb: 24.5, camera_rss_mb: 18.2, goroutines: 42,
+    sd_total_gb: 58.2, sd_used_gb: 21.4, sd_pct: 36.8,
+    ffmpeg_count: 4, uptime_human: '3d 4h 12m',
+  },
+  '/api/password/backup': { hasBackup: false, timestamp: '', count: 0 },
+  '/api/password/restore': { ok: true },
+  '/api/anti-a': {
+    enabled: true, intervalMinutes: 5, mode: 'lock_h265',
+    bitrateKbps: 2048, smartCodec: false, resolutionWidth: 2560, resolutionHeight: 1440,
+    fps: 25, gop: 50, enforcedCount: 0, logs: [],
+  },
+  '/api/anti-a/trigger': { ok: true, enforced: 0, status: { enabled: true } },
+  '/api/events/status': { running: true, mqttConnected: true, hubForward: false, totalEvents: 2 },
+  '/api/events/config': { mqttEnabled: false, mqttTopic: 'kspcam/events', hubEnabled: false, pollSeconds: 5 },
+  '/api/events/list': { events: [], status: { running: true } },
+  '/api/events/poll': { ok: true, emitted: 0, status: { running: true } },
+  '/api/ai/linkage': { id: 'cam-1', channel: 1, ability: 'PD', data: {} },
+  '/api/ai/event-push': { ok: true },
+  '/api/scheduler/jobs': { ok: true, jobs: [], running: true },
+  '/api/scheduler/jobs/update': { ok: true, job: {} },
+  '/api/scheduler/jobs/delete': { ok: true, message: 'deleted', id: '' },
+  '/api/scheduler/jobs/toggle': { ok: true, job: {} },
+  '/api/scheduler/jobs/run': { ok: true, record: { ok: true } },
+  '/api/scheduler/history': { ok: true, history: [] },
+  '/api/shinobi/status': { configured: true, connected: true, apiUrl: 'http://127.0.0.1:8080', groupKey: 'bida', monitorCount: 2 },
+  '/api/shinobi/monitors': [],
+  '/api/shinobi/sync-to-shinobi': { ok: true, created: 0, updated: 0 },
+  '/api/shinobi/sync-from-shinobi': { ok: true, added: 0, skipped: 0 },
+  '/api/shinobi/videos': [],
+  '/api/network/traffic/interfaces': { interfaces: ['eth0'], default: 'eth0' },
+  '/api/network/traffic/snapshot': { timestamp: '2026-12-04T19:00:00Z', interface: 'eth0', stats: { rxBps: 1024000, txBps: 512000, peakBps: 2048000, flowCount: 1 }, flows: [] },
+  '/api/rescue/status': { ok: true, primaryCameras: 2, rescuePeers: [], rescuedCameras: [] },
+  '/api/rescue/activate': { ok: true, peer: 'peer-1', vipBound: true, cameraOffset: 100, cameraCount: 0, rescuedMids: [] },
+  '/api/rescue/deactivate': { ok: true, removedCameras: 0, removedMonitors: 0, remainingPeers: [] },
+  '/api/v1/bridge/status': { ok: true, enabled: true, spoolDir: '/dev/shm/kspcam-clips', spoolUsedBytes: 0, spoolMaxBytes: 125829120, lowRamMode: false, maxPerNvr: 1, mappings: [] },
+  '/api/v1/bridge/flush-cache': { ok: true },
+  '/api/upload-logo': { ok: true, url: 'logo.png', key: 'logo_header', bytes: 128 },
+  '/api/redbida/upload-logo': { ok: true, url: 'logo.png', key: 'logo_header', bytes: 128 },
   '/api/redbida/catalog': {
     keys: [
       { key: 'logo_header', label: 'logo header', group: 'Branding / Logo', risk: 'editable', valueType: 'image', editable: true, secret: false },
@@ -290,4 +331,25 @@ async function openApp(page, { hash = '', overrides = {} } = {}) {
   await page.waitForFunction(() => window.__kspReady === true);
 }
 
-module.exports = { CAMERAS, STREAM_INFO, DEFAULTS, PIXEL, mockApi, openApp, ndjson, applyStream };
+async function assertNoHorizontalOverflow(page) {
+  const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+  }));
+  if (scrollWidth > innerWidth) {
+    throw new Error(`Horizontal overflow detected: scrollWidth=${scrollWidth} > innerWidth=${innerWidth}`);
+  }
+}
+
+async function assertMinTapTarget(locator, minPx = 44) {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error('Tap target has no bounding box');
+  if (box.width < minPx || box.height < minPx) {
+    throw new Error(`Tap target too small: ${Math.round(box.width)}x${Math.round(box.height)} < ${minPx}px`);
+  }
+}
+
+module.exports = {
+  CAMERAS, STREAM_INFO, DEFAULTS, PIXEL, mockApi, openApp, ndjson, applyStream,
+  assertNoHorizontalOverflow, assertMinTapTarget,
+};

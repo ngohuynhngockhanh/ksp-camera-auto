@@ -1,0 +1,192 @@
+/* Layered Base Reset, Typography, Buttons, Forms, Badges & Messages. */
+@layer reset, tokens, base, shell, components, views, utilities;
+
+@layer reset {
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  [hidden] { display: none !important; }
+}
+
+@layer base {
+  html, body {
+    min-height: 100dvh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  .mono, code, pre, .tabular-nums {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+
+  /* Unified Buttons */
+  .btn, .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 0 var(--space-3);
+    border-radius: var(--radius);
+    border: 1px solid transparent;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-family: inherit;
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background var(--transition), border-color var(--transition), opacity var(--transition);
+  }
+  .btn:hover:not(:disabled), .btn-primary:hover:not(:disabled) {
+    background: var(--accent-strong);
+  }
+  .btn:disabled, .btn-primary:disabled {
+    opacity: 0.52;
+    cursor: not-allowed;
+  }
+  .btn-ghost {
+    background: var(--surface-2);
+    color: var(--text);
+    border-color: var(--border);
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+  .btn-text {
+    background: transparent;
+    color: var(--accent);
+    border-color: transparent;
+    padding-inline: var(--space-2);
+  }
+  .btn-text:hover:not(:disabled) {
+    background: var(--glass-bg-accent);
+  }
+  .btn-danger {
+    background: var(--danger);
+    color: #ffffff;
+  }
+  .btn-danger:hover:not(:disabled) {
+    filter: brightness(0.92);
+  }
+  .btn-sm { min-height: 32px; padding: 0 10px; font-size: 0.8125rem; }
+  .btn-xs { min-height: 28px; padding: 0 8px; font-size: 0.75rem; }
+  .btn-icon {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0 8px;
+  }
+
+  /* Inputs (prevent iOS auto-zoom + enforce >=44px tap targets on mobile) */
+  input, select, textarea {
+    font-family: inherit;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  @media (max-width: 767px), (pointer: coarse) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    select,
+    textarea {
+      font-size: 16px;
+      min-height: var(--tap-min);
+    }
+    .btn, .btn-primary, .btn-ghost, .btn-sm, .btn-xs, .btn-icon, .btn-text {
+      min-height: var(--tap-min);
+      min-width: var(--tap-min);
+    }
+    input[type="checkbox"], input[type="radio"] {
+      width: 20px;
+      height: 20px;
+    }
+  }
+
+  /* Unified Status Badges (always color + text label) */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.3;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+  .badge-ok, .badge.ok, .badge-success, .badge.success {
+    background: var(--success-bg);
+    color: var(--success);
+    border-color: rgba(52, 211, 153, 0.32);
+  }
+  .badge-warn, .badge.warn, .badge-warning, .badge.warning {
+    background: var(--warning-bg);
+    color: var(--warning);
+    border-color: rgba(251, 191, 36, 0.32);
+  }
+  .badge-err, .badge.fail, .badge-danger, .badge.danger {
+    background: var(--danger-bg);
+    color: var(--danger);
+    border-color: rgba(248, 113, 113, 0.32);
+  }
+  .badge-info, .badge.info, .badge-accent {
+    background: var(--glass-bg-accent);
+    color: var(--info);
+    border-color: var(--glass-border-accent);
+  }
+
+  /* Unified Alert / Message Banners */
+  .msg {
+    display: block;
+    padding: 10px 14px;
+    border-radius: var(--radius);
+    font-size: 0.875rem;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-2);
+  }
+  .msg:empty { display: none; }
+  .msg.ok, .msg.success {
+    background: var(--success-bg);
+    color: var(--success);
+    border-color: rgba(52, 211, 153, 0.35);
+  }
+  .msg.err, .msg.danger {
+    background: var(--danger-bg);
+    color: var(--danger);
+    border-color: rgba(248, 113, 113, 0.35);
+  }
+  .msg.warn, .msg.warning {
+    background: var(--warning-bg);
+    color: var(--warning);
+    border-color: rgba(251, 191, 36, 0.35);
+  }
+  .msg.info {
+    background: var(--glass-bg-accent);
+    color: var(--info);
+    border-color: var(--glass-border-accent);
+  }
+}
