@@ -123,3 +123,56 @@ test('a plain camera has no channel picker to fiddle with', async ({ page }) => 
   await openApp(page, { hash: CAM + '/osd' });
   await expect(page.getByTestId('detail-channel')).toBeDisabled();
 });
+
+test('picture tab assigns unique IDs across lite and full editors', async ({ page }) => {
+  await openApp(page, { hash: CAM + '/picture' });
+  await expect(page.locator('#ce-picture-lite-body [data-pf-key="WhiteBalance"]')).toBeVisible();
+  const duplicates = await page.evaluate(() => {
+    const ids = Array.from(document.querySelectorAll('#ce-panel-picture [id]')).map(el => el.id);
+    const seen = new Set();
+    return ids.filter(id => (seen.has(id) ? true : (seen.add(id), false)));
+  });
+  expect(duplicates).toEqual([]);
+});
+
+test('Raysharp AI tab configures sensitivity, alarm linkage, event push, and live SSE feed', async ({ page }) => {
+  let linkageBody = null;
+  let pushBody = null;
+  await openApp(page, {
+    hash: 'cameras/cam/rs-1/ai',
+    overrides: {
+      '/api/cameras': [
+        { id: 'rs-1', name: 'Raysharp AI', host: '192.168.1.50', port: 80, vendor: 'raysharp', username: 'admin', password: 'x' },
+      ],
+      '/api/ai/linkage': route => {
+        if (route.request().method() === 'POST') {
+          linkageBody = JSON.parse(route.request().postData());
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, data: linkageBody.changes }) });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ id: 'rs-1', channel: 0, ability: 'HumanVehicle', data: { record: true, buzzer: false, email: false, push: true } }) });
+      },
+      '/api/ai/event-push': route => {
+        pushBody = JSON.parse(route.request().postData());
+        return route.fulfill({ contentType: 'application/json', body: '{"ok":true}' });
+      },
+      '/api/events/stream': 'data: ' + JSON.stringify({ id: 'ev-1', device_id: 'rs-1', channel: 1, event_type: 'human_vehicle', source: 'webhook', timestamp: '2026-12-04 20:00:00' }) + '\n\n',
+    },
+  });
+
+  await expect(page.locator('#ce-ai-body')).toContainText('HumanVehicle');
+  await expect(page.locator('#ce-ai-events-tbody')).toContainText('human_vehicle');
+
+  await page.locator('[data-ai-ability="HumanVehicle"]').click();
+  await expect(page.getByTestId('ai-ability-editor')).toBeVisible();
+  await expect(page.locator('#ai-ed-sens')).toHaveAttribute('type', 'range');
+  await page.locator('#ai-ed-sens').fill('80');
+  await expect(page.locator('#ai-ed-sens-out')).toHaveText('80');
+
+  await page.locator('.ai-linkage-cb[data-linkage-key="buzzer"]').check();
+  await page.locator('#ai-linkage-save').click();
+  await expect.poll(() => linkageBody && linkageBody.changes.buzzer).toBe(true);
+
+  await page.locator('#ai-push-host').fill('192.168.1.2');
+  await page.locator('#ai-push-save').click();
+  await expect.poll(() => pushBody && pushBody.targetHost).toBe('192.168.1.2');
+});

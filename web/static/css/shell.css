@@ -1,5 +1,10 @@
 /* App Shell: Desktop Collapsible Sidebar, Tablet Rail, Safe-Area Topbar & Mobile BottomNav. */
 @layer shell {
+  html {
+    scroll-padding-top: calc(var(--topbar-h) + var(--safe-top) + 16px);
+    scroll-padding-bottom: calc(var(--bottomnav-h) + var(--safe-bottom) + 24px);
+  }
+
   .app {
     display: flex;
     min-height: 100dvh;

@@ -1,6 +1,7 @@
 /**
- * Phase 1 ESM Bootstrap & Legacy Bridge:
- * Wires AppShell, Dashboard, System telemetry, Sidebar collapse state, and proxy-safe links.
+ * Phase 1 + 2a + 2b ESM Bootstrap & Legacy Bridge:
+ * Wires AppShell, Dashboard, System, Camera List/Modals, Camera Detail (7 tabs),
+ * Bulk/Results/Firmware (SSEJobRunner), and NVR view cleanly with zero boot races.
  */
 import { store } from './core/store.js';
 import { initAppShell } from './components/app-shell.js';
@@ -16,6 +17,25 @@ import {
   fmtStreamInfo,
 } from './views/cameras-list.js';
 import { openCameraForm, openGallery, openQuickPtz } from './views/cameras-modals.js';
+import {
+  initCameraDetail,
+  openCameraDetail,
+  closeCameraDetail,
+  startDetailLive,
+  setPendingDetailChannel,
+  rebootDevice,
+} from './views/camera-detail.js';
+import {
+  initBulkView,
+  buildTiles,
+  checkPasswordBackup,
+  renderBulkSummary,
+  selectedCameraIds,
+  parseChannels,
+} from './views/cameras-bulk.js';
+import { initResultsView, renderResults } from './views/cameras-results.js';
+import { initFirmwareView } from './views/firmware.js';
+import { initNvrView, renderNvrList } from './views/nvr.js';
 
 const SIDEBAR_COLLAPSED_KEY = 'kspcam_sidebar_collapsed';
 
@@ -42,6 +62,24 @@ window.__kspCameras = {
   openGallery,
   openQuickPtz,
 };
+window.__kspDetail = {
+  open: openCameraDetail,
+  close: closeCameraDetail,
+  startLive: startDetailLive,
+  setPendingChannel: setPendingDetailChannel,
+  rebootDevice,
+};
+window.__kspBulk = {
+  buildTiles,
+  checkPasswordBackup,
+  renderSummary: renderBulkSummary,
+  selectedCameraIds,
+  parseChannels,
+  renderResults,
+};
+window.__kspNvr = {
+  render: renderNvrList,
+};
 
 function syncFromBootState() {
   const b = window.__kspBootState;
@@ -57,11 +95,12 @@ function boot() {
   initDashboardView();
   initSystemView();
   initCameraListView();
+  initCameraDetail();
+  initBulkView();
+  initResultsView();
+  initFirmwareView();
+  initNvrView();
   syncFromBootState();
-  if (window.__kspCamerasLoaded) {
-    renderCameras();
-    renderBulkSelection();
-  }
 
   const savedCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
   syncSidebarCollapse(savedCollapsed);
@@ -70,6 +109,15 @@ function boot() {
     syncSidebarCollapse(next);
     try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0'); } catch (_) {}
   });
+
+  window.__kspModulesReady = true;
+  if (window.__kspCamerasLoaded) {
+    renderCameras();
+    renderBulkSelection();
+    checkPasswordBackup();
+    window.__kspReRoute?.();
+  }
+  window.__kspMarkReady?.();
 }
 
 if (document.readyState === 'loading') {

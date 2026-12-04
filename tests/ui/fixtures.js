@@ -139,10 +139,22 @@ const DEFAULTS = {
   '/api/anti-a/trigger': { ok: true, enforced: 0, status: { enabled: true } },
   '/api/events/status': { running: true, mqttConnected: true, hubForward: false, totalEvents: 2 },
   '/api/events/config': { mqttEnabled: false, mqttTopic: 'kspcam/events', hubEnabled: false, pollSeconds: 5 },
-  '/api/events/list': { events: [], status: { running: true } },
+  '/api/events/list': { events: [], status: { running: true, total_events: 0, mqtt_connected: true, mqtt_broker: '127.0.0.1:12369', mqtt_published: 0 } },
   '/api/events/poll': { ok: true, emitted: 0, status: { running: true } },
-  '/api/ai/linkage': { id: 'cam-1', channel: 1, ability: 'PD', data: {} },
+  '/api/ai/capabilities': {
+    id: 'cam-1',
+    channels: [{
+      channel: 0, channelKey: 'CH1', channelName: 'Cổng chính', status: 'Online',
+      abilities: [
+        { category: 'Smart', ability: 'HumanVehicle', state: 'On', enabled: true, mutualAbility: ['FaceDetection'] },
+        { category: 'Smart', ability: 'LineCrossing', state: 'Off', enabled: false },
+      ],
+    }],
+  },
+  '/api/ai/setting': { id: 'cam-1', channel: 0, ability: 'HumanVehicle', data: { switch: true, sensitivity: 65 }, range: { sensitivity: { min: 1, max: 100 } } },
+  '/api/ai/linkage': { id: 'cam-1', channel: 0, ability: 'HumanVehicle', data: { record: true, buzzer: false, email: false, push: true } },
   '/api/ai/event-push': { ok: true },
+  '/api/raysharp/raw': { ok: true, response: { result: 'success', data: {} } },
   '/api/scheduler/jobs': { ok: true, jobs: [], running: true },
   '/api/scheduler/jobs/update': { ok: true, job: {} },
   '/api/scheduler/jobs/delete': { ok: true, message: 'deleted', id: '' },
@@ -264,6 +276,15 @@ async function mockApi(page, overrides = {}) {
     }
     if (path === '/api/playback') {
       return route.fulfill({ status: 200, contentType: 'video/mp4', body: Buffer.alloc(0) });
+    }
+    if (path === '/api/events/stream') {
+      const custom = table[path];
+      if (typeof custom === 'function') return custom(route, url);
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: typeof custom === 'string' ? custom : ': keepalive\n\n',
+      });
     }
     // Streaming endpoints.
     if (path === '/api/apply' || path === '/api/password') {

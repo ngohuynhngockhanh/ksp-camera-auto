@@ -1,0 +1,277 @@
+/**
+ * Phase 2b Camera Detail workspace (#cameras/cam/<encodedId>/<tab>).
+ * Owns the routed tab strip, the channel picker, the snapshot preview and the
+ * ONE live MJPEG preview that keeps running across tab switches (the point of
+ * the layout: watch the picture while changing it). Each tab lives in
+ * ./detail/*.js and reads the shared `ctx` for the open camera/channel.
+ */
+import { api } from '../core/api.js';
+import { store } from '../core/store.js';
+import { escapeHtml } from '../core/dom.js';
+import { showToast } from '../components/toast.js';
+import { createLivePreview, supportsLiveMjpeg } from '../components/live-preview.js';
+import * as osd from './detail/osd.js';
+import * as picture from './detail/picture.js';
+import * as media from './detail/media.js';
+import * as network from './detail/network.js';
+import * as ptz from './detail/ptz.js';
+import * as ai from './detail/ai.js';
+import * as maint from './detail/maint.js';
+
+export const DETAIL_TABS = ['osd', 'picture', 'video', 'audio', 'network', 'ptz', 'ai', 'maint'];
+const PER_CHANNEL_TABS = ['picture', 'video', 'audio', 'ai'];
+const bridge = () => window.__kspCamerasBridge || {};
+const $ = id => document.getElementById(id);
+
+/** Shared detail state. `tile` is replaced (never mutated) on camera/channel change. */
+export const ctx = {
+  tile: null, // { camId, camName, channel, stream }
+  activeTab: 'osd',
+  cam() {
+    const t = ctx.tile;
+    return t ? (bridge().getCameras?.() || []).find(c => c.id === t.camId) || null : null;
+  },
+};
+
+// Lazy tab loaders; a tab loads once per camera (per channel for PER_CHANNEL_TABS).
+const LOADERS = {
+  picture: t => picture.load(t),
+  video: t => media.loadVideo(t),
+  audio: t => media.loadAudio(t),
+  network: () => network.load(ctx.cam()),
+  ai: t => ai.load(t),
+  maint: () => maint.load(ctx.cam()),
+};
+const loaded = new Set();
+let pendingChannel = 0;
+let previewURL = null;
+let live = null;
+let openSeq = 0;
+
+export function setPendingDetailChannel(ch) { pendingChannel = ch; }
+
+export function startDetailLive() {
+  if (live && !live.running()) live.start();
+}
+
+function switchTab(tab) {
+  if (!DETAIL_TABS.includes(tab)) tab = 'osd';
+  ctx.activeTab = tab;
+  document.querySelectorAll('#ce-tabs .tab-btn').forEach(b => {
+    const on = b.dataset.ceTab === tab;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  DETAIL_TABS.forEach(t => { const p = $('ce-panel-' + t); if (p) p.hidden = t !== tab; });
+  if (tab !== 'ptz') ptz.stop();
+  if (!ctx.tile || !LOADERS[tab] || loaded.has(tab)) return;
+  loaded.add(tab);
+  LOADERS[tab](ctx.tile);
+}
+
+function revokePreview() {
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  previewURL = null;
+}
+
+async function loadPreview(cacheBust) {
+  const tile = ctx.tile;
+  const wrap = $('ce-preview-img-wrap');
+  if (!tile || !wrap) return;
+  wrap.innerHTML = '<span class="spinner"></span>';
+  try {
+    const blob = await api.getBlob('api/snapshot', {
+      id: tile.camId, channel: tile.channel, stream: tile.stream,
+      timeoutSeconds: store.timeoutSec(), _r: cacheBust ? Date.now() : undefined,
+    });
+    if (ctx.tile !== tile) return;
+    revokePreview();
+    previewURL = URL.createObjectURL(blob);
+    wrap.innerHTML = `<img src="${previewURL}" alt="${escapeHtml(tile.camName)} K${tile.channel + 1}">`;
+  } catch (e) {
+    if (ctx.tile === tile) wrap.innerHTML = `<div class="gallery-tile-err-msg">${escapeHtml(e.message)}</div>`;
+  }
+}
+
+// Fullscreen targets the live <img> while streaming, else the snapshot wrap.
+// iOS Safari has no element fullscreen: fall back to a CSS pseudo-fullscreen.
+function toggleFullscreen() {
+  const pseudo = document.querySelector('.detail-preview .is-pseudo-fullscreen');
+  if (pseudo) { pseudo.classList.remove('is-pseudo-fullscreen'); return; }
+  if (document.fullscreenElement) { document.exitFullscreen?.().catch(() => {}); return; }
+  const img = $('cd-live');
+  const target = (live && live.running() && !img.hidden) ? img : $('ce-preview-img-wrap');
+  const pseudoOn = () => target.classList.add('is-pseudo-fullscreen');
+  if (typeof target.requestFullscreen === 'function') {
+    try { Promise.resolve(target.requestFullscreen()).catch(pseudoOn); } catch (_) { pseudoOn(); }
+  } else if (typeof target.webkitRequestFullscreen === 'function') {
+    target.webkitRequestFullscreen();
+  } else {
+    pseudoOn();
+  }
+}
+
+// applyCapabilities disables tabs the vendor can't serve — and says why.
+function applyCapabilities(cam) {
+  const isFull = cam.vendor === 'dahua' || cam.vendor === 'raysharp';
+  const isMaintOrPTZ = isFull || cam.vendor === 'xiongmai';
+  const fullOnly = `Chỉ Dahua/KBVision và Raysharp hỗ trợ — camera này là ${cam.vendor}.`;
+  const caps = {
+    picture: [isFull, fullOnly],
+    ptz: [isMaintOrPTZ, fullOnly],
+    audio: [isFull, fullOnly],
+    ai: [cam.vendor === 'raysharp', `Chỉ thiết bị Raysharp AI hỗ trợ tab AI & Sự kiện — camera này là ${cam.vendor}.`],
+    maint: [isMaintOrPTZ, fullOnly],
+    video: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mã hoá cho ${cam.vendor}.`],
+    network: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mạng cho ${cam.vendor}.`],
+  };
+  Object.entries(caps).forEach(([tab, [ok, why]]) => {
+    const btn = $('ce-tab-btn-' + tab);
+    if (!btn) return;
+    btn.disabled = !ok;
+    btn.title = ok ? '' : why;
+    btn.classList.toggle('tab-unavailable', !ok);
+  });
+  const start = $('cd-live-start');
+  const liveOk = supportsLiveMjpeg(cam.vendor);
+  start.disabled = !liveOk;
+  start.title = liveOk ? '' : `Hãng ${cam.vendor} chỉ hỗ trợ ảnh chụp (Snapshot), chưa hỗ trợ xem trực tiếp MJPEG.`;
+}
+
+// populateChannels fills the channel picker from the device (an NVR lists its
+// channels; a plain camera has one) and honours a pending channel request.
+async function populateChannels(cam) {
+  const select = $('detail-channel');
+  select.innerHTML = '<option value="0">Kênh 1</option>';
+  select.disabled = true;
+  try {
+    const res = await api.get('api/nvr/channels', { id: cam.id, timeoutSeconds: store.timeoutSec() });
+    const chans = (res && res.channels) || [];
+    if (chans.length) {
+      select.innerHTML = chans.map((ch, i) => {
+        const idx = typeof ch.channel === 'number' ? ch.channel : i;
+        const label = ch.name ? `Kênh ${idx + 1} — ${escapeHtml(ch.name)}` : `Kênh ${idx + 1}`;
+        return `<option value="${idx}">${label}</option>`;
+      }).join('');
+      select.disabled = false;
+      cam.isNvr = true;
+    }
+  } catch (_) { /* the single-channel fallback still works */ }
+  const wanted = String(pendingChannel || 0);
+  pendingChannel = 0;
+  if (wanted !== '0' && Array.from(select.options).some(o => o.value === wanted) && ctx.tile && ctx.tile.camId === cam.id) {
+    select.value = wanted;
+    ctx.tile = { ...ctx.tile, channel: parseInt(wanted, 10) || 0 };
+    PER_CHANNEL_TABS.forEach(t => loaded.delete(t));
+  }
+}
+
+function resetTabs() {
+  loaded.clear();
+  osd.reset();
+  picture.reset();
+  media.reset();
+  network.reset();
+  ai.reset();
+  maint.reset();
+}
+
+export async function openCameraDetail(sel) {
+  const cams = bridge().getCameras?.() || [];
+  const cam = cams.find(x => x.id === sel.id);
+  if (!cam) {
+    // Inventory may still be loading; loadCameras() re-runs the route when done.
+    if (cams.length) {
+      showToast('Không tìm thấy camera trong kho.', 'err');
+      location.hash = '#cameras/list';
+    }
+    return;
+  }
+  const seq = ++openSeq;
+  if (!ctx.tile || ctx.tile.camId !== cam.id) {
+    live?.stop();
+    revokePreview();
+    resetTabs();
+    ctx.tile = { camId: cam.id, camName: cam.name || cam.host, channel: 0, stream: 0 };
+    $('detail-name').textContent = cam.name || cam.host;
+    $('detail-meta').textContent = `${cam.host}:${cam.port} · ${cam.vendor}${cam.isNvr ? ' · đầu ghi' : ''}`;
+    applyCapabilities(cam);
+    await populateChannels(cam);
+    if (seq !== openSeq || !ctx.tile || ctx.tile.camId !== cam.id) return;
+    loadPreview(false);
+    osd.load(ctx.tile);
+  }
+  switchTab(sel.tab);
+}
+
+export function closeCameraDetail() {
+  openSeq++;
+  maint.close();
+  ai.close();
+  ptz.stop();
+  if (!ctx.tile) return;
+  live?.stop();
+  revokePreview();
+  ctx.tile = null;
+  loaded.clear();
+  network.reset();
+  document.querySelector('.detail-preview .is-pseudo-fullscreen')?.classList.remove('is-pseudo-fullscreen');
+}
+
+function onChannelChange(ev) {
+  if (!ctx.tile) return;
+  ctx.tile = { ...ctx.tile, channel: parseInt(ev.target.value, 10) || 0 };
+  PER_CHANNEL_TABS.forEach(t => loaded.delete(t));
+  picture.reset();
+  media.reset();
+  ai.reset();
+  const wasLive = live.running();
+  live.stop();
+  loadPreview(true);
+  osd.load(ctx.tile);
+  switchTab(ctx.activeTab);
+  if (wasLive) live.start();
+}
+
+function setPreviewCollapsed(collapsed) {
+  const aside = $('cd-preview');
+  const btn = $('cd-preview-toggle');
+  aside.classList.toggle('is-collapsed', collapsed);
+  btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  btn.textContent = collapsed ? 'Hiện ảnh ▾' : 'Thu gọn ảnh ▴';
+}
+
+export function initCameraDetail() {
+  live = createLivePreview({
+    img: $('cd-live'),
+    start: $('cd-live-start'),
+    extend: $('cd-live-extend'),
+    stop: $('cd-live-stop'),
+    status: $('cd-live-status'),
+  }, () => (ctx.tile ? { id: ctx.tile.camId, channel: ctx.tile.channel, vendor: ctx.cam()?.vendor } : null));
+
+  $('cd-live-fullscreen')?.addEventListener('click', toggleFullscreen);
+  $('cd-preview-media')?.addEventListener('click', ev => {
+    const el = ev.target.closest('.is-pseudo-fullscreen');
+    if (el) el.classList.remove('is-pseudo-fullscreen');
+  });
+  $('cd-preview-toggle')?.addEventListener('click', () => setPreviewCollapsed(!$('cd-preview').classList.contains('is-collapsed')));
+  $('ce-preview-reload')?.addEventListener('click', () => loadPreview(true));
+  $('detail-channel')?.addEventListener('change', onChannelChange);
+  // Tab clicks drive the hash so the page is linkable and Back steps through tabs.
+  $('ce-tabs')?.addEventListener('click', ev => {
+    const btn = ev.target.closest('.tab-btn');
+    if (!btn || btn.disabled || !ctx.tile) return;
+    bridge().gotoDetail?.(ctx.tile.camId, btn.dataset.ceTab);
+  });
+
+  osd.init(ctx);
+  picture.init(ctx);
+  media.init(ctx);
+  network.init(ctx);
+  ptz.init(ctx);
+  ai.init(ctx);
+  maint.init(ctx);
+}
+
+export { rebootDevice } from './detail/maint.js';

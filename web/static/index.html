@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="css/shell.css">
 <link rel="stylesheet" href="css/components.css">
 <link rel="stylesheet" href="css/views/cameras.css">
+<link rel="stylesheet" href="css/views/camera-detail.css">
 <link rel="stylesheet" href="vis-timeline-graph2d.min.css">
 <link rel="stylesheet" href="style.css">
 <link rel="modulepreload" href="js/core/url.js">
@@ -152,10 +153,6 @@
           <div class="task-tabs" id="camera-task-tabs" aria-label="Khu vực camera">
             <a href="#cameras/list" data-camera-task="list" data-testid="task-tab-list">Danh sách</a>
             <a href="#cameras/bulk" data-camera-task="bulk" data-testid="task-tab-bulk">Chỉnh hàng loạt</a>
-            <a href="#cameras/nvr" data-camera-task="nvr" data-testid="task-tab-nvr">Đầu ghi</a>
-            <a href="#cameras/anti-a" data-camera-task="anti-a" data-testid="task-tab-anti-a">🛡️ Anti-A Guardian</a>
-            <a href="#cameras/traffic" data-camera-task="traffic" data-testid="task-tab-traffic">🌐 Lưu Lượng (iftop)</a>
-            <a href="#cameras/scheduler" data-camera-task="scheduler" data-testid="task-tab-scheduler">⏰ Hẹn giờ</a>
             <a href="#cameras/results" data-camera-task="results" data-testid="task-tab-results">Kết quả</a>
           </div>
 
@@ -171,9 +168,12 @@
             </div>
 
             <div class="detail-layout">
-              <aside class="detail-preview">
-                <div class="ce-preview-img-wrap" id="ce-preview-img-wrap"><span class="spinner"></span></div>
-                <img id="cd-live" class="ptz-live-img" alt="Xem trực tiếp" hidden>
+              <aside class="detail-preview" id="cd-preview">
+                <button class="btn btn-ghost btn-sm detail-preview-toggle" type="button" id="cd-preview-toggle" data-testid="detail-preview-toggle" aria-expanded="true" aria-controls="cd-preview-media">Thu gọn ảnh ▴</button>
+                <div class="detail-preview-media" id="cd-preview-media">
+                  <div class="ce-preview-img-wrap" id="ce-preview-img-wrap"><span class="spinner"></span></div>
+                  <img id="cd-live" class="ptz-live-img" alt="Xem trực tiếp" hidden>
+                </div>
                 <div class="detail-preview-actions">
                   <button class="btn btn-primary btn-sm" type="button" id="cd-live-start" data-testid="live-start">▶ Xem trực tiếp</button>
                   <button class="btn btn-secondary btn-sm" type="button" id="cd-live-extend" data-testid="live-extend" hidden>+5 phút</button>
@@ -238,8 +238,8 @@
                 </div>
 
                 <div class="card detail-panel" id="ce-panel-network" hidden>
-                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; flex-wrap: wrap; gap: 6px;">
-                    <p class="card-sub" style="margin: 0;">Đọc/ghi qua cổng cấu hình DVRIP đang dùng. Quét Wi-Fi cần thêm cổng HTTP (80) của camera.</p>
+                  <div class="detail-panel-head">
+                    <p class="card-sub">Đọc/ghi qua cổng cấu hình DVRIP đang dùng. Quét Wi-Fi cần thêm cổng HTTP (80) của camera.</p>
                     <button class="btn btn-sm btn-secondary" type="button" id="detail-traffic-shortcut-btn">🌐 Soi Lưu Lượng (iftop)</button>
                   </div>
                   <div class="msg" id="net-msg"></div>
@@ -247,7 +247,7 @@
                 </div>
 
                 <div class="card detail-panel" id="ce-panel-ptz" hidden>
-                  <p class="card-sub">Giữ nút để xoay/zoom, thả ra để dừng. Bật <b>Xem trực tiếp</b> ở cột trái để canh chỉnh realtime.</p>
+                  <p class="card-sub">Giữ nút để xoay/zoom, thả ra để dừng (hoặc giữ phím mũi tên / W A S D). Bật <b>Xem trực tiếp</b> ở khung ảnh để canh chỉnh realtime.</p>
                   <div class="msg" id="ce-ptz-msg"></div>
                   <div class="ptz-pad">
                     <button class="ptz-btn" data-ptz="LeftUp" aria-label="Trái trên">↖</button>
@@ -263,6 +263,7 @@
                   <div class="field field-sm section-gap">
                     <label for="ce-ptz-speed">Tốc độ (1–8)</label>
                     <input id="ce-ptz-speed" type="range" min="1" max="8" value="5">
+                    <output class="range-readout" id="ce-ptz-speed-out" for="ce-ptz-speed">5</output>
                   </div>
                   <div class="row">
                     <button class="btn btn-secondary" data-ptz="ZoomTele" aria-label="Zoom vào">Zoom + (gần)</button>
@@ -283,23 +284,6 @@
               </div>
             </div>
           </section>
-
-          <div class="card" data-camera-panel="nvr">
-            <div class="card-head-row">
-              <div>
-                <div class="card-title">Đầu ghi (NVR)</div>
-                <p class="card-sub">Camera không có thẻ nhớ sẽ xem lại/tải từ đầu ghi ở kênh đã liên kết. <a href="#help/kho-camera">Xem hướng dẫn</a></p>
-              </div>
-              <button class="btn" type="button" id="nvr-open-btn" data-testid="nvr-link-open">Quét &amp; liên kết đầu ghi</button>
-            </div>
-            <div class="msg" id="nvr-card-msg"></div>
-            <div class="table-wrap">
-              <table class="reflow" id="nvr-list-table">
-                  <thead><tr><th>Đầu ghi</th><th>Host</th><th>Camera đã liên kết</th><th>Sức khỏe</th><th></th></tr></thead>
-                <tbody id="nvr-list-tbody" data-testid="nvr-list"><tr><td colspan="4" class="empty-hint">Đang tải...</td></tr></tbody>
-              </table>
-            </div>
-          </div>
 
           <div class="card" data-camera-panel="list">
             <div class="card-head-row">
@@ -516,7 +500,7 @@
                 <input id="pw-pass" type="text" value="smarthome12345">
               </div>
               <button class="btn btn-danger" id="pw-btn" data-testid="bulk-password-apply">Đổi mật khẩu</button>
-              <button class="btn btn-secondary" id="pw-restore-btn" data-testid="bulk-password-restore" style="display:none;">Khôi phục mật khẩu cũ</button>
+              <button class="btn btn-secondary" id="pw-restore-btn" data-testid="bulk-password-restore" hidden>Khôi phục mật khẩu cũ</button>
             </div>
             <p class="muted" id="pw-backup-hint">Đổi xong tool tự động sao lưu mật khẩu cũ và cập nhật kho để không bị khóa ngoài.</p>
           </details>
@@ -591,9 +575,135 @@
               </table>
             </div>
           </div>
+        </section>
+
+        <!-- Đầu ghi NVR -->
+        <section class="view" id="view-nvr" data-view="nvr" data-testid="view-nvr">
+          <div class="page-heading">
+            <div>
+              <h2 class="page-title">Đầu ghi NVR</h2>
+              <p class="page-lead">Liên kết camera không thẻ nhớ với đầu ghi, theo dõi sức khỏe ghi hình và ổ cứng.</p>
+            </div>
+          </div>
+          <div class="card" id="nvr-card">
+            <div class="card-head-row">
+              <div>
+                <div class="card-title">Đầu ghi (NVR)</div>
+                <p class="card-sub">Camera không có thẻ nhớ sẽ xem lại/tải từ đầu ghi ở kênh đã liên kết. <a href="#help/kho-camera">Xem hướng dẫn</a></p>
+              </div>
+              <button class="btn" type="button" id="nvr-open-btn" data-testid="nvr-link-open">Quét &amp; liên kết đầu ghi</button>
+            </div>
+            <div class="msg" id="nvr-card-msg"></div>
+            <div class="table-wrap">
+              <table class="reflow" id="nvr-list-table">
+                  <thead><tr><th>Đầu ghi</th><th>Host</th><th>Camera đã liên kết</th><th>Sức khỏe</th><th></th></tr></thead>
+                <tbody id="nvr-list-tbody" data-testid="nvr-list"><tr><td colspan="4" class="empty-hint">Đang tải...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tự động hóa -->
+        <section class="view" id="view-automation" data-view="automation" data-testid="view-automation">
+          <div class="page-heading">
+            <div>
+              <h2 class="page-title">Tự động hóa</h2>
+              <p class="page-lead">Hẹn giờ tác vụ, khóa cấu hình chống đổi codec và soi lưu lượng mạng.</p>
+            </div>
+          </div>
+          <div class="task-tabs" id="automation-task-tabs" aria-label="Khu vực tự động hóa">
+            <a href="#automation/scheduler" data-automation-task="scheduler" data-testid="automation-tab-scheduler">⏰ Hẹn giờ</a>
+            <a href="#automation/anti-a" data-automation-task="anti-a" data-testid="automation-tab-anti-a">🛡️ Anti-A Guardian</a>
+            <a href="#automation/traffic" data-automation-task="traffic" data-testid="automation-tab-traffic">🌐 Lưu Lượng (iftop)</a>
+          </div>
+
+          <!-- Camera Task Scheduler Panel -->
+          <div class="card" data-automation-panel="scheduler" id="camera-task-scheduler">
+            <div class="card-head-row">
+              <div>
+                <div class="card-title">⏰ Hẹn Giờ Tác Vụ (Camera Scheduler)</div>
+                <p class="card-sub">Lập lịch tự động chuyển chế độ màu Ngày/Đêm (Full Color ban ngày, Auto ban đêm) hoặc khởi động lại camera định kỳ theo lịch trình cấu hình.</p>
+              </div>
+              <div style="display:flex; gap:0.5rem; align-items:center;">
+                <button class="btn btn-primary" type="button" id="scheduler-add-btn" data-testid="scheduler-add-btn">+ Thêm lịch trình</button>
+                <button class="btn btn-secondary" type="button" id="scheduler-refresh-btn" data-testid="scheduler-refresh-btn">Làm mới</button>
+              </div>
+            </div>
+
+            <!-- Stats Overview Grid -->
+            <div class="scheduler-stats-grid section-gap">
+              <div class="scheduler-stat-card">
+                <span class="scheduler-stat-title">Tổng số lịch trình</span>
+                <span class="scheduler-stat-val" id="scheduler-stat-total">0</span>
+              </div>
+              <div class="scheduler-stat-card">
+                <span class="scheduler-stat-title">Đang kích hoạt</span>
+                <span class="scheduler-stat-val" id="scheduler-stat-active" style="color: var(--success, #10b981);">0</span>
+              </div>
+              <div class="scheduler-stat-card">
+                <span class="scheduler-stat-title">Lần chạy gần nhất</span>
+                <span class="scheduler-stat-val" id="scheduler-stat-last-run" style="font-size:0.95rem;">—</span>
+              </div>
+              <div class="scheduler-stat-card">
+                <span class="scheduler-stat-title">Trạng thái bộ lập lịch</span>
+                <span class="scheduler-stat-val" id="scheduler-stat-running">🟢 Đang chạy</span>
+              </div>
+            </div>
+
+            <div class="msg" id="scheduler-msg"></div>
+
+            <!-- Scheduled Jobs Table -->
+            <div class="section-gap">
+              <h4 style="margin: 0 0 0.5rem 0; font-size: 0.95rem;">📅 Danh sách Lịch Trình Tự Động</h4>
+              <div class="table-wrap" style="overflow-x: auto;">
+                <table class="reflow" id="scheduler-jobs-table">
+                  <thead>
+                    <tr>
+                      <th style="min-width: 140px;">Tên lịch trình</th>
+                      <th style="min-width: 180px;">Hành động</th>
+                      <th style="min-width: 130px;">Giờ chạy / Ngày</th>
+                      <th style="min-width: 140px;">Camera áp dụng</th>
+                      <th style="min-width: 120px;">Lần chạy tới</th>
+                      <th style="min-width: 110px;">Kết quả gần nhất</th>
+                      <th style="min-width: 110px;">Trạng thái</th>
+                      <th style="min-width: 200px; text-align: right;">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="scheduler-jobs-tbody">
+                    <tr><td colspan="8" class="empty-hint">Đang tải danh sách lịch trình...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Execution History Log Section -->
+            <div class="section-gap" style="margin-top: 1.5rem;">
+              <div class="card-head-row">
+                <h4 style="margin: 0; font-size: 0.95rem;">📋 Nhật ký thực thi gần nhất (Execution History)</h4>
+                <button class="btn btn-sm btn-secondary" type="button" id="scheduler-clear-history-btn">Xóa nhật ký</button>
+              </div>
+              <div class="table-wrap section-gap" style="max-height: 320px; overflow-y: auto;">
+                <table class="reflow" id="scheduler-history-table">
+                  <thead>
+                    <tr>
+                      <th style="min-width: 130px;">Thời gian</th>
+                      <th style="min-width: 140px;">Tác vụ</th>
+                      <th style="min-width: 120px;">Loại tác vụ</th>
+                      <th style="min-width: 90px;">Thời lượng</th>
+                      <th style="min-width: 110px;">Trạng thái</th>
+                      <th>Chi tiết kết quả / Phản hồi</th>
+                    </tr>
+                  </thead>
+                  <tbody id="scheduler-history-tbody">
+                    <tr><td colspan="6" class="empty-hint">Chưa có lịch sử thực thi nào.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
 
           <!-- Anti-A Guardian Panel -->
-          <div class="card" data-camera-panel="anti-a" id="camera-panel-anti-a">
+          <div class="card" data-automation-panel="anti-a" id="camera-panel-anti-a">
             <div class="card-head-row">
               <div>
                 <div class="card-title">🛡️ Anti-A Guardian (Bảo Vệ Khóa H.265 & Smart Codec)</div>
@@ -678,7 +788,7 @@
           </div>
 
           <!-- Traffic Inspector (iftop) Panel -->
-          <div class="card" data-camera-panel="traffic" id="camera-panel-traffic">
+          <div class="card" data-automation-panel="traffic" id="camera-panel-traffic">
             <div class="card-head-row">
               <div>
                 <div class="card-title">🌐 Lưu Lượng Mạng Thời Gian Thực (iftop Live Inspector)</div>
@@ -746,91 +856,6 @@
                   <tr><td colspan="7" class="empty-hint">Bấm "Bật Giám Sát" để bắt đầu theo dõi lưu lượng mạng thời gian thực.</td></tr>
                 </tbody>
               </table>
-            </div>
-          </div>
-
-          <!-- Camera Task Scheduler Panel -->
-          <div class="card" data-camera-panel="scheduler" id="camera-task-scheduler">
-            <div class="card-head-row">
-              <div>
-                <div class="card-title">⏰ Hẹn Giờ Tác Vụ (Camera Scheduler)</div>
-                <p class="card-sub">Lập lịch tự động chuyển chế độ màu Ngày/Đêm (Full Color ban ngày, Auto ban đêm) hoặc khởi động lại camera định kỳ theo lịch trình cấu hình.</p>
-              </div>
-              <div style="display:flex; gap:0.5rem; align-items:center;">
-                <button class="btn btn-primary" type="button" id="scheduler-add-btn" data-testid="scheduler-add-btn">+ Thêm lịch trình</button>
-                <button class="btn btn-secondary" type="button" id="scheduler-refresh-btn" data-testid="scheduler-refresh-btn">Làm mới</button>
-              </div>
-            </div>
-
-            <!-- Stats Overview Grid -->
-            <div class="scheduler-stats-grid section-gap">
-              <div class="scheduler-stat-card">
-                <span class="scheduler-stat-title">Tổng số lịch trình</span>
-                <span class="scheduler-stat-val" id="scheduler-stat-total">0</span>
-              </div>
-              <div class="scheduler-stat-card">
-                <span class="scheduler-stat-title">Đang kích hoạt</span>
-                <span class="scheduler-stat-val" id="scheduler-stat-active" style="color: var(--success, #10b981);">0</span>
-              </div>
-              <div class="scheduler-stat-card">
-                <span class="scheduler-stat-title">Lần chạy gần nhất</span>
-                <span class="scheduler-stat-val" id="scheduler-stat-last-run" style="font-size:0.95rem;">—</span>
-              </div>
-              <div class="scheduler-stat-card">
-                <span class="scheduler-stat-title">Trạng thái bộ lập lịch</span>
-                <span class="scheduler-stat-val" id="scheduler-stat-running">🟢 Đang chạy</span>
-              </div>
-            </div>
-
-            <div class="msg" id="scheduler-msg"></div>
-
-            <!-- Scheduled Jobs Table -->
-            <div class="section-gap">
-              <h4 style="margin: 0 0 0.5rem 0; font-size: 0.95rem;">📅 Danh sách Lịch Trình Tự Động</h4>
-              <div class="table-wrap" style="overflow-x: auto;">
-                <table class="reflow" id="scheduler-jobs-table">
-                  <thead>
-                    <tr>
-                      <th style="min-width: 140px;">Tên lịch trình</th>
-                      <th style="min-width: 180px;">Hành động</th>
-                      <th style="min-width: 130px;">Giờ chạy / Ngày</th>
-                      <th style="min-width: 140px;">Camera áp dụng</th>
-                      <th style="min-width: 120px;">Lần chạy tới</th>
-                      <th style="min-width: 110px;">Kết quả gần nhất</th>
-                      <th style="min-width: 110px;">Trạng thái</th>
-                      <th style="min-width: 200px; text-align: right;">Thao tác</th>
-                    </tr>
-                  </thead>
-                  <tbody id="scheduler-jobs-tbody">
-                    <tr><td colspan="8" class="empty-hint">Đang tải danh sách lịch trình...</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <!-- Execution History Log Section -->
-            <div class="section-gap" style="margin-top: 1.5rem;">
-              <div class="card-head-row">
-                <h4 style="margin: 0; font-size: 0.95rem;">📋 Nhật ký thực thi gần nhất (Execution History)</h4>
-                <button class="btn btn-sm btn-secondary" type="button" id="scheduler-clear-history-btn">Xóa nhật ký</button>
-              </div>
-              <div class="table-wrap section-gap" style="max-height: 320px; overflow-y: auto;">
-                <table class="reflow" id="scheduler-history-table">
-                  <thead>
-                    <tr>
-                      <th style="min-width: 130px;">Thời gian</th>
-                      <th style="min-width: 140px;">Tác vụ</th>
-                      <th style="min-width: 120px;">Loại tác vụ</th>
-                      <th style="min-width: 90px;">Thời lượng</th>
-                      <th style="min-width: 110px;">Trạng thái</th>
-                      <th>Chi tiết kết quả / Phản hồi</th>
-                    </tr>
-                  </thead>
-                  <tbody id="scheduler-history-tbody">
-                    <tr><td colspan="6" class="empty-hint">Chưa có lịch sử thực thi nào.</td></tr>
-                  </tbody>
-                </table>
-              </div>
             </div>
           </div>
         </section>

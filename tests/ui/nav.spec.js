@@ -39,13 +39,25 @@ test('legacy camera hashes still resolve', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop');
   await openApp(page);
 
-  // #cameras/devices was split; the NVR half kept the tab.
+  // #cameras/devices moved into the dedicated #view-nvr domain.
   await page.evaluate(() => { location.hash = '#cameras/devices'; });
-  await expect(page.getByTestId('task-tab-nvr')).toHaveClass(/active/);
+  await expect(page.getByTestId('view-nvr')).toBeVisible();
+  await expect(page.locator('#sidebar-nav [data-nav-hash="nvr"]')).toHaveClass(/active/);
+
+  // #cameras/scheduler, #cameras/anti-a, #cameras/traffic route to #view-automation.
+  await page.evaluate(() => { location.hash = '#cameras/scheduler'; });
+  await expect(page.getByTestId('view-automation')).toBeVisible();
+  await expect(page.getByTestId('automation-tab-scheduler')).toHaveClass(/active/);
+  await page.evaluate(() => { location.hash = '#cameras/anti-a'; });
+  await expect(page.getByTestId('automation-tab-anti-a')).toHaveClass(/active/);
+  await page.evaluate(() => { location.hash = '#cameras/traffic'; });
+  await expect(page.getByTestId('automation-tab-traffic')).toHaveClass(/active/);
 
   // #bulk / #results predate the merged camera workspace.
   await page.evaluate(() => { location.hash = '#bulk'; });
   await expect(page.getByTestId('task-tab-bulk')).toHaveClass(/active/);
+  await page.evaluate(() => { location.hash = '#results'; });
+  await expect(page.getByTestId('task-tab-results')).toHaveClass(/active/);
 });
 
 test('nvr-storage deep link opens the NVR maintenance tab after load', async ({ page }, testInfo) => {

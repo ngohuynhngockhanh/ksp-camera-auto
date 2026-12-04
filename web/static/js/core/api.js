@@ -58,6 +58,14 @@ export const api = {
   }),
   del: (path, params, opts) => request(path, { ...opts, method: 'DELETE', params }),
 
+  /** GET a binary body (e.g. /api/snapshot) as a Blob, with the same 401/error handling. */
+  async getBlob(path, params, opts = {}) {
+    const res = await fetch(buildApiUrl(path, params), { ...opts, method: 'GET' });
+    if (res.status === 401) redirectToLogin();
+    if (!res.ok) throw await parseError(res);
+    return res.blob();
+  },
+
   /**
    * Unified POST SSE reader used by all 5 server SSE endpoints:
    * /api/apply, /api/password, /api/password/restore, /api/scan/try-password, /api/firmware/apply
