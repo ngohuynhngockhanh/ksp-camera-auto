@@ -1,6 +1,6 @@
 ---
 id: hinh-anh-mau-sac
-title: "Chỉnh màu hình ảnh (Dahua/KBVision)"
+title: "Chỉnh màu hình ảnh (Dahua, Hikvision/EZVIZ, Raysharp)"
 section: dahua
 order: 10
 keywords: [chỉnh màu, màu, độ sáng, sáng, tối, độ tương phản, bão hòa, sắc độ, ngược sáng, chống chói, WDR, BLC, HLC, cân bằng trắng, ngày đêm, xoay ảnh, lật ảnh, phơi sáng]
@@ -15,16 +15,16 @@ sắc độ, cân bằng trắng, chế độ ngày/đêm và các mức **chố
 (BLC/HLC/WDR). Có **ảnh xem trực tiếp** ngay trong hộp thoại để bạn thấy kết
 quả trước và sau khi chỉnh.
 
-> **Lưu ý:** đây là tính năng **chỉ dành cho Dahua/KBVision**. Camera Hikvision
-> sẽ báo lỗi `camera này không hỗ trợ tính năng này (chỉ Dahua/KBVision)` và
-> không hiện tab **Chỉnh màu**.
+> **Lưu ý:** hỗ trợ **Dahua/KBVision**, **Raysharp** và **Hikvision/EZVIZ**
+> (qua cổng `8000`/`8443` chỉnh Độ sáng, Tương phản, Bão hòa, Sắc độ). Các hãng
+> khác không mở tab **Chỉnh màu**.
 
 ## Cách dùng
 
 1. Mở tab [Kho camera](#cameras), bấm **Xem hình** (hoặc **Tất cả kênh**) ở
    camera cần chỉnh để mở khung xem.
 2. Ở kênh muốn chỉnh, bấm **Cấu hình chi tiết** để mở trang chi tiết camera.
-3. Chuyển sang tab **Chỉnh màu** (chỉ hiện với camera Dahua/KBVision).
+3. Chuyển sang tab **Chỉnh màu**.
 4. Chọn chế độ chỉnh:
    - **Cơ bản** — các thông số hay dùng nhất, gồm: **WhiteBalance** (cân bằng
      trắng), **Flip** (lật ảnh), **Xoay ảnh**, **DayNightColor** (Luôn màu / Tự
@@ -53,8 +53,9 @@ quả trước và sau khi chỉnh.
 
 ## Sự cố thường gặp
 
-- Không thấy tab **Chỉnh màu** → camera đang là Hikvision, hoặc trong kho khai
-  báo sai hãng. Kiểm tra lại cột **Hãng** ở [Kho camera](#cameras).
+- Không thấy tab **Chỉnh màu** → camera thuộc hãng chưa hỗ trợ, hoặc trong kho khai
+  báo sai hãng. Kiểm tra lại cột **Hãng** ở [Kho camera](#cameras). Với Hikvision/EZVIZ,
+  cần kết nối cổng `8000`/`8443` (hoặc để kspcam tự chuyển từ cổng `80`).
 - Đã lưu nhưng ảnh **không đổi** → bấm **Tải lại ảnh** để chụp mới (ảnh cũ có
   thể còn trong bộ nhớ đệm); một số model cần vài giây để áp màu mới.
 - Kéo BLC/HLC/WDR mà hình **không sáng hơn** → cảnh quá ngược sáng vượt khả

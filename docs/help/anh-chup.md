@@ -42,16 +42,20 @@ xem camera riêng.
   H.265/H.264 gốc kèm âm thanh (AAC / G.711A / G.711U) không cần giải mã lại
   trên thiết bị (0% `ffmpeg`).
 - Hỗ trợ đầy đủ cả **6 hãng camera**: **Dahua / KBVision** (ưu tiên kết nối trực
-  tiếp DVRIP và tự động chuyển sang RTSP khi cần), cùng **Hikvision**, **Tiandy**,
-  **Raysharp**, **Xiongmai**, và **TVT** (kết nối RTSP TCP-interleaved thuần Go
-  trên cổng `554`).
+  tiếp DVRIP và tự động chuyển sang RTSP khi cần), **Hikvision / EZVIZ** (hỗ trợ
+  cả kết nối thuần cổng `8000`/`8443` RealPlay lẫn RTSP `554` và tự động chuyển
+  đổi qua lại), cùng **Tiandy**, **Raysharp**, **Xiongmai**, và **TVT** (kết nối
+  RTSP TCP-interleaved thuần Go trên cổng `554`).
 - Có thể chuyển nhanh luồng **SD / HD**, bật/tắt tiếng (**Âm thanh**), hoặc bật
   chế độ **Siêu nhanh** (WebCodecs trên kết nối HTTPS) để điều khiển PTZ mượt mà.
 - Nhiều người cùng xem một camera sẽ chia sẻ chung một kết nối về camera. Nếu
-  trình duyệt đời cũ hoặc kết nối WebSocket gặp lỗi:
-  - Camera **Dahua / KBVision** và **Tiandy** tự động lùi về luồng MJPEG (`/api/live`).
-  - Camera **Hikvision**, **Raysharp**, **Xiongmai**, **TVT** hiển thị thông báo
-    lỗi tiếng Việt rõ ràng để kiểm tra cổng RTSP `554` hoặc dùng **Ảnh chụp (Snapshot)**.
+  trình duyệt đời cũ, trình duyệt Linux chưa có bộ giải mã H.265/HEVC (như khi xem
+  EZVIZ H6c), hoặc kết nối WebSocket gặp lỗi:
+  - Camera **Dahua / KBVision**, **Hikvision / EZVIZ** và **Tiandy** tự động lùi
+    về luồng MJPEG (`/api/live` — với Hikvision/EZVIZ dùng ảnh chụp trực tiếp
+    qua cổng `8000` hoặc ISAPI).
+  - Camera **Raysharp**, **Xiongmai**, **TVT** hiển thị thông báo lỗi tiếng Việt
+    rõ ràng để kiểm tra cổng RTSP `554` hoặc dùng **Ảnh chụp (Snapshot)**.
 
 ## Lưu ý
 

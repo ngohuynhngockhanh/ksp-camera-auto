@@ -18,6 +18,7 @@ import (
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
@@ -31,11 +32,39 @@ const (
 	liveWSMaxReadBytes          = 4096
 	defaultLiveRTSPPort         = 554
 	dahuaDVRIPPrimaryMaxTimeout = 5 * time.Second
+	hikPrimaryMaxTimeout        = 5 * time.Second
 )
 
 type liveSourceOpeners struct {
-	openDahua func(ctx context.Context, dev config.Device, ch, stream int, opts dahua.DialOptions) (livehub.StreamSource, error)
-	openRTSP  func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error)
+	openDahua   func(ctx context.Context, dev config.Device, ch, stream int, opts dahua.DialOptions) (livehub.StreamSource, error)
+	openHik8000 func(ctx context.Context, opts hik8000.Options, ch, stream int) (livehub.StreamSource, error)
+	openRTSP    func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error)
+}
+
+func primaryAttemptContext(ctx context.Context, maxTimeout time.Duration) (context.Context, context.CancelFunc) {
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 2*time.Second {
+			half := rem / 2
+			if half > maxTimeout {
+				half = maxTimeout
+			}
+			return context.WithTimeout(ctx, half)
+		}
+		return ctx, nil
+	}
+	return context.WithTimeout(ctx, maxTimeout)
+}
+
+func hik8000LiveOptions(dev config.Device) hik8000.Options {
+	return hik8000.Options{
+		Host:     dev.Host,
+		Port:     hik8000.DefaultPort,
+		TLSPort:  hik8000.DefaultTLSPort,
+		UseTLS:   dev.Port == hik8000.DefaultTLSPort,
+		AutoTLS:  true,
+		Username: dev.Username,
+		Password: dev.Password,
+	}
 }
 
 // buildVendorRTSPURL builds the verified RTSP live URL for all 6 supported camera
@@ -108,6 +137,9 @@ func newMultiVendorLiveSourceFactory(
 	if openers.openDahua == nil {
 		openers.openDahua = livehub.NewDahuaSource
 	}
+	if openers.openHik8000 == nil {
+		openers.openHik8000 = livehub.NewHik8000Source
+	}
 	if openers.openRTSP == nil {
 		openers.openRTSP = func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
 			return livehub.NewRTSPSource(ctx, rawURL, opts)
@@ -122,19 +154,7 @@ func newMultiVendorLiveSourceFactory(
 		switch dev.Vendor {
 		case config.VendorDahua:
 			// Primary: pure-Go Dahua DVRIP RealPlay (37777 / 8888 fallback).
-			dvripCtx := ctx
-			var dvripCancel context.CancelFunc
-			if dl, ok := ctx.Deadline(); ok {
-				if rem := time.Until(dl); rem > 2*time.Second {
-					half := rem / 2
-					if half > dahuaDVRIPPrimaryMaxTimeout {
-						half = dahuaDVRIPPrimaryMaxTimeout
-					}
-					dvripCtx, dvripCancel = context.WithTimeout(ctx, half)
-				}
-			} else {
-				dvripCtx, dvripCancel = context.WithTimeout(ctx, dahuaDVRIPPrimaryMaxTimeout)
-			}
+			dvripCtx, dvripCancel := primaryAttemptContext(ctx, dahuaDVRIPPrimaryMaxTimeout)
 			src, dvripErr := openers.openDahua(dvripCtx, dev, ch, stream, dialOpts)
 			if dvripCancel != nil {
 				dvripCancel()
@@ -158,7 +178,64 @@ func newMultiVendorLiveSourceFactory(
 			}
 			return nil, fmt.Errorf("dahua live failed (dvrip: %v; rtsp: %w)", dvripErr, rtspErr)
 
-		case config.VendorHikvision, config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT:
+		case config.VendorHikvision:
+			hikOpts := hik8000LiveOptions(dev)
+			if dev.Port == hik8000.DefaultPort || dev.Port == hik8000.DefaultTLSPort {
+				// Port 8000/8443 configured: prefer pure-Go hik8000 RealPlay, fall back to RTSP 554.
+				pCtx, pCancel := primaryAttemptContext(ctx, hikPrimaryMaxTimeout)
+				src, hikErr := openers.openHik8000(pCtx, hikOpts, ch, stream)
+				if pCancel != nil {
+					pCancel()
+				}
+				if hikErr == nil {
+					return src, nil
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if errors.Is(hikErr, hik8000.ErrAuthFailed) || errors.Is(hikErr, hik8000.ErrUserLocked) {
+					return nil, hikErr
+				}
+				rtspURL, urlErr := buildVendorRTSPURL(dev, ch, stream)
+				if urlErr != nil {
+					return nil, hikErr
+				}
+				rtspSrc, rtspErr := openers.openRTSP(ctx, rtspURL, rtspOpts)
+				if rtspErr == nil {
+					log.Printf("live-ws %s (%s): hik8000 RealPlay failed, using RTSP fallback", dev.ID, dev.Host)
+					return rtspSrc, nil
+				}
+				return nil, fmt.Errorf("hikvision live failed (hik8000: %v; rtsp: %w)", hikErr, rtspErr)
+			}
+
+			// Non-8000/8443 port (e.g. port 80 on existing EZVIZ configs): try RTSP first,
+			// automatically fall back to pure-Go hik8000 RealPlay on port 8000 (AutoTLS: true).
+			rtspURL, urlErr := buildVendorRTSPURL(dev, ch, stream)
+			var rtspErr error
+			if urlErr == nil {
+				pCtx, pCancel := primaryAttemptContext(ctx, hikPrimaryMaxTimeout)
+				rtspSrc, err := openers.openRTSP(pCtx, rtspURL, rtspOpts)
+				if pCancel != nil {
+					pCancel()
+				}
+				if err == nil {
+					return rtspSrc, nil
+				}
+				rtspErr = err
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+			} else {
+				rtspErr = urlErr
+			}
+			hikSrc, hikErr := openers.openHik8000(ctx, hikOpts, ch, stream)
+			if hikErr == nil {
+				log.Printf("live-ws %s (%s): RTSP failed, using hik8000 Port 8000 fallback", dev.ID, dev.Host)
+				return hikSrc, nil
+			}
+			return nil, fmt.Errorf("hikvision live failed (rtsp: %v; hik8000: %w)", rtspErr, hikErr)
+
+		case config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT:
 			rtspURL, err := buildVendorRTSPURL(dev, ch, stream)
 			if err != nil {
 				return nil, err

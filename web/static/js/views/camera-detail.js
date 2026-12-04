@@ -135,14 +135,18 @@ function toggleFullscreen() {
 // applyCapabilities disables tabs the vendor can't serve — and says why.
 function applyCapabilities(cam) {
   const isFull = cam.vendor === 'dahua' || cam.vendor === 'raysharp';
-  const isMaintOrPTZ = isFull || cam.vendor === 'xiongmai';
+  const supportsPicture = isFull || cam.vendor === 'hikvision';
+  const supportsPTZ = isFull || cam.vendor === 'xiongmai' || cam.vendor === 'hikvision';
+  const supportsMaint = isFull || cam.vendor === 'xiongmai' || cam.vendor === 'hikvision';
   const fullOnly = `Chỉ Dahua/KBVision và Raysharp hỗ trợ — camera này là ${cam.vendor}.`;
+  const picOnly = `Chỉ Dahua/KBVision, Hikvision/EZVIZ (cổng 8000) và Raysharp hỗ trợ — camera này là ${cam.vendor}.`;
+  const ptzMaintOnly = `Chỉ Dahua/KBVision, Hikvision/EZVIZ (cổng 8000), Raysharp và Xiongmai hỗ trợ — camera này là ${cam.vendor}.`;
   const caps = {
-    picture: [isFull, fullOnly],
-    ptz: [isMaintOrPTZ, fullOnly],
+    picture: [supportsPicture, picOnly],
+    ptz: [supportsPTZ, ptzMaintOnly],
     audio: [isFull, fullOnly],
     ai: [cam.vendor === 'raysharp', `Chỉ thiết bị Raysharp AI hỗ trợ tab AI & Sự kiện — camera này là ${cam.vendor}.`],
-    maint: [isMaintOrPTZ, fullOnly],
+    maint: [supportsMaint, ptzMaintOnly],
     video: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mã hoá cho ${cam.vendor}.`],
     network: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mạng cho ${cam.vendor}.`],
   };

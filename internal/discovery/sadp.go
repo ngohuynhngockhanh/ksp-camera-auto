@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"net"
+	"strings"
 	"time"
 )
 
@@ -16,16 +17,21 @@ func buildSADPProbe() string {
 	return "<?xml version=\"1.0\" encoding=\"utf-8\"?><Probe><Uuid>" + newUUID() + "</Uuid><Types>inquiry</Types></Probe>"
 }
 
-// sadpProbeMatch is Hikvision's SADP ProbeMatch reply. Only the fields we
-// care about for a Result are decoded; the wire format carries many more
-// (subnet mask, gateway, DHCP flag, etc.) that we don't need here.
+// sadpProbeMatch is Hikvision/EZVIZ's SADP ProbeMatch reply. Only the fields we
+// care about for onboarding (model, serial, MAC, IP, software version, and SDK
+// Port 8000/8443 advertisement) are decoded.
 type sadpProbeMatch struct {
-	XMLName           xml.Name `xml:"ProbeMatch"`
-	DeviceType        string   `xml:"DeviceType"`
-	DeviceDescription string   `xml:"DeviceDescription"`
-	MAC               string   `xml:"MAC"`
-	IPv4Address       string   `xml:"IPv4Address"`
-	SoftwareVersion   string   `xml:"SoftwareVersion"`
+	XMLName                xml.Name `xml:"ProbeMatch"`
+	DeviceType             string   `xml:"DeviceType"`
+	DeviceDescription      string   `xml:"DeviceDescription"`
+	DeviceSN               string   `xml:"DeviceSN"`
+	CommandPort            int      `xml:"CommandPort"`
+	SDKServerStatus        string   `xml:"SDKServerStatus"`
+	SDKOverTLSServerStatus string   `xml:"SDKOverTLSServerStatus"`
+	SDKOverTLSPort         int      `xml:"SDKOverTLSPort"`
+	MAC                    string   `xml:"MAC"`
+	IPv4Address            string   `xml:"IPv4Address"`
+	SoftwareVersion        string   `xml:"SoftwareVersion"`
 }
 
 func parseSADPProbeMatch(data []byte) (sadpProbeMatch, error) {
@@ -34,6 +40,65 @@ func parseSADPProbeMatch(data []byte) (sadpProbeMatch, error) {
 		return sadpProbeMatch{}, err
 	}
 	return m, nil
+}
+
+func isEZVIZSADP(m sadpProbeMatch) bool {
+	for _, s := range []string{m.DeviceDescription, m.DeviceSN, m.DeviceType} {
+		up := strings.ToUpper(strings.TrimSpace(s))
+		if up == "" {
+			continue
+		}
+		if strings.HasPrefix(up, "CS-") || strings.Contains(up, "EZVIZ") {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func sadpMatchToResult(m sadpProbeMatch, fallbackIP string) Result {
+	ip := strings.TrimSpace(m.IPv4Address)
+	if ip == "" {
+		ip = fallbackIP
+	}
+	devType := strings.TrimSpace(m.DeviceType)
+	devDesc := strings.TrimSpace(m.DeviceDescription)
+	model := devType
+	if model == "" || (isAllDigits(model) && devDesc != "") {
+		model = devDesc
+	}
+
+	var port int
+	if isEZVIZSADP(m) {
+		sdkOn := strings.EqualFold(strings.TrimSpace(m.SDKServerStatus), "true")
+		tlsOn := strings.EqualFold(strings.TrimSpace(m.SDKOverTLSServerStatus), "true")
+		if sdkOn && m.CommandPort > 0 {
+			port = m.CommandPort
+		} else if tlsOn && m.SDKOverTLSPort > 0 {
+			port = m.SDKOverTLSPort
+		}
+	}
+
+	return Result{
+		IP:     ip,
+		Port:   port,
+		Vendor: "hikvision",
+		Model:  model,
+		MAC:    strings.TrimSpace(m.MAC),
+		Name:   strings.TrimSpace(m.SoftwareVersion),
+		Via:    "hikvision-sadp",
+	}
 }
 
 // scanSADP multicasts a SADP inquiry probe and collects ProbeMatch replies
@@ -74,22 +139,7 @@ func scanSADP(ctx context.Context, timeout time.Duration) ([]Result, error) {
 		if err != nil {
 			continue
 		}
-		ip := m.IPv4Address
-		if ip == "" {
-			ip = addr.IP.String()
-		}
-		model := m.DeviceType
-		if model == "" {
-			model = m.DeviceDescription
-		}
-		results = append(results, Result{
-			IP:     ip,
-			Vendor: "hikvision",
-			Model:  model,
-			MAC:    m.MAC,
-			Name:   m.SoftwareVersion,
-			Via:    "hikvision-sadp",
-		})
+		results = append(results, sadpMatchToResult(m, addr.IP.String()))
 	}
 	return results, nil
 }

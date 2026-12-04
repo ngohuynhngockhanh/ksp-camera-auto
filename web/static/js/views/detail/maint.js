@@ -118,19 +118,24 @@ async function renderDeviceTime(c) {
       : driftAbs <= 300 ? `ĐÚNG GIỜ · lệch ${driftAbs} giây`
         : `SAI GIỜ · ${driftSeconds > 0 ? 'nhanh' : 'chậm'} ${Math.floor(driftAbs / 3600)} giờ ${Math.floor((driftAbs % 3600) / 60)} phút`;
     const driftClass = driftAbs != null && driftAbs <= 300 ? 'ok' : 'err';
+    const isHik = c.vendor === 'hikvision';
+    const tzLabel = isHik ? 'Múi giờ (UTC±giờ)' : 'Mã timezone Dahua';
+    const tzHint = isHik
+      ? 'Việt Nam: múi giờ 7 (UTC+07:00). Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.'
+      : 'Việt Nam trên firmware này: mã 12, tên Bangkok (UTC+7). Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.';
     el.innerHTML = `
       <div class="msg ${driftClass}"><b>Tự kiểm tra: ${escapeHtml(driftText)}</b>${driftClass === 'err' ? '<br>Video có thể xuất hiện sai ngày hoặc mất khỏi khoảng thời gian đang xem.' : ''}</div>
       <p>Giờ hiện tại trên thiết bị: <b>${escapeHtml(t.currentTime || '?')}</b></p>
       <div class="form-grid">
         <div class="field"><label for="dt-value">Ngày giờ thiết bị</label><input id="dt-value" type="datetime-local" step="1" value="${escapeHtml((t.currentTime || '').replace(' ', 'T'))}"></div>
-        <div class="field"><label for="dt-timezone">Mã timezone Dahua</label><input id="dt-timezone" type="number" value="${Number(t.timeZone || 0)}"></div>
+        <div class="field"><label for="dt-timezone">${tzLabel}</label><input id="dt-timezone" type="number" value="${Number(t.timeZone || 0)}"></div>
         <div class="field"><label for="dt-timezone-desc">Tên timezone</label><input id="dt-timezone-desc" value="${escapeHtml(t.timeZoneDesc || '')}" placeholder="Bangkok"></div>
         <div class="field"><label for="dt-ntp-address">Máy chủ NTP</label><input id="dt-ntp-address" value="${escapeHtml(t.ntpAddress || 'time.google.com')}"></div>
         <div class="field"><label for="dt-ntp-port">Cổng NTP</label><input id="dt-ntp-port" type="number" min="1" max="65535" value="${Number(t.ntpPort || 123)}"></div>
         <div class="field"><label for="dt-ntp-period">Chu kỳ đồng bộ (phút)</label><input id="dt-ntp-period" type="number" min="1" value="${Number(t.updatePeriod || 60)}"></div>
       </div>
       <div class="checkbox-row"><input id="dt-ntp-enable" type="checkbox" ${t.ntpEnable ? 'checked' : ''}><label for="dt-ntp-enable">Bật tự động đồng bộ NTP</label></div>
-      <p class="muted">Việt Nam trên firmware này: mã 12, tên Bangkok (UTC+7). Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.</p>
+      <p class="muted">${tzHint}</p>
       <div class="row">
         <button class="btn btn-secondary" type="button" id="dt-browser-btn">Lấy giờ máy đang mở web</button>
         <button class="btn btn-primary" type="button" id="dt-save-btn">Lưu &amp; kiểm tra lại</button>
@@ -204,7 +209,8 @@ export async function load(cam) {
   const el = $('net-maint');
   if (!cam || !el) return;
   clearTimeTimer();
-  const supportsMaint = ['dahua', 'raysharp', 'xiongmai'].includes(cam.vendor);
+  const supportsMaint = ['dahua', 'raysharp', 'xiongmai', 'hikvision'].includes(cam.vendor);
+  const supportsAutoReboot = ['dahua', 'raysharp', 'xiongmai'].includes(cam.vendor);
   let html = '<div class="row"><button class="btn btn-danger" type="button" id="maint-reboot-btn">Khởi động lại camera</button></div>';
   if (supportsMaint) {
     html += `<div class="card-title section-gap">${cam.isNvr ? 'Ổ cứng đầu ghi (NVR)' : 'Thẻ nhớ / Lưu trữ'}</div><div id="maint-storage"><p class="muted">Đang đọc bộ nhớ...</p></div>`;
@@ -212,7 +218,9 @@ export async function load(cam) {
       html += '<div class="card-title section-gap">Tình trạng ghi hình</div><div id="maint-record-health"><p class="muted">Đang kiểm tra bản ghi gần nhất...</p></div>';
     }
     html += '<div class="card-title section-gap">Ngày giờ &amp; NTP</div><div id="maint-device-time"><p class="muted">Đang đọc đồng hồ thiết bị...</p></div>';
-    html += '<div class="card-title section-gap">Tự khởi động lại</div><div id="maint-autoreboot"><p class="muted">Đang đọc lịch...</p></div>';
+    if (supportsAutoReboot) {
+      html += '<div class="card-title section-gap">Tự khởi động lại</div><div id="maint-autoreboot"><p class="muted">Đang đọc lịch...</p></div>';
+    }
     html += '<div class="card-title section-gap">Xem lại video</div><div id="maint-playback"></div>';
   }
   el.innerHTML = html;
@@ -238,10 +246,13 @@ export async function load(cam) {
         const health = !err && writable
           ? '<span style="color:var(--success)">HEALTHY · đọc/ghi tốt</span>'
           : '<span style="color:var(--danger)">CẦN KIỂM TRA / FORMAT</span>';
+        const formatRow = cam.vendor === 'hikvision'
+          ? '<p class="muted">Format bộ nhớ qua API chưa hỗ trợ cho Hikvision/EZVIZ.</p>'
+          : `<div class="row"><button class="btn btn-danger" type="button" data-fmt="${escapeHtml(d.name)}">Format ${escapeHtml(d.name)} (xoá sạch dữ liệu)</button></div>`;
         return `<p>Thiết bị <b>${escapeHtml(d.name)}</b> · trạng thái: ${escapeHtml(d.state || '?')} · ${health}<br>
           Tổng dung lượng: <b>${formatDiskCapacity(total)}</b> · đã dùng: ${formatBytes(used)} · ${details.length} vùng lưu trữ.<br>
           <span class="muted">Ổ “500 GB” của nhà sản xuất tương đương khoảng 466 GiB; firmware đầu ghi này chia thành nhiều vùng nên phải cộng toàn bộ, không chỉ vùng đầu.</span></p>
-          <div class="row"><button class="btn btn-danger" type="button" data-fmt="${escapeHtml(d.name)}">Format ${escapeHtml(d.name)} (xoá sạch dữ liệu)</button></div>`;
+          ${formatRow}`;
       }).join('');
       box.querySelectorAll('button[data-fmt]').forEach(b =>
         b.addEventListener('click', () => formatStorage(cam, b.getAttribute('data-fmt'))));
@@ -255,22 +266,24 @@ export async function load(cam) {
   await renderDeviceTime(cam);
   if (!ctx || ctx.cam()?.id !== cam.id) return;
 
-  try {
-    const ar = await api.get('api/autoreboot', params);
-    if (!ctx || ctx.cam()?.id !== cam.id || !$('maint-autoreboot')) return;
-    const h = ar.hour == null ? 4 : ar.hour;
-    const m = ar.minute == null ? 0 : ar.minute;
-    $('maint-autoreboot').innerHTML = `
-      <div class="checkbox-row"><input type="checkbox" id="ar-enable" ${ar.enable ? 'checked' : ''}><label for="ar-enable">Bật tự khởi động lại hằng ngày</label></div>
-      <div class="row">
-        <div class="field field-sm"><label for="ar-hour">Giờ (0–23)</label><input id="ar-hour" type="number" min="0" max="23" value="${h}"></div>
-        <div class="field field-sm"><label for="ar-min">Phút (0–59)</label><input id="ar-min" type="number" min="0" max="59" value="${m}"></div>
-      </div>
-      <button class="btn btn-secondary" type="button" id="ar-save-btn">Lưu lịch tự khởi động lại</button>`;
-    $('ar-save-btn')?.addEventListener('click', () => saveAutoReboot(cam));
-  } catch (e) {
-    if (!ctx || ctx.cam()?.id !== cam.id) return;
-    if ($('maint-autoreboot')) $('maint-autoreboot').innerHTML = `<p class="msg err">Lỗi đọc lịch: ${escapeHtml(e.message)}</p>`;
+  if (supportsAutoReboot) {
+    try {
+      const ar = await api.get('api/autoreboot', params);
+      if (!ctx || ctx.cam()?.id !== cam.id || !$('maint-autoreboot')) return;
+      const h = ar.hour == null ? 4 : ar.hour;
+      const m = ar.minute == null ? 0 : ar.minute;
+      $('maint-autoreboot').innerHTML = `
+        <div class="checkbox-row"><input type="checkbox" id="ar-enable" ${ar.enable ? 'checked' : ''}><label for="ar-enable">Bật tự khởi động lại hằng ngày</label></div>
+        <div class="row">
+          <div class="field field-sm"><label for="ar-hour">Giờ (0–23)</label><input id="ar-hour" type="number" min="0" max="23" value="${h}"></div>
+          <div class="field field-sm"><label for="ar-min">Phút (0–59)</label><input id="ar-min" type="number" min="0" max="59" value="${m}"></div>
+        </div>
+        <button class="btn btn-secondary" type="button" id="ar-save-btn">Lưu lịch tự khởi động lại</button>`;
+      $('ar-save-btn')?.addEventListener('click', () => saveAutoReboot(cam));
+    } catch (e) {
+      if (!ctx || ctx.cam()?.id !== cam.id) return;
+      if ($('maint-autoreboot')) $('maint-autoreboot').innerHTML = `<p class="msg err">Lỗi đọc lịch: ${escapeHtml(e.message)}</p>`;
+    }
   }
   renderPlayback(cam);
 }

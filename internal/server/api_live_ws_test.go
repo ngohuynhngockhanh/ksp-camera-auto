@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
 )
 
@@ -518,5 +520,179 @@ func TestMultiVendorSourceFactoryDispatchAndDahuaRTSPFallback(t *testing.T) {
 	// 4. Missing device returns ErrDeviceNotFound.
 	if _, err := factoryFallback(context.Background(), livehub.StreamKey{DeviceID: "nope"}); !errors.Is(err, livehub.ErrDeviceNotFound) {
 		t.Fatalf("missing device: got %v, want ErrDeviceNotFound", err)
+	}
+}
+
+func TestHikvisionLiveSourceDispatchPort8000AndRTSPFallback(t *testing.T) {
+	t.Setenv("KSPCAM_KEY", t.Name()+"-key")
+	inv, err := config.LoadInventory(filepath.Join(t.TempDir(), "cameras.yaml"))
+	if err != nil {
+		t.Fatalf("LoadInventory: %v", err)
+	}
+	for _, d := range []config.Device{
+		{ID: "ez-80", Host: "192.168.1.230", Port: 80, Vendor: config.VendorHikvision, Username: "admin", Password: "pw"},
+		{ID: "ez-8000", Host: "192.168.1.231", Port: 8000, Vendor: config.VendorHikvision, Username: "admin", Password: "pw"},
+		{ID: "ez-8443", Host: "192.168.1.232", Port: 8443, Vendor: config.VendorHikvision, Username: "admin", Password: "pw"},
+	} {
+		if err := inv.Upsert(d); err != nil {
+			t.Fatalf("Upsert %s: %v", d.ID, err)
+		}
+	}
+
+	hikMock := newWSMockSource()
+	rtspMock := newWSMockSource()
+
+	// 1. Port 8000 prefers hik8000 directly (AutoTLS=true, UseTLS=false) and skips RTSP on success.
+	var hikCalls, rtspCalls int
+	var gotOpts hik8000.Options
+	f1 := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, nil, liveSourceOpeners{
+		openHik8000: func(ctx context.Context, opts hik8000.Options, ch, stream int) (livehub.StreamSource, error) {
+			hikCalls++
+			gotOpts = opts
+			return hikMock, nil
+		},
+		openRTSP: func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+			rtspCalls++
+			return rtspMock, nil
+		},
+	})
+	src, err := f1(context.Background(), livehub.StreamKey{DeviceID: "ez-8000", Channel: 0, Stream: 1})
+	if err != nil || src != hikMock || hikCalls != 1 || rtspCalls != 0 || gotOpts.Port != 8000 || gotOpts.TLSPort != 8443 || gotOpts.UseTLS || !gotOpts.AutoTLS {
+		t.Fatalf("Port 8000 primary mismatch: src=%v err=%v hik=%d rtsp=%d opts=%+v", src, err, hikCalls, rtspCalls, gotOpts)
+	}
+
+	// 2. Port 8443 sets UseTLS=true.
+	hikCalls, rtspCalls = 0, 0
+	src, err = f1(context.Background(), livehub.StreamKey{DeviceID: "ez-8443", Channel: 0, Stream: 0})
+	if err != nil || src != hikMock || hikCalls != 1 || rtspCalls != 0 || !gotOpts.UseTLS || gotOpts.TLSPort != 8443 {
+		t.Fatalf("Port 8443 primary mismatch: src=%v err=%v hik=%d rtsp=%d opts=%+v", src, err, hikCalls, rtspCalls, gotOpts)
+	}
+
+	// 3. Port 8000 falls back to RTSP if hik8000 fails.
+	hikCalls, rtspCalls = 0, 0
+	var lastRTSP string
+	f2 := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, nil, liveSourceOpeners{
+		openHik8000: func(ctx context.Context, opts hik8000.Options, ch, stream int) (livehub.StreamSource, error) {
+			hikCalls++
+			return nil, hik8000.ErrDialUnreachable
+		},
+		openRTSP: func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+			rtspCalls++
+			lastRTSP = rawURL
+			return rtspMock, nil
+		},
+	})
+	src, err = f2(context.Background(), livehub.StreamKey{DeviceID: "ez-8000", Channel: 0, Stream: 1})
+	if err != nil || src != rtspMock || hikCalls != 1 || rtspCalls != 1 || lastRTSP != "rtsp://admin:pw@192.168.1.231:554/Streaming/Channels/102" {
+		t.Fatalf("Port 8000 -> RTSP fallback mismatch: src=%v err=%v hik=%d rtsp=%d url=%q", src, err, hikCalls, rtspCalls, lastRTSP)
+	}
+
+	// 3b. Port 8000 MUST NOT fall back to RTSP on auth failure / lockout (prevents camera lockout).
+	for _, authErr := range []error{hik8000.ErrAuthFailed, hik8000.ErrUserLocked} {
+		hikCalls, rtspCalls = 0, 0
+		fAuth := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, nil, liveSourceOpeners{
+			openHik8000: func(ctx context.Context, opts hik8000.Options, ch, stream int) (livehub.StreamSource, error) {
+				hikCalls++
+				return nil, fmt.Errorf("login failed: %w", authErr)
+			},
+			openRTSP: func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+				rtspCalls++
+				return rtspMock, nil
+			},
+		})
+		src, err = fAuth(context.Background(), livehub.StreamKey{DeviceID: "ez-8000", Channel: 0, Stream: 1})
+		if src != nil || !errors.Is(err, authErr) || hikCalls != 1 || rtspCalls != 0 {
+			t.Fatalf("Port 8000 %v must NOT retry RTSP: src=%v err=%v hik=%d rtsp=%d", authErr, src, err, hikCalls, rtspCalls)
+		}
+	}
+
+	// 4. Port 80 tries RTSP first, and if RTSP fails automatically falls back to hik8000 Port 8000 (AutoTLS: true).
+	hikCalls, rtspCalls = 0, 0
+	gotOpts = hik8000.Options{}
+	f3 := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, nil, liveSourceOpeners{
+		openHik8000: func(ctx context.Context, opts hik8000.Options, ch, stream int) (livehub.StreamSource, error) {
+			hikCalls++
+			gotOpts = opts
+			return hikMock, nil
+		},
+		openRTSP: func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+			rtspCalls++
+			return nil, errors.New("rtsp 554 refused")
+		},
+	})
+	src, err = f3(context.Background(), livehub.StreamKey{DeviceID: "ez-80", Channel: 0, Stream: 1})
+	if err != nil || src != hikMock || rtspCalls != 1 || hikCalls != 1 || gotOpts.Port != 8000 || !gotOpts.AutoTLS || gotOpts.UseTLS {
+		t.Fatalf("Port 80 RTSP-fail -> hik8000 fallback mismatch: src=%v err=%v rtsp=%d hik=%d opts=%+v", src, err, rtspCalls, hikCalls, gotOpts)
+	}
+}
+
+func TestHandleLiveMJPEGTier3RescueForHikvision(t *testing.T) {
+	// Mock HTTP ISAPI Hikvision server serving a valid JPEG at /ISAPI/Streaming/channels/102/picture
+	// and /ISAPI/System/deviceInfo so camera.Open + cam.Snapshot succeed deterministically.
+	validJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0xFF, 0xD9}
+	hikHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ISAPI/System/deviceInfo":
+			_, _ = w.Write([]byte(`<DeviceInfo><model>DS-2CD</model><serialNumber>HIK-LIVE-1</serialNumber></DeviceInfo>`))
+		case "/ISAPI/Streaming/channels/102/picture":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(validJPEG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer hikHTTP.Close()
+	hikHost, hikPortStr, _ := strings.Cut(strings.TrimPrefix(hikHTTP.URL, "http://"), ":")
+	hikPort, _ := strconv.Atoi(hikPortStr)
+
+	srv, adminTok, _ := newLiveWSTestServer(t, nil)
+	if err := srv.inv.Upsert(config.Device{
+		ID:       "cam-hik-live",
+		Name:     "Hik Live",
+		Vendor:   config.VendorHikvision,
+		Host:     hikHost,
+		Port:     hikPort,
+		Username: "admin",
+		Password: "secret",
+	}); err != nil {
+		t.Fatalf("Upsert hik: %v", err)
+	}
+	if err := srv.inv.Upsert(config.Device{
+		ID:       "cam-rs-nolive",
+		Name:     "Raysharp",
+		Vendor:   config.VendorRaysharp,
+		Host:     "127.0.0.1",
+		Port:     80,
+		Username: "admin",
+		Password: "secret",
+	}); err != nil {
+		t.Fatalf("Upsert raysharp: %v", err)
+	}
+
+	// Non-MJPEG vendor (raysharp) still returns 400.
+	reqRS := httptest.NewRequest(http.MethodGet, "/api/live?id=cam-rs-nolive", nil)
+	reqRS.AddCookie(&http.Cookie{Name: sessionCookie, Value: adminTok})
+	recRS := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recRS, reqRS)
+	if recRS.Code != http.StatusBadRequest {
+		t.Fatalf("raysharp /api/live = %d, want 400", recRS.Code)
+	}
+
+	// Hikvision /api/live streams valid multipart MJPEG frames!
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	reqHik := httptest.NewRequest(http.MethodGet, "/api/live?id=cam-hik-live&channel=0&fps=10", nil).WithContext(ctx)
+	reqHik.AddCookie(&http.Cookie{Name: sessionCookie, Value: adminTok})
+	recHik := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recHik, reqHik)
+
+	if recHik.Code != http.StatusOK {
+		t.Fatalf("hikvision /api/live = %d, want 200 (body=%q)", recHik.Code, recHik.Body.String())
+	}
+	if ct := recHik.Header().Get("Content-Type"); !strings.Contains(ct, "multipart/x-mixed-replace") {
+		t.Fatalf("unexpected Content-Type: %q", ct)
+	}
+	if !bytes.Contains(recHik.Body.Bytes(), []byte("--kspcamframe\r\nContent-Type: image/jpeg")) || !bytes.Contains(recHik.Body.Bytes(), validJPEG) {
+		t.Fatalf("hikvision /api/live missing multipart JPEG payload (len=%d)", recHik.Body.Len())
 	}
 }

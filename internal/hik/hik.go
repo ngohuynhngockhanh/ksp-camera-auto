@@ -56,9 +56,17 @@ type StreamInfo = isapi.StreamInfo
 // internal/camera need not import internal/isapi directly.
 type NetworkInterface = isapi.NetworkInterface
 
+// DeviceInfo re-exports isapi.DeviceInfo.
+type DeviceInfo = isapi.DeviceInfo
+
 // ErrOverlayUnsupported re-exports isapi.ErrOverlayUnsupported so callers in
 // internal/camera need not import internal/isapi directly.
 var ErrOverlayUnsupported = isapi.ErrOverlayUnsupported
+
+// GetDeviceInfo fetches /ISAPI/System/deviceInfo.
+func (c *Client) GetDeviceInfo(ctx context.Context) (DeviceInfo, error) {
+	return c.isapi.GetDeviceInfo(ctx)
+}
 
 // GetStreamInfo reads back the current encode settings for a channel/stream.
 // ch is the native (1-based) Hikvision channel number; stream is 0-based

@@ -1,6 +1,6 @@
 ---
 id: ptz
-title: "Điều khiển PTZ (Dahua/KBVision)"
+title: "Điều khiển PTZ (Dahua, Hikvision/EZVIZ, Raysharp, Xiongmai)"
 section: dahua
 order: 40
 keywords: [PTZ, xoay, quay, quét, xoay camera, lên xuống, trái phải, zoom, phóng to, thu nhỏ, nét, lấy nét, focus, tốc độ xoay, điều khiển hướng]
@@ -10,21 +10,20 @@ related: [hinh-anh-mau-sac, anh-chup, ten-kenh-osd]
 ---
 ## Mục đích
 
-Điều khiển **PTZ** cho camera Dahua/KBVision có cơ cấu quay: **xoay 8 hướng**,
+Điều khiển **PTZ** cho camera **Dahua/KBVision**, **Hikvision/EZVIZ** (qua cổng `8000`/`8443`), **Raysharp** và **Xiongmai** có cơ cấu quay: **xoay 8 hướng**,
 **zoom** (phóng to/thu nhỏ) và chỉnh **nét** (focus). Có **ảnh xem trực tiếp**
 để bạn kiểm tra camera đã quay tới đúng góc chưa.
 
-> **Lưu ý:** đây là tính năng **chỉ dành cho Dahua/KBVision**. Camera Hikvision
-> sẽ báo lỗi `camera này không hỗ trợ tính năng này (chỉ Dahua/KBVision)` và
-> không hiện tab **PTZ**. Camera cố định (không có cơ cấu quay) sẽ không nhúc
-> nhích dù bấm nút.
+> **Lưu ý:** camera **Hikvision/EZVIZ** (như EZVIZ H6c/C6N) sử dụng điều khiển
+> PTZ trực tiếp qua giao thức cổng `8000`/`8443` (tự động dò từ cổng 80 nếu HTTP
+> bị tắt). Camera cố định (không có cơ cấu quay) sẽ không nhúc nhích dù bấm nút.
 
 ## Cách dùng
 
 1. Mở tab [Kho camera](#cameras), bấm **Xem hình** (hoặc **Tất cả kênh**) ở
    camera cần điều khiển.
 2. Ở kênh đó bấm **Cấu hình chi tiết**, rồi chuyển sang tab **PTZ**
-   (chỉ hiện với camera Dahua/KBVision).
+   (hoặc bấm nút 🎮 **Bàn xoay PTZ** ngay trên danh sách camera).
 3. Dùng **bàn phím 8 hướng**: **giữ** nút hướng (↑ ↓ ← → và 4 góc chéo) để
    camera quay, **thả tay** ra là dừng.
 4. Kéo thanh **Tốc độ (1–8)** để chỉnh nhanh/chậm khi quay.
@@ -47,8 +46,8 @@ related: [hinh-anh-mau-sac, anh-chup, ten-kenh-osd]
 
 - **Bấm nút mà camera không quay** → camera là loại cố định (không có PTZ),
   hoặc báo lỗi PTZ: kiểm tra camera có mở cổng 80 và có cơ cấu quay không.
-- **Không thấy tab PTZ** → camera là Hikvision, hoặc khai báo sai hãng trong
-  [Kho camera](#cameras).
+- **Không thấy tab PTZ** → camera thuộc hãng chưa hỗ trợ PTZ qua API (ví dụ Tiandy/TVT), hoặc khai báo sai hãng trong
+  [Kho camera](#cameras). Với Hikvision/EZVIZ, đảm bảo mở cổng `8000` (hoặc `8443`).
 - **Quay được nhưng không dừng** → thả tay đúng trên nút để gửi lệnh dừng, hoặc
   đóng hộp thoại (thao tác đóng sẽ tự dừng).
 - **Zoom/nét không ăn** → một số camera speed dome cần vài giây để phản hồi;

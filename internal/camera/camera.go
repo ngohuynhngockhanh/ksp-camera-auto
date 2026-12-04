@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/raysharp"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
@@ -376,11 +378,7 @@ func Open(ctx context.Context, d config.Device, timeout time.Duration) (Camera, 
 		}
 		return &dahuaCamera{client: cl, device: d, timeout: timeout}, nil
 	case config.VendorHikvision:
-		cl, err := openHikClient(d, timeout)
-		if err != nil {
-			return nil, err
-		}
-		return &hikCamera{client: cl, device: d, timeout: timeout}, nil
+		return openHikCamera(ctx, d, timeout)
 	case config.VendorTiandy:
 		// Tiandy has two planes: RTSP media (playback/snapshot, tiandy.Client)
 		// and config over its Hikvision-compatible ISAPI with CGI session auth
@@ -1020,34 +1018,83 @@ func toStreamInfo(i dahua.StreamInfo) StreamInfo {
 	}
 }
 
-// hikCamera adapts *hik.Client to the Camera interface over ISAPI.
+// hikCamera adapts Hikvision/EZVIZ devices to the Camera interface over:
+//   - HTTP ISAPI (port 80 / custom HTTP port), OR
+//   - pure-Go Port 8000/8443 (internal/hik8000) with lazy STDXMLConfig probing
+//     and automatic fallback to Legacy Binary commands when STDXMLConfig returns
+//     NET_DVR_NOSUPPORT (e.g. EZVIZ CS-H6c).
 //
 // Channel numbering: Profile.Channel is 0-based (matching the Dahua
 // convention, so the zero value targets a single-channel device's only
-// stream), while Hikvision's native ISAPI channel numbers are 1-based (101 =
+// stream), while Hikvision's native ISAPI/SDK channel numbers are 1-based (101 =
 // channel 1 main stream). isapiChannel converts between the two at the
-// boundary; every hik.Client / isapi call below uses the converted value.
+// boundary; every hik.Client / hik8000 call below uses the converted value.
 type hikCamera struct {
 	client  *hik.Client
+	sdk     *hik8000.Client // non-nil when backed by pure-Go Port 8000/8443
 	device  config.Device
 	timeout time.Duration
+
+	xmlMu        sync.Mutex
+	xmlProbed    bool
+	xmlSupported bool
+
+	devCfgMu     sync.Mutex
+	devCfgLoaded bool
+	devCfg       *hik8000.DeviceCfgV40
+	isEZVIZ      bool
 }
 
-func (h *hikCamera) Close() error { return h.client.Close() }
+func (h *hikCamera) Close() error {
+	var firstErr error
+	if h.client != nil {
+		if err := h.client.Close(); err != nil {
+			firstErr = err
+		}
+	}
+	if h.sdk != nil {
+		if err := h.sdk.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
 
 func (h *hikCamera) ChangePassword(ctx context.Context, newUser, newPass string) error {
+	if h.useBinary(ctx) {
+		return fmt.Errorf("hik8000: password change requires ISAPI/STDXMLConfig: %w", ErrUnsupported)
+	}
 	return h.client.SetPassword(ctx, newUser, newPass)
 }
 
-// Snapshot fetches a single JPEG frame for one channel/stream via ISAPI.
+// Snapshot fetches a single JPEG frame for one channel/stream via ISAPI or
+// Port 8000 CaptureJPEG (0x30009). When connected over Port 8000 with
+// STDXMLConfig, CaptureJPEG also serves as an automatic fallback if ISAPI
+// snapshot fails.
 func (h *hikCamera) Snapshot(ctx context.Context, channel, stream int) ([]byte, error) {
-	return h.client.GetSnapshot(ctx, isapiChannel(channel), stream)
+	ch := h.resolveChannel1(channel)
+	if h.sdk != nil {
+		if h.supportsSTDXML(ctx) {
+			if data, err := h.client.GetSnapshot(ctx, ch, stream); err == nil && isValidJPEG(data) {
+				return data, nil
+			}
+		}
+		return h.sdk.CaptureJPEG(ctx, ch, hik8000.PicSizeAuto, hik8000.PicQualityBest)
+	}
+	return h.client.GetSnapshot(ctx, ch, stream)
 }
 
 // ChannelInfo reads back the channel's own name and OSD overlay lines +
 // enable state.
 func (h *hikCamera) ChannelInfo(ctx context.Context, channel int) (string, []string, []bool, bool, error) {
-	ch := isapiChannel(channel)
+	ch := h.resolveChannel1(channel)
+	if h.useBinary(ctx) {
+		pic, err := h.sdk.GetPicCfg(ctx, ch)
+		if err != nil {
+			return "", nil, nil, false, err
+		}
+		return pic.ChanName, []string{pic.ChanName}, []bool{pic.ShowChanName != 0}, true, nil
+	}
 	name, err := h.client.GetChannelName(ctx, ch)
 	if err != nil {
 		return "", nil, nil, false, err
@@ -1064,19 +1111,57 @@ func (h *hikCamera) ChannelInfo(ctx context.Context, channel int) (string, []str
 
 // SetChannelName writes the device's own channel name.
 func (h *hikCamera) SetChannelName(ctx context.Context, channel int, name string) error {
-	return h.client.SetChannelName(ctx, isapiChannel(channel), name)
+	ch := h.resolveChannel1(channel)
+	if h.useBinary(ctx) {
+		pic, err := h.sdk.GetPicCfg(ctx, ch)
+		if err != nil {
+			return err
+		}
+		pic.ChanName = name
+		return h.sdk.SetPicCfg(ctx, ch, pic)
+	}
+	return h.client.SetChannelName(ctx, ch, name)
 }
 
 // SetOSDLines writes free-text OSD overlay lines and enable state for a
 // channel.
 func (h *hikCamera) SetOSDLines(ctx context.Context, channel int, lines []string, enabled []bool) (int, error) {
-	return h.client.SetOverlayText(ctx, isapiChannel(channel), lines, enabled)
+	ch := h.resolveChannel1(channel)
+	if h.useBinary(ctx) {
+		pic, err := h.sdk.GetPicCfg(ctx, ch)
+		if err != nil {
+			return 0, err
+		}
+		if len(lines) == 0 {
+			return 0, nil
+		}
+		on := strings.TrimSpace(lines[0]) != ""
+		if len(enabled) > 0 {
+			on = enabled[0]
+		}
+		if lines[0] != "" {
+			pic.ChanName = lines[0]
+		}
+		if on {
+			pic.ShowChanName = 1
+		} else {
+			pic.ShowChanName = 0
+		}
+		if err := h.sdk.SetPicCfg(ctx, ch, pic); err != nil {
+			return 0, err
+		}
+		return 1, nil
+	}
+	return h.client.SetOverlayText(ctx, ch, lines, enabled)
 }
 
 // FindRecordings lists stored recording segments on a channel over a range
 // via ISAPI content search (see hik.Client.FindRecordings).
 func (h *hikCamera) FindRecordings(ctx context.Context, channel int, start, end time.Time) ([]dahua.Recording, error) {
-	return h.client.FindRecordings(ctx, isapiChannel(channel), start, end)
+	if h.useBinary(ctx) {
+		return nil, fmt.Errorf("hik8000: recording search requires ISAPI/STDXMLConfig: %w", ErrUnsupported)
+	}
+	return h.client.FindRecordings(ctx, h.resolveChannel1(channel), start, end)
 }
 
 // StreamPlayback streams a channel's [start,end] recording to w as a
@@ -1109,6 +1194,14 @@ func isapiChannel(profileChannel int) int { return profileChannel + 1 }
 // dahua.HasUsableStorage check and the web UI's storage view work unchanged
 // for a Hikvision NVR.
 func (h *hikCamera) GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, error) {
+	if h.sdk != nil {
+		if h.supportsSTDXML(ctx) {
+			if devs, err := h.client.GetStorageInfo(ctx); err == nil {
+				return devs, nil
+			}
+		}
+		return h.binaryGetStorageInfo(ctx)
+	}
 	return h.client.GetStorageInfo(ctx)
 }
 
@@ -1133,6 +1226,9 @@ func (h *hikCamera) FormatStorage(ctx context.Context, name string) error {
 // scan flow (channel -> inventory camera matching) works unchanged for a
 // Hikvision NVR.
 func (h *hikCamera) GetRemoteDevices(ctx context.Context) ([]dahua.RemoteChannel, error) {
+	if h.useBinary(ctx) {
+		return nil, fmt.Errorf("hik8000: remote devices require ISAPI/STDXMLConfig: %w", ErrUnsupported)
+	}
 	return h.client.GetRemoteDevices(ctx)
 }
 
@@ -1149,6 +1245,9 @@ var errHikWiFiUnsupported = errors.New("cấu hình SSID/mật khẩu Wi-Fi chư
 // branch. Interfaces are keyed by the device's own id ("1" = LAN, "2" = Wi-Fi
 // on wireless models); the first is reported as the default.
 func (h *hikCamera) GetNetworkConfig(ctx context.Context) (dahua.NetworkConfig, error) {
+	if h.useBinary(ctx) {
+		return dahua.NetworkConfig{}, fmt.Errorf("hik8000: network config requires ISAPI/STDXMLConfig: %w", ErrUnsupported)
+	}
 	ifaces, err := h.client.GetNetworkInterfaces(ctx)
 	if err != nil {
 		return dahua.NetworkConfig{}, err
@@ -1178,6 +1277,9 @@ func (h *hikCamera) GetNetworkConfig(ctx context.Context) (dahua.NetworkConfig, 
 // SetStaticIP writes one interface's IP configuration over ISAPI. iface is the
 // device's own interface id ("1"/"2"), matching a key from GetNetworkConfig.
 func (h *hikCamera) SetStaticIP(ctx context.Context, iface string, dhcpEnable bool, ip, mask, gateway string, dns []string) error {
+	if h.useBinary(ctx) {
+		return fmt.Errorf("hik8000: static IP config requires ISAPI/STDXMLConfig: %w", ErrUnsupported)
+	}
 	return h.client.SetStaticIP(ctx, iface, dhcpEnable, ip, mask, gateway, dns)
 }
 
@@ -1195,11 +1297,24 @@ func (h *hikCamera) ScanWiFi(ctx context.Context) ([]dahua.WiFiAP, error) {
 	return nil, errHikWiFiUnsupported
 }
 
-// Reboot restarts the device via ISAPI /System/reboot.
-func (h *hikCamera) Reboot(ctx context.Context) error { return h.client.Reboot(ctx) }
+// Reboot restarts the device via ISAPI /System/reboot or Port 8000 0x30900.
+func (h *hikCamera) Reboot(ctx context.Context) error {
+	if h.sdk != nil {
+		if h.supportsSTDXML(ctx) {
+			if err := h.client.Reboot(ctx); err == nil {
+				return nil
+			}
+		}
+		return h.sdk.Reboot(ctx)
+	}
+	return h.client.Reboot(ctx)
+}
 
 // Probe reads back stream info. For NVR channel devices, it probes the specific NVRChannel.
 func (h *hikCamera) Probe(ctx context.Context) ([]StreamInfo, error) {
+	if h.useBinary(ctx) {
+		return h.binaryProbe(ctx)
+	}
 	if h.device.NVRChannel > 0 {
 		ch := h.device.NVRChannel
 		var out []StreamInfo
@@ -1225,12 +1340,12 @@ func (h *hikCamera) Probe(ctx context.Context) ([]StreamInfo, error) {
 }
 
 func (h *hikCamera) GetFPSCapability(ctx context.Context, channel, stream, width, height int, codec string) (FPSCapability, error) {
-	ch := isapiChannel(channel)
-	info, err := h.client.GetStreamInfo(ctx, ch, stream)
+	ch := h.resolveChannel1(channel)
+	info, err := h.getStreamInfo(ctx, ch, stream)
 	if err != nil {
 		return FPSCapability{}, err
 	}
-	max, capErr := h.client.GetMaxFPS(ctx, ch, stream, width, height, hikCodec(codec))
+	max, capErr := h.getMaxFPS(ctx, ch, stream, width, height, hikCodec(codec))
 	return safeFPSCapability(info.FPS, max, capErr), nil
 }
 
@@ -1307,13 +1422,13 @@ func hikCodec(profileCodec string) string {
 func (h *hikCamera) applyCodec(ctx context.Context, ch, s int, streamName, profileCodec string) StepResult {
 	codec := hikCodec(profileCodec)
 	step := StepResult{Step: fmt.Sprintf("codec %s", streamName), Detail: codec}
-	if err := h.client.SetCodec(ctx, ch, s, codec); err != nil {
+	if err := h.setCodec(ctx, ch, s, codec); err != nil {
 		step.Err = err.Error()
 		return step
 	}
 	// Mirror Dahua's behavior: unsupported codecs can be silently ignored by
 	// the device, so a read-back is mandatory here, not best-effort.
-	info, err := h.client.GetStreamInfo(ctx, ch, s)
+	info, err := h.getStreamInfo(ctx, ch, s)
 	if err != nil {
 		step.Err = err.Error()
 		return step
@@ -1329,11 +1444,11 @@ func (h *hikCamera) applyCodec(ctx context.Context, ch, s int, streamName, profi
 
 func (h *hikCamera) applyResolution(ctx context.Context, ch, s int, streamName string, w, h2 int) StepResult {
 	step := StepResult{Step: fmt.Sprintf("resolution %s", streamName), Detail: fmt.Sprintf("%dx%d", w, h2)}
-	if err := h.client.SetResolution(ctx, ch, s, w, h2, 0); err != nil {
+	if err := h.setResolution(ctx, ch, s, w, h2); err != nil {
 		step.Err = err.Error()
 		return step
 	}
-	info, err := h.client.GetStreamInfo(ctx, ch, s)
+	info, err := h.getStreamInfo(ctx, ch, s)
 	if err != nil {
 		step.Err = err.Error()
 		return step
@@ -1349,12 +1464,12 @@ func (h *hikCamera) applyResolution(ctx context.Context, ch, s int, streamName s
 
 func (h *hikCamera) applyFPS(ctx context.Context, ch, s int, streamName string, requested int) StepResult {
 	step := StepResult{Step: fmt.Sprintf("FPS %s", streamName), Detail: fmt.Sprintf("%d fps", requested)}
-	before, err := h.client.GetStreamInfo(ctx, ch, s)
+	before, err := h.getStreamInfo(ctx, ch, s)
 	if err != nil {
 		step.Err = err.Error()
 		return step
 	}
-	max, capErr := h.client.GetMaxFPS(ctx, ch, s, before.Width, before.Height, before.Codec)
+	max, capErr := h.getMaxFPS(ctx, ch, s, before.Width, before.Height, before.Codec)
 	cap := safeFPSCapability(before.FPS, max, capErr)
 	target := requested
 	if target > cap.MaxFPS {
@@ -1369,11 +1484,11 @@ func (h *hikCamera) applyFPS(ctx context.Context, ch, s int, streamName string, 
 		step.Detail = fmt.Sprintf("FPS đã đúng %d (max %d, %s)", target, cap.MaxFPS, cap.Source)
 		return step
 	}
-	if err := h.client.SetFPS(ctx, ch, s, target); err != nil {
+	if err := h.setFPS(ctx, ch, s, target); err != nil {
 		step.Err = err.Error()
 		return step
 	}
-	after, err := h.client.GetStreamInfo(ctx, ch, s)
+	after, err := h.getStreamInfo(ctx, ch, s)
 	if err != nil {
 		step.Err = err.Error()
 		return step
@@ -1392,9 +1507,20 @@ func (h *hikCamera) applyFPS(ctx context.Context, ch, s int, streamName string, 
 
 func (h *hikCamera) applyAudioAAC(ctx context.Context, ch, s int, streamName string) StepResult {
 	step := StepResult{Step: fmt.Sprintf("audio AAC %s", streamName)}
-	if err := h.client.SetAudioAAC(ctx, ch, s); err != nil {
+	if err := h.setAudioAAC(ctx, ch, s); err != nil {
 		step.Err = err.Error()
 		return step
+	}
+	if h.useBinary(ctx) {
+		after, err := h.getStreamInfo(ctx, ch, s)
+		if err != nil {
+			step.Err = err.Error()
+			return step
+		}
+		if !after.AudioEnable || !strings.EqualFold(after.AudioCodec, "AAC") {
+			step.Detail = fmt.Sprintf("audio không đổi được sang AAC (đọc lại: enable=%v codec=%s)", after.AudioEnable, after.AudioCodec)
+			return step
+		}
 	}
 	step.OK = true
 	step.Detail = "AAC bật"
@@ -1405,7 +1531,7 @@ func (h *hikCamera) applyAudioAAC(ctx context.Context, ch, s int, streamName str
 // any rounding the device applies internally.
 func (h *hikCamera) applyGOP(ctx context.Context, ch, s int, streamName string, gop int) StepResult {
 	step := StepResult{Step: fmt.Sprintf("GOP %s", streamName), Detail: fmt.Sprintf("%d", gop)}
-	before, err := h.client.GetStreamInfo(ctx, ch, s)
+	before, err := h.getStreamInfo(ctx, ch, s)
 	if err != nil {
 		step.Err = err.Error()
 		return step
@@ -1415,11 +1541,11 @@ func (h *hikCamera) applyGOP(ctx context.Context, ch, s int, streamName string, 
 		step.Detail = fmt.Sprintf("GOP đã đúng %d", gop)
 		return step
 	}
-	if err := h.client.SetGOP(ctx, ch, s, gop); err != nil {
+	if err := h.setGOP(ctx, ch, s, gop); err != nil {
 		step.Err = err.Error()
 		return step
 	}
-	after, err := h.client.GetStreamInfo(ctx, ch, s)
+	after, err := h.getStreamInfo(ctx, ch, s)
 	if err != nil {
 		step.Err = err.Error()
 		return step
@@ -1443,7 +1569,7 @@ func (h *hikCamera) applyBitrate(ctx context.Context, ch, s int, streamName stri
 		label += " " + mode
 	}
 	step := StepResult{Step: fmt.Sprintf("bitrate %s", streamName), Detail: label}
-	before, err := h.client.GetStreamInfo(ctx, ch, s)
+	before, err := h.getStreamInfo(ctx, ch, s)
 	if err != nil {
 		step.Err = err.Error()
 		return step
@@ -1454,11 +1580,11 @@ func (h *hikCamera) applyBitrate(ctx context.Context, ch, s int, streamName stri
 		step.Detail = fmt.Sprintf("bitrate đã đúng %s", label)
 		return step
 	}
-	if err := h.client.SetBitrate(ctx, ch, s, kbps, mode); err != nil {
+	if err := h.setBitrate(ctx, ch, s, kbps, mode); err != nil {
 		step.Err = err.Error()
 		return step
 	}
-	after, err := h.client.GetStreamInfo(ctx, ch, s)
+	after, err := h.getStreamInfo(ctx, ch, s)
 	if err != nil {
 		step.Err = err.Error()
 		return step
@@ -1479,9 +1605,20 @@ func (h *hikCamera) applyBitrate(ctx context.Context, ch, s int, streamName stri
 
 func (h *hikCamera) applySmartCodec(ctx context.Context, ch, s int, streamName string, on bool) StepResult {
 	step := StepResult{Step: fmt.Sprintf("smart codec %s", streamName), Detail: onOff(on)}
-	if err := h.client.SetSmartCodec(ctx, ch, s, on); err != nil {
+	if err := h.setSmartCodec(ctx, ch, s, on); err != nil {
 		step.Err = err.Error()
 		return step
+	}
+	if h.useBinary(ctx) {
+		after, err := h.getStreamInfo(ctx, ch, s)
+		if err != nil {
+			step.Err = err.Error()
+			return step
+		}
+		if after.SmartCodec != on {
+			step.Detail = fmt.Sprintf("smart codec không đổi được (đọc lại: %s)", onOff(after.SmartCodec))
+			return step
+		}
 	}
 	step.OK = true
 	return step

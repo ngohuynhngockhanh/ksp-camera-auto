@@ -310,6 +310,36 @@ test.describe('Phase 2 Realtime WebSocket Live Player', () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test('Hikvision/EZVIZ falls back to Tier-3 MJPEG (/api/live) when WS fails (e.g. non-HEVC browser)', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      ws.send(JSON.stringify({
+        type: 'error',
+        code: 'unsupported_codec',
+        message: 'H.265 not supported in browser MSE',
+      }));
+      ws.close({ code: 1008, reason: 'unsupported_codec' });
+    });
+
+    // cam-2 is Hikvision (now in MJPEG_FALLBACK_VENDORS via CaptureJPEG / ISAPI).
+    await openApp(page, { hash: 'cameras/cam/cam-2/osd' });
+    const startBtn = page.getByTestId('live-start');
+    await expect(startBtn).toBeEnabled();
+    await startBtn.click();
+
+    const img = page.locator('#cd-live');
+    await expect(img).toBeVisible();
+    await expect(img).toHaveAttribute('src', /\/api\/live\?.*id=cam-2/);
+    await expect(page.locator('#cd-live-video')).toBeHidden();
+    await assertNoHorizontalOverflow(page);
+
+    await page.getByTestId('live-stop').click();
+    await expect(img).toBeHidden();
+    expect(pageErrors).toEqual([]);
+  });
+
   test('non-MJPEG vendor shows graceful Vietnamese status on WS failure without requesting /api/live', async ({ page }) => {
     const pageErrors = [];
     page.on('pageerror', err => pageErrors.push(err.message));
@@ -324,13 +354,20 @@ test.describe('Phase 2 Realtime WebSocket Live Player', () => {
       ws.send(JSON.stringify({
         type: 'error',
         code: 'upstream_error',
-        message: 'rtsp 192.168.1.11:554: dial failed',
+        message: 'rtsp 192.168.1.13:554: dial failed',
       }));
       ws.close({ code: 1008, reason: 'upstream_error' });
     });
 
-    // cam-2 is Hikvision (WS-only, NOT in MJPEG_FALLBACK_VENDORS).
-    await openApp(page, { hash: 'cameras/cam/cam-2/osd' });
+    // raysharp is WS-only (NOT in MJPEG_FALLBACK_VENDORS).
+    await openApp(page, {
+      hash: 'cameras/cam/rs-ws-1/osd',
+      overrides: {
+        '/api/cameras': [
+          { id: 'rs-ws-1', name: 'Raysharp Cam', host: '192.168.1.13', port: 80, vendor: 'raysharp', username: 'admin', password: 'x' },
+        ],
+      },
+    });
     const startBtn = page.getByTestId('live-start');
     await expect(startBtn).toBeEnabled();
     await startBtn.click();

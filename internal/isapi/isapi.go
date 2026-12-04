@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,60 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrUnauthorized is returned (wrapped by HTTPStatusError) when the device
+// rejects Digest authentication with HTTP 401 Unauthorized. Callers performing
+// transport auto-fallback must never fall back to Port 8000 on ErrUnauthorized.
+var ErrUnauthorized = errors.New("isapi: unauthorized")
+
+// HTTPStatusError captures a non-2xx HTTP status returned by an ISAPI endpoint.
+type HTTPStatusError struct {
+	Method     string
+	Path       string
+	StatusCode int
+	Detail     string
+	Err        error
+}
+
+func (e *HTTPStatusError) Error() string {
+	if e.StatusCode == http.StatusUnauthorized {
+		return fmt.Sprintf("isapi: %s %s: unauthorized (digest auth failed): %s", e.Method, e.Path, e.Detail)
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("isapi: %s %s: HTTP %d: %v", e.Method, e.Path, e.StatusCode, e.Err)
+	}
+	return fmt.Sprintf("isapi: %s %s: HTTP %d: %s", e.Method, e.Path, e.StatusCode, e.Detail)
+}
+
+func (e *HTTPStatusError) Unwrap() error {
+	if e.StatusCode == http.StatusUnauthorized {
+		return ErrUnauthorized
+	}
+	return e.Err
+}
+
+// DeviceInfo mirrors the lightweight /ISAPI/System/deviceInfo response used to
+// verify HTTP ISAPI availability and fetch device serial/model metadata.
+type DeviceInfo struct {
+	DeviceName      string
+	Model           string
+	SerialNumber    string
+	FirmwareVersion string
+}
+
+// GetDeviceInfo fetches /ISAPI/System/deviceInfo.
+func (c *Client) GetDeviceInfo(ctx context.Context) (DeviceInfo, error) {
+	body, err := c.do(ctx, http.MethodGet, "/ISAPI/System/deviceInfo", nil)
+	if err != nil {
+		return DeviceInfo{}, err
+	}
+	return DeviceInfo{
+		DeviceName:      extractXMLString(body, "deviceName"),
+		Model:           extractXMLString(body, "model"),
+		SerialNumber:    extractXMLString(body, "serialNumber"),
+		FirmwareVersion: extractXMLString(body, "firmwareVersion"),
+	}, nil
+}
 
 // Video codec values accepted by StreamingChannel.Video.VideoCodecType.
 const (
@@ -180,13 +235,28 @@ func (c *httpTransport) Do(ctx context.Context, method, path string, body []byte
 	}
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		return data, fmt.Errorf("isapi: %s %s: unauthorized (digest auth failed): %s", method, path, truncate(data, 300))
+		return data, &HTTPStatusError{
+			Method:     method,
+			Path:       path,
+			StatusCode: resp.StatusCode,
+			Detail:     truncate(data, 300),
+		}
 	}
 	if resp.StatusCode >= 300 {
 		if statusErr := checkResponseStatus(data); statusErr != nil {
-			return data, fmt.Errorf("isapi: %s %s: HTTP %d: %w", method, path, resp.StatusCode, statusErr)
+			return data, &HTTPStatusError{
+				Method:     method,
+				Path:       path,
+				StatusCode: resp.StatusCode,
+				Err:        statusErr,
+			}
 		}
-		return data, fmt.Errorf("isapi: %s %s: HTTP %d: %s", method, path, resp.StatusCode, truncate(data, 300))
+		return data, &HTTPStatusError{
+			Method:     method,
+			Path:       path,
+			StatusCode: resp.StatusCode,
+			Detail:     truncate(data, 300),
+		}
 	}
 	return data, nil
 }

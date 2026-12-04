@@ -121,7 +121,22 @@ function wireRotateStepper() {
   next.addEventListener('click', () => step(1));
 }
 
-function renderLiteFields(options = {}) {
+function renderLiteFields(options = {}, color = {}) {
+  if (!Object.keys(options || {}).length && Object.keys(color || {}).length) {
+    const labels = [
+      ['Brightness', 'Độ sáng (Brightness)'],
+      ['Contrast', 'Tương phản (Contrast)'],
+      ['Saturation', 'Bão hòa màu (Saturation)'],
+      ['Hue', 'Sắc độ (Hue)'],
+    ];
+    let sliders = '';
+    for (const [k, label] of labels) {
+      if (k in color) {
+        sliders += pictureRangeRow(k, label, toNum(color[k], 128), 'color', 255, 'lite');
+      }
+    }
+    if (sliders) return `<div class="pf-section-body">${sliders}</div>`;
+  }
   let backlight = '';
   if ('Backlight' in options) backlight += pictureRangeRow('Backlight', 'Bù ngược sáng (BLC)', toNum(options.Backlight, 0), 'options', 100, 'lite');
   if ('GlareInhibition' in options) backlight += pictureRangeRow('GlareInhibition', 'Chống chói (HLC)', toNum(options.GlareInhibition, 0), 'options', 100, 'lite');
@@ -231,7 +246,7 @@ export async function load(tile) {
       ? `<p class="muted">Không đọc được thông tin hỗ trợ (caps): ${escapeHtml(info.capsError)} — mọi trường vẫn hiện, camera có thể bỏ qua trường không hỗ trợ khi lưu.</p>`
       : '';
     const options = info.options || {};
-    liteBody.innerHTML = renderLiteFields(options);
+    liteBody.innerHTML = renderLiteFields(options, info.color || {});
     wireRotateStepper();
     body.innerHTML = capsHint +
       collapsibleSection('Màu sắc', renderObjectFields(info.color, '', null, 'color', 'full-color'), 'pf-section-color', true) +

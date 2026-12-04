@@ -1,9 +1,38 @@
-# Hikvision — ISAPI (port 80) and HCNetSDK (port 8000)
+# Hikvision & EZVIZ — ISAPI (port 80) and Pure-Go SDK Protocol (port 8000 / TLS 8443)
 
-Two transports carry the **same ISAPI XML**:
-- **ISAPI over HTTP Digest (port 80)** — pure Go, used on the camera LAN.
-- **HCNetSDK on port 8000** — cgo (`-tags hiksdk`), for devices reachable only
-  on the proprietary port. The SDK tunnels ISAPI via `NET_DVR_STDXMLConfig`.
+Three transport paths exist in `kspcam`, with **zero cgo** required in default builds (`CGO_ENABLED=0` across `amd64`, `arm64`, `armv7`):
+- **ISAPI over HTTP Digest (port 80)** — pure Go (`internal/isapi`), tried first when configured port is not `8000`/`8443`.
+- **Pure-Go Hikvision/EZVIZ Binary SDK Protocol (port 8000 TCP / 8443 SDK-over-TLS)** — pure Go (`internal/hik8000`), used directly when configured port is `8000`/`8443`, and **automatically negotiated as fallback** when HTTP ISAPI fails with `404`/`403`/connection-refused/unreachable (never retried on `401 Unauthorized`).
+- **Optional HCNetSDK cgo shim (`-tags hiksdk`)** — legacy fallback kept compiling cleanly alongside the pure-Go backend.
+
+## Pure-Go Port 8000 / TLS 8443 (`internal/hik8000`)
+
+### 2-Step Auth & Auto-TLS
+- 2-step ephemeral RSA-1024 (with automatic `0x514` RSA-2048 retry on the same socket) + Salted SHA-256 + HMAC-MD5 / HMAC-SHA256 login (`0x10000`).
+- Supports both Status `99` (RSA PKCS#1 v1.5) and Status `100` (Base64 challenge with `byIfVer=0x63`).
+- `AutoTLS: true` tries plain TCP `:8000` first and falls back to SDK-over-TLS `:8443` (TLS 1.2+) only on transport/handshake failures — never on `ErrAuthFailed` / `ErrUserLocked`.
+- Post-login short-link commands use 4-round AES-128 checksum (`userIndexSeed` when `bySupport4 & 0x40`, ms-tick when `SupportExt0@0x5C & 0x01`, AES-128-ECB message encryption when `bySupport7@0x50 & 0x80`).
+
+### Dual-Path Runtime Operation (`STDXMLConfig` + Legacy Binary Commands)
+Once authenticated on Port 8000/8443, `hikCamera` lazily probes `NET_DVR_STDXMLConfig` (`0x117000` `GET /ISAPI/System/deviceInfo`) once per connection:
+1. **Standard Hikvision NVRs/IPCs (`STDXMLConfig` supported)**:
+   - Reuses `internal/isapi` (`isapi.NewWithTransport(cli)`) verbatim over Port 8000!
+   - If ISAPI snapshot fails over `STDXMLConfig`, automatically falls back to binary `CaptureJPEG` (`0x30009`).
+2. **EZVIZ & Legacy IPCs (`STDXMLConfig` returns `status=13 NET_DVR_NOSUPPORT`, verified live on EZVIZ `CS-H6c-R105-1J5WF`)**:
+   - **Device & Encode Probe/Apply**: `GetDeviceCfg` (`0x1110c2`) + `GetCompressCfg`/`SetCompressCfg` (`0x110040`/`0x110041`, with mandatory Host `0/1` ↔ Wire `1/3` `StreamType` remap, exact `HCNetSDK.h` resolution/fps/bitrate/codec tables plus EZVIZ 16:9 mappings `169 -> 2880x1616` & `3 -> 768x432`, and mandatory read-back verification).
+   - **Channel Name & OSD**: `GetPicCfg`/`SetPicCfg` (`0x110010`/`0x110011`, 1968-byte RMW preserving untouched motion grids/masks verbatim).
+   - **Snapshot & Tier-3 MJPEG Rescue**: `CaptureJPEG` (`0x30009`) returns raw JPEG bytes directly (powers both `/api/snapshot` and `/api/live` MJPEG fallback for H.265-only EZVIZ on browsers without HEVC decode).
+   - **PTZ**: `PTZControl` (`0x30200`/`0x30203`, stop via `^cmd`, speed `1..7`) + `PTZPreset` (`GotoPreset`, `SetPreset`, `ClearPreset`).
+   - **Picture Tuning**: `GetVideoEffect`/`SetVideoEffect` (`0x30007`/`0x30008` — Brightness/Contrast/Saturation/Hue `0..255`).
+   - **Clock & NTP**: `GetTime`/`SetTime` (`0x20500`/`0x20501`) + `GetNTP`/`SetNTP` (`0x20112`/`0x20113`).
+   - **Storage & Reboot**: `GetHDCfg` (`0x111050` — SD/HDD capacity & health) + `Reboot` (`0x30900`).
+
+### Live Realtime Video over Port 8000 (`internal/livehub/source_hik8000.go`)
+- `OpenRealPlay` opens a dedicated TCP/TLS stream socket (`0x30000` 12B/16B + `0x130000` sub-stream fallback), parses the 40-byte `IMKH` header, and demuxes both **MPEG-PS (`SysFormat == 2`)** and **Hik-RTP (`SysFormat == 4`, verified on EZVIZ `CS-H6c` H.265 + AAC-HBR)** with optional 3-round/10-round AES stream decryption and `0x30006` heartbeats.
+- `/api/live/ws` dispatches `VendorHikvision`:
+  - `port == 8000 || port == 8443`: tries `livehub.NewHik8000Source` first, falling back to RTSP `:554`.
+  - Other ports (e.g. `port: 80`): tries RTSP `:554` first, falling back automatically to `livehub.NewHik8000Source` on Port `8000` (`AutoTLS: true`).
+- SADP discovery (`internal/discovery/sadp.go`) parses `<CommandPort>`, `<SDKServerStatus>`, `<SDKOverTLSServerStatus>`, `<SDKOverTLSPort>`, `<DeviceSN>`, `<DeviceDescription>` and sets `Port: 8000` (or `8443`) for EZVIZ `CS-*` models automatically.
 
 ## ISAPI basics
 

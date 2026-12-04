@@ -696,12 +696,12 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	if current, found := s.inv.Get(req.ID); found {
 		d = current
 	}
-	if d.Vendor == config.VendorDahua && d.Port == 37777 {
+	if (d.Vendor == config.VendorDahua && d.Port == 37777) || d.Vendor == config.VendorHikvision {
 		if identity, supported := cam.(camera.DeviceIdentity); supported {
 			if serial, serialErr := identity.GetSerialNumber(ctx); serialErr == nil && serial != "" {
 				d.SerialNumber = serial
 				if err := s.inv.Upsert(d); err != nil {
-					log.Printf("dahua %s: save serial number: %v", d.ID, err)
+					log.Printf("%s %s: save serial number: %v", d.Vendor, d.ID, err)
 				}
 			}
 		}
@@ -2610,12 +2610,84 @@ func (s *Server) handlePlayback(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// hikLiveSem caps concurrent Hikvision/EZVIZ MJPEG fallback loops so a
+// constrained ARM box never spawns unbounded snapshot loops.
+var hikLiveSem = make(chan struct{}, 3)
+
+// streamHikSnapshotMJPEG streams multipart/x-mixed-replace MJPEG frames using
+// a single open camera.Camera session (works over HTTP ISAPI OR pure-Go
+// hik8000 CaptureJPEG 0x30009), serving as Tier-3 rescue for H.265-only EZVIZ
+// cameras on browsers without HEVC hardware decoding.
+func streamHikSnapshotMJPEG(ctx context.Context, w io.Writer, flush func(), d config.Device, channel, fps int, boundary string) error {
+	select {
+	case hikLiveSem <- struct{}{}:
+		defer func() { <-hikLiveSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if fps < 1 {
+		fps = 1
+	}
+	if fps > 10 {
+		fps = 10
+	}
+	cam, err := camera.Open(ctx, d, 10*time.Second)
+	if err != nil {
+		return fmt.Errorf("hik mjpeg %s: open: %w", d.Host, err)
+	}
+	defer cam.Close()
+
+	writeFrame := func() (bool, error) {
+		fctx, fcancel := context.WithTimeout(ctx, 5*time.Second)
+		jpeg, err := cam.Snapshot(fctx, channel, 1)
+		fcancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			return false, err
+		}
+		if len(jpeg) < 2 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
+			return false, fmt.Errorf("hik mjpeg %s: invalid JPEG (%dB)", d.Host, len(jpeg))
+		}
+		if _, err := fmt.Fprintf(w, "--%s\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", boundary, len(jpeg)); err != nil {
+			return false, nil // client disconnected
+		}
+		if _, err := w.Write(jpeg); err != nil {
+			return false, nil
+		}
+		if _, err := w.Write([]byte("\r\n")); err != nil {
+			return false, nil
+		}
+		if flush != nil {
+			flush()
+		}
+		return true, nil
+	}
+
+	if ok, err := writeFrame(); err != nil || !ok {
+		return err
+	}
+
+	ticker := time.NewTicker(time.Second / time.Duration(fps))
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if ok, err := writeFrame(); err != nil || !ok {
+				return err
+			}
+		}
+	}
+}
+
 // handleLive handles GET /api/live?id=&channel=&fps= — a low-latency live view
-// for realtime PTZ operation, streamed as multipart/x-mixed-replace MJPEG (an
-// <img> shows it natively, no ffmpeg/HEVC-in-browser problem). It grabs frames
-// over ONE DVRIP session (dahua.StreamMJPEG), writes nothing to the box's disk,
-// and is capped at 5 minutes; the client reconnects to extend. Leaving the page
-// drops the connection, which stops the stream (no lingering process). Dahua-only.
+// for realtime PTZ operation and Tier-3 MJPEG fallback (e.g. H.265-only EZVIZ
+// on browsers without HEVC decode), streamed as multipart/x-mixed-replace MJPEG.
+// Capped at 5 minutes; the client reconnects to extend. Leaving the page drops
+// the connection, stopping the stream cleanly.
 func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2630,13 +2702,13 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 	channel := atoiDefault(q.Get("channel"), 0)
 	// If the camera is offline, fall the live view back to its NVR channel.
 	d, channel = s.liveSource(d, channel)
-	if d.Vendor != config.VendorDahua && d.Vendor != config.VendorTiandy {
+	if d.Vendor != config.VendorDahua && d.Vendor != config.VendorTiandy && d.Vendor != config.VendorHikvision {
 		writeErr(w, http.StatusBadRequest, notDahuaErr)
 		return
 	}
 	fps := atoiDefault(q.Get("fps"), 6)
 
-	// Cap a live session at 5 minutes so a forgotten tab can't hold a DVRIP
+	// Cap a live session at 5 minutes so a forgotten tab can't hold a camera
 	// connection + frame loop forever; the UI reconnects to extend.
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
@@ -2651,9 +2723,26 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var liveErr error
-	if d.Vendor == config.VendorTiandy {
+	switch d.Vendor {
+	case config.VendorTiandy:
 		liveErr = tiandy.StreamMJPEG(ctx, w, flush, d.Host, d.Username, d.Password, channel, fps, boundary)
-	} else {
+	case config.VendorHikvision:
+		liveErr = streamHikSnapshotMJPEG(ctx, w, flush, d, channel, fps, boundary)
+		if liveErr != nil && d.NVRID != "" {
+			if nvr, ok := s.inv.Get(d.NVRID); ok {
+				nvrCh := d.NVRChannel - 1
+				if nvrCh < 0 {
+					nvrCh = 0
+				}
+				switch nvr.Vendor {
+				case config.VendorHikvision:
+					liveErr = streamHikSnapshotMJPEG(ctx, w, flush, nvr, nvrCh, fps, boundary)
+				case config.VendorDahua:
+					liveErr = dahua.StreamMJPEG(ctx, w, flush, nvr.Host, nvr.Port, nvr.Username, nvr.Password, nvrCh, fps, boundary)
+				}
+			}
+		}
+	default:
 		liveErr = dahua.StreamMJPEG(ctx, w, flush, d.Host, d.Port, d.Username, d.Password, channel, fps, boundary)
 		if liveErr != nil && d.NVRID != "" {
 			if nvr, ok := s.inv.Get(d.NVRID); ok {

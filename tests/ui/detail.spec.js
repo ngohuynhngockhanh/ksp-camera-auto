@@ -36,17 +36,111 @@ test('a deep-linked tab opens directly', async ({ page }) => {
 });
 
 test('unsupported tabs are disabled with a reason, not hidden', async ({ page }) => {
-  // cam-2 is Hikvision: no picture/PTZ/audio/maintenance over DVRIP.
-  await openApp(page, { hash: 'cameras/cam/cam-2/osd' });
-  for (const tab of ['picture', 'ptz', 'audio', 'maint']) {
+  await openApp(page, {
+    hash: 'cameras/cam/cam-2/osd',
+    overrides: {
+      '/api/cameras': [
+        { id: 'cam-2', name: 'Kho hàng', host: '192.168.1.11', port: 80, vendor: 'hikvision', username: 'operator', password: 'secret-two' },
+        { id: 'tvt-1', name: 'TVT Cam', host: '192.168.1.60', port: 80, vendor: 'tvt', username: 'admin', password: 'x' },
+      ],
+    },
+  });
+
+  // cam-2 is Hikvision/EZVIZ: PTZ, Picture, Maint, Video, Network are unlocked;
+  // Audio and AI remain disabled with a clear reason.
+  await expect(page.getByTestId('camera-detail')).toBeVisible();
+  for (const tab of ['picture', 'ptz', 'maint', 'video', 'network']) {
+    await expect(page.getByTestId('detail-tab-' + tab)).toBeEnabled();
+  }
+  for (const tab of ['audio', 'ai']) {
     const btn = page.getByTestId('detail-tab-' + tab);
     await expect(btn).toBeVisible();
     await expect(btn).toBeDisabled();
-    await expect(btn).toHaveAttribute('title', /Chỉ Dahua/);
+    await expect(btn).toHaveAttribute('title', /Chỉ /);
   }
-  // Encode + network do work for Hikvision.
+
+  // Limited vendor (TVT): picture/ptz/audio/maint/network/ai are visible & disabled with reason.
+  await page.evaluate(() => { location.hash = '#cameras/cam/tvt-1/osd'; });
+  await expect(page.locator('#detail-name')).toHaveText('TVT Cam');
+  for (const tab of ['picture', 'ptz', 'audio', 'maint', 'network', 'ai']) {
+    const btn = page.getByTestId('detail-tab-' + tab);
+    await expect(btn).toBeVisible();
+    await expect(btn).toBeDisabled();
+    await expect(btn).toHaveAttribute('title', /tvt/i);
+  }
   await expect(page.getByTestId('detail-tab-video')).toBeEnabled();
-  await expect(page.getByTestId('detail-tab-network')).toBeEnabled();
+});
+
+test('Hikvision/EZVIZ unlocks Picture sliders, PTZ controls, and Maint (Storage + Time/NTP + Reboot)', async ({ page }) => {
+  let picPost = null;
+  const ptzCmds = [];
+  let autoRebootCalled = false;
+
+  await openApp(page, {
+    hash: 'cameras/cam/cam-2/picture',
+    overrides: {
+      '/api/picture': route => {
+        if (route.request().method() === 'POST') {
+          picPost = JSON.parse(route.request().postData());
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, color: { Brightness: 180, Contrast: 110, Saturation: 120, Hue: 130 }, options: {} }),
+          });
+        }
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            color: { Brightness: 100, Contrast: 110, Saturation: 120, Hue: 130 },
+            options: {},
+            caps: { Flip: 'false', Mirror: 'false', Rotate90: 'false', DayNightColor: 'false', WhiteBalance: '0', NightOptions: 'false' },
+          }),
+        });
+      },
+      '/api/ptz': route => {
+        ptzCmds.push(JSON.parse(route.request().postData()));
+        return route.fulfill({ contentType: 'application/json', body: '{"ok":true}' });
+      },
+      '/api/autoreboot': route => {
+        autoRebootCalled = true;
+        return route.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"unsupported"}' });
+      },
+    },
+  });
+
+  // Picture tab: color-only EZVIZ sliders appear in Lite mode with unique IDs and save cleanly.
+  const brightSlider = page.locator('#ce-picture-lite-body input[data-pf-key="Brightness"]');
+  await expect(brightSlider).toBeVisible();
+  await expect(brightSlider).toHaveValue('100');
+  const duplicates = await page.evaluate(() => {
+    const ids = Array.from(document.querySelectorAll('#ce-panel-picture [id]')).map(el => el.id);
+    const seen = new Set();
+    return ids.filter(id => (seen.has(id) ? true : (seen.add(id), false)));
+  });
+  expect(duplicates).toEqual([]);
+  await brightSlider.fill('180');
+  await page.locator('#ce-picture-save').click();
+  await expect.poll(() => picPost && picPost.color && picPost.color.Brightness).toBe(180);
+
+  // PTZ tab: start/stop works for Hikvision/EZVIZ.
+  await page.getByTestId('detail-tab-ptz').click();
+  await expect(page.locator('#ce-panel-ptz')).toBeVisible();
+  const up = page.locator('.ptz-btn[data-ptz="Up"]');
+  await up.hover();
+  await page.mouse.down();
+  await expect.poll(() => ptzCmds.length).toBeGreaterThan(0);
+  await page.mouse.up();
+  await expect.poll(() => ptzCmds.length).toBeGreaterThan(1);
+  expect(ptzCmds[0]).toMatchObject({ id: 'cam-2', code: 'Up', start: true });
+  expect(ptzCmds[ptzCmds.length - 1]).toMatchObject({ id: 'cam-2', code: 'Up', start: false });
+
+  // Maint tab: shows Reboot, Storage, and Device Time/NTP cleanly without calling /api/autoreboot.
+  await page.getByTestId('detail-tab-maint').click();
+  const maintBody = page.getByTestId('detail-maint-body');
+  await expect(maintBody.locator('#maint-reboot-btn')).toBeVisible();
+  await expect(maintBody.locator('#maint-storage')).toContainText('SD-0');
+  await expect(maintBody.locator('#maint-storage')).toContainText('HEALTHY');
+  await expect(maintBody.locator('#dt-value')).toBeVisible();
+  expect(autoRebootCalled).toBe(false);
 });
 
 test('OSD lines save through /api/osd', async ({ page }) => {

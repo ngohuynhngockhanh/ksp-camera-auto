@@ -27,9 +27,11 @@ gặp sự cố, tìm đúng nhóm bên dưới theo *hiện tượng → nguyê
 - **Đầu ghi NVR nhiều kênh phản hồi chậm / timeout** → tăng **Timeout mỗi thiết bị** (nút ⚙)
   (60–120 giây, tối đa 600) và thu hẹp khoảng kênh; đặt mặc định trong
   `defaults.timeout_seconds` của [config.yaml](#help/cau-hinh-yaml).
-- **Hikvision qua cổng 8000 không điều khiển được** → cổng 8000 là giao thức
-  đóng, mã hóa; bản mặc định không nói chuyện được với nó. Dùng **ISAPI cổng 80**
-  khi ở cùng LAN, hoặc build bản đặc biệt **`hiksdk`** (nhúng HCNetSDK).
+- **Hikvision / EZVIZ qua cổng 8000 hoặc 8443** → `kspcam` hỗ trợ trực tiếp giao
+  thức cổng `8000` (TCP) và `8443` (TLS) ngay trong bản tiêu chuẩn (bao gồm dòng
+  EZVIZ không mở HTTP cổng 80). Nếu camera đang lưu cổng `80` nhưng tắt HTTP,
+  `kspcam` sẽ tự động chuyển sang cổng `8000`/`8443`; khi lỗi sai mật khẩu (`401`),
+  hãy kiểm tra lại tài khoản/mật khẩu (hoặc mã xác thực in trên thân máy EZVIZ).
 
 ### Áp dụng cấu hình
 

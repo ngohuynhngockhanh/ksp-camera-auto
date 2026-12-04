@@ -296,3 +296,64 @@ func TestIsSafeScanTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSADPProbeMatchEZVIZAndStandardHikvision(t *testing.T) {
+	ezvizXML := `<?xml version="1.0" encoding="UTF-8"?>
+<ProbeMatch>
+  <Uuid>11111111-2222-3333-4444-555555555555</Uuid>
+  <Types>inquiry</Types>
+  <DeviceType>31</DeviceType>
+  <DeviceDescription>CS-H6c-R105-1J5WF</DeviceDescription>
+  <DeviceSN>CS-H6c-R105-1J5WF0120241012CCWR000000001</DeviceSN>
+  <CommandPort>8000</CommandPort>
+  <SDKServerStatus>true</SDKServerStatus>
+  <SDKOverTLSServerStatus>true</SDKOverTLSServerStatus>
+  <SDKOverTLSPort>8443</SDKOverTLSPort>
+  <MAC>aa-bb-cc-dd-ee-ff</MAC>
+  <IPv4Address>192.168.1.230</IPv4Address>
+  <SoftwareVersion>V5.3.8 build 240424</SoftwareVersion>
+</ProbeMatch>`
+
+	m, err := parseSADPProbeMatch([]byte(ezvizXML))
+	if err != nil {
+		t.Fatalf("parseSADPProbeMatch EZVIZ: %v", err)
+	}
+	if m.CommandPort != 8000 || m.SDKServerStatus != "true" || m.SDKOverTLSServerStatus != "true" || m.SDKOverTLSPort != 8443 || !strings.HasPrefix(m.DeviceSN, "CS-H6c-") {
+		t.Fatalf("unexpected parsed SADP fields: %+v", m)
+	}
+	res := sadpMatchToResult(m, "192.168.1.1")
+	if res.IP != "192.168.1.230" || res.Port != 8000 || res.Vendor != "hikvision" || res.Model != "CS-H6c-R105-1J5WF" || res.Via != "hikvision-sadp" {
+		t.Fatalf("EZVIZ sadpMatchToResult = %+v", res)
+	}
+
+	// EZVIZ with plain SDK disabled and TLS 8443 enabled -> Port 8443.
+	mTLS := m
+	mTLS.SDKServerStatus = "false"
+	resTLS := sadpMatchToResult(mTLS, "192.168.1.1")
+	if resTLS.Port != 8443 {
+		t.Fatalf("EZVIZ TLS-only port = %d, want 8443", resTLS.Port)
+	}
+
+	// Standard Hikvision (DS-2CD...) keeps Port=0 (default HTTP ISAPI onboarding intact).
+	hikXML := `<?xml version="1.0" encoding="UTF-8"?>
+<ProbeMatch>
+  <DeviceType>DS-2CD2143G0-I</DeviceType>
+  <DeviceDescription>DS-2CD2143G0-I</DeviceDescription>
+  <DeviceSN>DS-2CD2143G0-I20240101AAWR123456789</DeviceSN>
+  <CommandPort>8000</CommandPort>
+  <SDKServerStatus>true</SDKServerStatus>
+  <SDKOverTLSServerStatus>false</SDKOverTLSServerStatus>
+  <SDKOverTLSPort>8443</SDKOverTLSPort>
+  <MAC>11-22-33-44-55-66</MAC>
+  <IPv4Address>192.168.1.64</IPv4Address>
+  <SoftwareVersion>V5.6.5</SoftwareVersion>
+</ProbeMatch>`
+	mh, err := parseSADPProbeMatch([]byte(hikXML))
+	if err != nil {
+		t.Fatalf("parseSADPProbeMatch Hikvision: %v", err)
+	}
+	resH := sadpMatchToResult(mh, "192.168.1.1")
+	if resH.Port != 0 || resH.Model != "DS-2CD2143G0-I" || resH.Vendor != "hikvision" {
+		t.Fatalf("standard Hikvision sadpMatchToResult = %+v, want Port=0", resH)
+	}
+}

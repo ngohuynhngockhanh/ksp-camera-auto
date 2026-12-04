@@ -25,8 +25,11 @@ tab **Bảo trì** của trang chi tiết camera. Việc liên kết đầu ghi 
    thẻ nhớ. Các thao tác nguy hiểm luôn yêu cầu xác nhận.
 
 Tab **Bảo trì** hiển thị, theo thứ tự: nút khởi động lại, dung lượng và tình
-trạng thẻ nhớ/ổ cứng (kèm nút format), tình trạng ghi hình với đầu ghi, **Ngày
-giờ & NTP** của thiết bị, và lịch **Tự khởi động lại**.
+trạng thẻ nhớ/ổ cứng (kèm nút format trên Dahua/Raysharp/Xiongmai), tình trạng
+ghi hình với đầu ghi, **Ngày giờ & NTP** của thiết bị, và lịch **Tự khởi động
+lại** (Dahua/Raysharp/Xiongmai). Camera **Hikvision / EZVIZ** qua cổng
+`8000`/`8443` hỗ trợ đầy đủ đọc tình trạng thẻ nhớ/HDD, đồng bộ **Ngày giờ &
+NTP**, và **Khởi động lại từ xa**.
 
 ## Lưu ý
 
