@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="css/views/camera-detail.css">
 <link rel="stylesheet" href="css/views/review.css">
 <link rel="stylesheet" href="css/views/ops.css">
+<link rel="stylesheet" href="css/views/redbida.css">
 <link rel="stylesheet" href="style.css">
 <link rel="modulepreload" href="js/core/url.js">
 <link rel="modulepreload" href="js/core/api.js">
@@ -999,6 +1000,15 @@
             </div>
           </div>
 
+          <!-- Mobile Quick-Jump Sub-Tabs -->
+          <div class="redbida-mobile-subtabs" id="redbida-mobile-subtabs" role="tablist" aria-label="Điều hướng nhanh RedBida">
+            <button type="button" class="redbida-subtab-pill active" role="tab" aria-selected="true" data-redbida-subtab="catalog">Cấu hình</button>
+            <button type="button" class="redbida-subtab-pill" role="tab" aria-selected="false" data-redbida-subtab="inspector">Inspector</button>
+            <button type="button" class="redbida-subtab-pill" role="tab" aria-selected="false" data-redbida-subtab="preset">Preset</button>
+            <button type="button" class="redbida-subtab-pill" role="tab" aria-selected="false" data-redbida-subtab="matrix20">20 Tab</button>
+            <button type="button" class="redbida-subtab-pill" role="tab" aria-selected="false" data-redbida-subtab="hub">Hub</button>
+          </div>
+
           <!-- Glass Metric Cards Grid -->
           <div class="redbida-status-grid">
             <div class="stat-card redbida-metric-card">
@@ -1034,7 +1044,7 @@
             <div class="stat-card redbida-metric-card" id="redbida-metric-score-card">
               <div class="stat-label">Chuẩn Bida</div>
               <div class="stat-value" id="redbida-standard-score">100%</div>
-              <div class="stat-sub" id="redbida-standard-sub">15/15 key đạt chuẩn</div>
+              <div class="stat-sub" id="redbida-standard-sub">17/17 key đạt chuẩn</div>
             </div>
           </div>
 
@@ -1043,7 +1053,7 @@
             <div class="card-head-row">
               <div>
                 <div class="card-title">🛡️ Trợ Lý Kiểm Tra Chuẩn Bida (Golden Standard Inspector)</div>
-                <div class="card-sub">Tự động quét và đối chiếu toàn bộ 15 key cấu hình với quy chuẩn Golden Template. Hỗ trợ sửa nhanh 1-click từng key hoặc toàn bộ hệ thống.</div>
+                <div class="card-sub">Tự động quét và đối chiếu toàn bộ 17 key cấu hình với quy chuẩn Golden Template. Hỗ trợ sửa nhanh 1-click từng key hoặc toàn bộ hệ thống.</div>
               </div>
               <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
                 <span class="badge badge-success" id="redbida-inspector-badge">100% Chuẩn Bida (Hoàn Hảo)</span>
@@ -1055,7 +1065,7 @@
             <div class="redbida-inspector-progress-wrap" style="margin-top:1rem;">
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem;">
                 <span style="font-size:0.82rem;font-weight:600;color:var(--text);">Tiến độ Đạt Chuẩn Bida:</span>
-                <span id="redbida-inspector-score-text" style="font-size:0.85rem;font-weight:700;color:var(--accent);">15 / 15 Key Đạt Chuẩn (100%)</span>
+                <span id="redbida-inspector-score-text" style="font-size:0.85rem;font-weight:700;color:var(--accent);">17 / 17 Key Đạt Chuẩn (100%)</span>
               </div>
               <div class="redbida-progress-track">
                 <div class="redbida-progress-bar" id="redbida-inspector-progress-bar" style="width: 100%;"></div>
@@ -1064,7 +1074,7 @@
 
             <div class="redbida-checklist-wrap" id="redbida-checklist-wrap" style="margin-top:1rem;">
               <div class="redbida-checklist-header" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
-                <span style="font-size:0.82rem;font-weight:600;color:var(--text-2);">Danh mục 15 tiêu chí Golden Standard:</span>
+                <span style="font-size:0.82rem;font-weight:600;color:var(--text-2);">Danh mục 17 tiêu chí Golden Standard:</span>
                 <button class="btn btn-text btn-sm" id="redbida-toggle-checklist" type="button" style="font-size:0.78rem;">Thu gọn / Mở rộng</button>
               </div>
               <div id="redbida-checklist-items" class="redbida-checklist-grid">
@@ -1078,7 +1088,7 @@
             <div class="card-head-row">
               <div>
                 <div class="card-title">⚡ Bộ Sinh Cấu Hình Onboarding 1-Click (Preset Generator)</div>
-                <div class="card-sub">Nhập thông tin quán để tự động sinh 15 tham số chuẩn (20-tab INI, hashtags, gradient, Go2RTC, v.v.) và nạp vào bản nháp.</div>
+                <div class="card-sub">Nhập thông tin quán để tự động sinh 17 tham số chuẩn (20-tab INI, hashtags, gradient, Go2RTC, v.v.) và nạp vào bản nháp.</div>
               </div>
               <span class="badge badge-accent">1-Click Onboarding</span>
             </div>
@@ -1329,7 +1339,7 @@
 
           <div class="msg" id="redbida-msg"></div>
 
-          <div class="card">
+          <div class="card" id="redbida-catalog-section">
             <div class="card-head-row" style="margin-bottom:0.75rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
               <div>
                 <div class="card-title" style="font-size:0.95rem;font-weight:600;">📊 Danh Mục Toàn Bộ Key OTA-MQTT</div>
@@ -2078,8 +2088,6 @@
   <script type="module" src="js/phase1-boot.js"></script>
   <script src="ui-core.js"></script>
   <script src="app.js"></script>
-  <script src="redbida.js"></script>
-  <script src="help.js"></script>
   <script src="qrcode.min.js"></script>
 </body>
 </html>

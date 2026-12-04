@@ -74,6 +74,8 @@ import {
   startTrafficStream,
   stopTrafficStream,
 } from './views/traffic.js';
+import { initHelpView, helpOnShow } from './views/help.js';
+import { initRedbidaView, redbidaOnShow } from './views/redbida/index.js';
 
 const SIDEBAR_COLLAPSED_KEY = 'kspcam_sidebar_collapsed';
 
@@ -89,6 +91,10 @@ function syncSidebarCollapse(collapsed) {
 window.__kspCore = { store };
 window.__kspDashboard = { render: renderDashboard };
 window.__kspSystem = { show: renderSystemView };
+window.__kspHelp = { show: helpOnShow };
+window.__kspRedbida = { show: redbidaOnShow };
+window.helpOnShow = helpOnShow;
+window.redbidaOnShow = redbidaOnShow;
 window.__kspCameras = {
   render: renderCameras,
   renderSkeleton: renderCameraSkeleton,
@@ -214,9 +220,17 @@ function boot() {
   initAntiAView();
   initTrafficView();
   syncFromBootState();
+  initHelpView();
+  initRedbidaView();
   const h = (location.hash || '').replace(/^#/, '');
   if (h === 'review' || h.startsWith('review/') || document.getElementById('view-review')?.classList.contains('active')) {
     reviewOnShow();
+  }
+  if (h === 'help' || h.startsWith('help/') || document.getElementById('view-help')?.classList.contains('active')) {
+    helpOnShow();
+  }
+  if (h === 'redbida' || h.startsWith('redbida/') || document.getElementById('view-redbida')?.classList.contains('active')) {
+    redbidaOnShow();
   }
   flushPendingOps();
 

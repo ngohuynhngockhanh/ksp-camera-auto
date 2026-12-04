@@ -3,6 +3,7 @@ package web_test
 import (
 	"bytes"
 	"io"
+	"io/fs"
 	"testing"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/web"
@@ -100,17 +101,30 @@ func TestEmbeddedStaticAssets(t *testing.T) {
 		}
 	}
 
-	// 3. Verify redbida.js embedding
-	jsFile, err := staticFS.Open("redbida.js")
+	// 3. Verify modular js/views/redbida/*.js embedding
+	redbidaFiles, err := fs.Glob(staticFS, "js/views/redbida/*.js")
 	if err != nil {
-		t.Fatalf("open embedded redbida.js: %v", err)
+		t.Fatalf("glob embedded js/views/redbida/*.js: %v", err)
 	}
-	defer jsFile.Close()
+	if len(redbidaFiles) == 0 {
+		t.Fatalf("expected embedded js/views/redbida/*.js files, found none")
+	}
 
-	jsData, err := io.ReadAll(jsFile)
-	if err != nil {
-		t.Fatalf("read redbida.js: %v", err)
+	var jsBuf bytes.Buffer
+	for _, name := range redbidaFiles {
+		f, err := staticFS.Open(name)
+		if err != nil {
+			t.Fatalf("open embedded %s: %v", name, err)
+		}
+		data, err := io.ReadAll(f)
+		f.Close()
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		jsBuf.Write(data)
+		jsBuf.WriteByte('\n')
 	}
+	jsData := jsBuf.Bytes()
 
 	jsSubstrings := []string{
 		"redbidaState",
@@ -135,7 +149,7 @@ func TestEmbeddedStaticAssets(t *testing.T) {
 
 	for _, sub := range jsSubstrings {
 		if !bytes.Contains(jsData, []byte(sub)) {
-			t.Errorf("embedded redbida.js missing substring: %s", sub)
+			t.Errorf("embedded js/views/redbida/*.js missing substring: %s", sub)
 		}
 	}
 }
@@ -150,13 +164,29 @@ func TestAllStaticAssetsLoadable(t *testing.T) {
 		"index.html",
 		"login.html",
 		"style.css",
-		"redbida.js",
+		"css/views/redbida.css",
+		"js/views/redbida/index.js",
+		"js/views/redbida/inspector.js",
+		"js/views/redbida/preset.js",
+		"js/views/redbida/matrix20.js",
+		"js/views/redbida/catalog.js",
+		"js/views/redbida/hub.js",
+		"js/views/help.js",
 		"app.js",
 		"ui-core.js",
 		"js/components/timeline-scrubber.js",
 		"js/views/review.js",
 		"css/views/review.css",
-		"help.js",
+		"js/views/scan.js",
+		"js/views/nvr.js",
+		"js/views/shinobi.js",
+		"js/views/scheduler.js",
+		"js/views/anti-a.js",
+		"js/views/traffic.js",
+		"js/views/system.js",
+		"css/views/ops.css",
+		"css/views/cameras.css",
+		"css/views/camera-detail.css",
 		"qrcode.min.js",
 	}
 
