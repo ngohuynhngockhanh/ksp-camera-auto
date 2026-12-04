@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -102,92 +101,57 @@ func davChunk(ctx context.Context, w io.Writer, host string, port int, user, pas
 	}
 	defer c.Close()
 
-	// Allocate a passive control connection (data sub-channel) for this chunk.
-	addResp, err := c.callF4("TransactionID:1\r\nMethod:AddObject\r\n" +
-		"ParameterName:Dahua.Device.Network.ControlConnection.Passive\r\nConnectProtocol:0\r\n\r\n")
+	// Allocate a passive control connection (data sub-channel) and send AckSubChannel.
+	sub, err := openPassiveSubChannel(ctx, c, subChannelOptions{
+		CtrlTimeout: c.timeout,
+		DialTimeout: 10 * time.Second,
+	})
 	if err != nil {
-		return fmt.Errorf("AddObject: %w", err)
+		return err
 	}
-	connID := paramValue(addResp, "ConnectionID")
-	if connID == "" {
-		return fmt.Errorf("no ConnectionID (resp: %.200s)", addResp)
-	}
-	dataPort := paramValue(addResp, "Port")
-	if dataPort == "" || dataPort == "0" {
-		dataPort = dvripPort(port)
-	}
+	defer sub.closeConn()
 
-	// Open the data sub-channel (a 2nd TCP) and register it for our session.
-	dataConn, err := net.DialTimeout("tcp", net.JoinHostPort(host, dataPort), 10*time.Second)
-	if err != nil {
-		return fmt.Errorf("data dial: %w", err)
-	}
-	defer dataConn.Close()
 	closed := make(chan struct{})
 	defer close(closed)
 	go func() {
 		select {
 		case <-ctx.Done():
-			dataConn.Close()
+			sub.closeConn()
 		case <-closed:
 		}
 	}()
 
-	ack := fmt.Sprintf("TransactionID:0\r\nMethod:GetParameterNames\r\n"+
-		"ParameterName:Dahua.Device.Network.ControlConnection.AckSubChannel\r\n"+
-		"SessionID:%d\r\nConnectionID:%s\r\n\r\n", c.sessionID, connID)
-	if err := writeF4(dataConn, []byte(ack), c.timeout); err != nil {
-		return fmt.Errorf("AckSubChannel: %w", err)
-	}
-
 	stop := func() {
-		_, _ = c.callF4(fmt.Sprintf("TransactionID:9\r\nMethod:GetParameterNames\r\n"+
-			"ParameterName:Dahua.Device.Network.PlayBack.Stop\r\nchannel:%d\r\nConnectionID:%s\r\n\r\n", ch, connID))
+		_, _ = c.callF4(fmt.Sprintf("TransactionID:%d\r\nMethod:GetParameterNames\r\n"+
+			"ParameterName:Dahua.Device.Network.PlayBack.Stop\r\nchannel:%d\r\nConnectionID:%d\r\n\r\n",
+			c.nextTxID(), ch, sub.connID))
 	}
 	// Always release the sub-channel so the camera frees the session promptly.
 	defer func() {
 		stop()
-		_, _ = c.callF4(fmt.Sprintf("TransactionID:10\r\nMethod:DeleteObject\r\n"+
-			"ParameterName:Dahua.Device.Network.ControlConnection.Passive\r\nConnectionID:%s\r\n\r\n", connID))
+		sub.deleteObject(2 * time.Second)
 	}()
 
-	// Start this chunk's download.
+	// Start this chunk's download (ch is 1-based for PlayBack.download).
 	stop()
-	dl := fmt.Sprintf("TransactionID:3\r\nMethod:GetParameterNames\r\n"+
+	dl := fmt.Sprintf("TransactionID:%d\r\nMethod:GetParameterNames\r\n"+
 		"ParameterName:Dahua.Device.Network.PlayBack.download\r\n"+
-		"channel:%d\r\nConnectionID:%s\r\n"+
+		"channel:%d\r\nConnectionID:%d\r\n"+
 		"StartTime:%s\r\nEndTime:%s\r\n"+
 		"DriveNo:0\r\nClusterNo:0\r\nHint:0\r\nType:0\r\nIsTime:1\r\nOffLength:0\r\nUkey:\r\n"+
-		"FileDir:%s\r\n\r\n", ch, connID, startStr, endStr, fileDir)
+		"FileDir:%s\r\n\r\n", c.nextTxID(), ch, sub.connID, startStr, endStr, fileDir)
 	if _, err := c.callF4(dl); err != nil {
 		return fmt.Errorf("PlayBack.download: %w", err)
 	}
 
 	// Keep the sub-channel alive: the device buffers a chunk then PAUSES, waiting
 	// for the client to poke it — the NetSDK sends periodic \xa1 keepalives, without
-	// which the stream stalls mid-chunk. Send one every 2s.
-	kaStop := make(chan struct{})
-	go func() {
-		t := time.NewTicker(800 * time.Millisecond)
-		defer t.Stop()
-		ka := make([]byte, headerLen)
-		ka[0] = 0xa1
-		for {
-			select {
-			case <-kaStop:
-				return
-			case <-t.C:
-				_ = dataConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				if _, err := dataConn.Write(ka); err != nil {
-					return
-				}
-			}
-		}
-	}()
-	defer close(kaStop)
+	// which the stream stalls mid-chunk.
+	sub.startKeepalive(800 * time.Millisecond)
+	defer sub.stopKeepalive()
 
 	// Read the sub-channel until the chunk is delivered and the device closes/idles.
-	return copyDavSegment(ctx, w, dataConn, 0)
+	return copyDavSegment(ctx, w, sub.conn, 0)
 }
 
 // davTime formats a time as Dahua's "Y&M&D&H&M&S" with no zero-padding.
@@ -205,39 +169,6 @@ func davTimeStr(devTime string) string {
 		return ""
 	}
 	return davTime(t)
-}
-
-// callF4 sends one \xf4 param-protocol frame on the control connection and
-// returns the response payload. readFrame handles the reply framing (\xf4/\xf6).
-func (c *Client) callF4(payload string) ([]byte, error) {
-	if err := writeF4(c.conn, []byte(payload), c.timeout); err != nil {
-		return nil, err
-	}
-	_, resp, err := c.readFrame()
-	return resp, err
-}
-
-// writeF4 writes a \xf4 frame: 32-byte header (magic 0xf4, payload length at
-// [4:8] little-endian, rest zero) followed by the payload.
-func writeF4(conn net.Conn, payload []byte, timeout time.Duration) error {
-	hdr := make([]byte, headerLen)
-	binary.BigEndian.PutUint32(hdr[0:4], 0xf4000000)
-	binary.LittleEndian.PutUint32(hdr[4:8], uint32(len(payload)))
-	_ = conn.SetWriteDeadline(time.Now().Add(timeout))
-	if _, err := conn.Write(append(hdr, payload...)); err != nil {
-		return fmt.Errorf("write f4: %w", err)
-	}
-	return nil
-}
-
-// paramValue extracts a "Key:Value" line's value from a \xf4 payload.
-func paramValue(payload []byte, key string) string {
-	for _, line := range strings.Split(string(payload), "\r\n") {
-		if v, ok := strings.CutPrefix(line, key+":"); ok {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
 }
 
 // davStartIdle bounds how long copyDavSegment waits for the FIRST 0xbb media

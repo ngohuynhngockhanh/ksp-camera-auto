@@ -9,13 +9,17 @@
 package dahua
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,15 +34,21 @@ const headerLen = 32
 var ErrDialUnreachable = errors.New("dahua: connection unreachable")
 
 // Client is a connected, authenticated DVRIP session. Not safe for concurrent
-// use: each Call is a single request followed by a single response.
+// JSON-RPC calls; RealPlay coordinates control-channel access via ctrlMu.
 type Client struct {
 	conn      net.Conn
 	sessionID uint32
 	id        uint32
+	txSeq     atomic.Uint32 // monotonic TransactionID for 0xf4 param-protocol frames
+	ctrlMu    sync.Mutex    // serializes control-socket operations during RealPlay
 	timeout   time.Duration
 	user      string // remembered for operations needing the current credential
 	pass      string
 	realm     string // login realm ("Login to XXXX"), for the modifyPassword hash
+	host      string
+	port      int
+	dial      DialFunc
+	p2pMode   bool
 
 	ptzCapable *bool // lazy per-session PTZ hardware probe; see PTZControl
 }
@@ -90,16 +100,19 @@ func Dial(addr, username, password string, timeout time.Duration) (*Client, erro
 	if timeout <= 0 {
 		timeout = 8 * time.Second
 	}
-	conn, err := net.DialTimeout("tcp", addr, timeout)
-	if err != nil {
-		return nil, fmt.Errorf("dial %s: %w: %w", addr, ErrDialUnreachable, err)
+	host := addr
+	port := 37777
+	if h, pStr, err := net.SplitHostPort(addr); err == nil {
+		host = h
+		if p, perr := strconv.Atoi(pStr); perr == nil && p > 0 {
+			port = p
+		} else {
+			return nil, fmt.Errorf("dial %s: %w: invalid port %q", addr, ErrDialUnreachable, pStr)
+		}
 	}
-	c := &Client{conn: conn, timeout: timeout, user: username, pass: password}
-	if err := c.login(username, password); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	return c, nil
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return DialWithOptions(ctx, host, port, username, password, DialOptions{Timeout: timeout})
 }
 
 // Close terminates the session.
@@ -134,6 +147,9 @@ func (c *Client) login(username, password string) error {
 	binary.BigEndian.PutUint32(loginReq[0:4], 0xa0050000)
 	binary.LittleEndian.PutUint32(loginReq[4:8], uint32(len(hash)))
 	binary.BigEndian.PutUint64(loginReq[24:32], 0x050200080000a1aa)
+	if c.p2pMode {
+		loginReq[0x1a] = 0x09
+	}
 	if err := c.writeRaw(append(loginReq, []byte(hash)...)); err != nil {
 		return fmt.Errorf("login request: %w", err)
 	}
