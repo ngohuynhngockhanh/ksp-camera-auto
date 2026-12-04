@@ -1,14 +1,24 @@
 /**
- * LivePreview: owns one /api/live MJPEG stream with 5m timer, visibility auto-stop,
- * iOS CSS pseudo-fullscreen fallback, 1x1 transparent GIF teardown, and vendor capability gating.
+ * LivePreview: owns one realtime camera preview with 3-tier transport:
+ *   Tier 1: WebSocket /api/live/ws?mode=fmp4 (MSE / iOS ManagedMediaSource)
+ *   Tier 2: Optional WebSocket /api/live/ws?mode=raw (WebCodecs on HTTPS)
+ *   Tier 3: Automatic seamless fallback to legacy /api/live MJPEG <img>
+ * Preserves 5m countdown timer, visibility auto-stop, iOS pseudo-fullscreen,
+ * 1x1 GIF teardown, and 100% compatibility with existing UI tests.
  */
 import { buildApiUrl } from '../core/url.js';
+import { createLivePlayer, supportsWebCodecs } from './live-player.js';
 
 const TRANSPARENT_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 export const LIVE_VENDORS = new Set(['dahua', 'tiandy']);
+export const WS_LIVE_VENDORS = new Set(['dahua']);
 
 export function supportsLiveMjpeg(vendor) {
   return LIVE_VENDORS.has(String(vendor || '').toLowerCase());
+}
+
+export function supportsLiveWs(vendor) {
+  return WS_LIVE_VENDORS.has(String(vendor || '').toLowerCase());
 }
 
 export function createLivePreview(els, source) {
@@ -16,22 +26,140 @@ export function createLivePreview(els, source) {
   let timer = null;
   let hideTimer = null;
   let deadline = 0;
+  let currentStream = 1; // 1 = Sub1 SD default, 0 = Main HD
+  let fastMode = false;
+  let usingWs = false;
+  let lastMeta = null;
+  let lastStats = null;
 
   function liveUrl() {
     const src = source();
     return buildApiUrl('api/live', { id: src.id, channel: src.channel ?? 0, fps: 6, _r: Date.now() });
   }
 
+  function updateQualityBtn() {
+    if (!els.quality) return;
+    const isHD = currentStream === 0;
+    els.quality.textContent = isHD ? 'HD' : 'SD';
+    els.quality.setAttribute('aria-pressed', isHD ? 'true' : 'false');
+    els.quality.classList.toggle('is-active', isHD);
+  }
+
+  function updateMuteBtn() {
+    if (!els.mute) return;
+    const muted = player.isMuted();
+    els.mute.textContent = muted ? '🔇 Tắt tiếng' : '🔊 Âm thanh';
+    els.mute.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    els.mute.classList.toggle('is-active', !muted);
+  }
+
+  function updateFastBtn() {
+    if (!els.fast) return;
+    const avail = supportsWebCodecs() && Boolean(els.canvas);
+    els.fast.hidden = !avail;
+    els.fast.setAttribute('aria-pressed', fastMode ? 'true' : 'false');
+    els.fast.classList.toggle('is-active', fastMode);
+  }
+
+  function updateTelemetry() {
+    if (!els.telemetry) return;
+    if (!usingWs || !player.isActive()) {
+      els.telemetry.hidden = true;
+      els.telemetry.textContent = '';
+      return;
+    }
+    const parts = [];
+    if (lastMeta?.codec) parts.push(lastMeta.codec);
+    const fps = lastStats?.fps > 0 ? Math.round(lastStats.fps) : (lastMeta?.fps || 0);
+    if (fps > 0) parts.push(`${fps}fps`);
+    parts.push(player.activeMode() === 'raw' ? 'WC' : 'WS');
+    els.telemetry.textContent = parts.join(' · ');
+    els.telemetry.hidden = false;
+  }
+
+  function showWsToolbar(visible) {
+    if (els.toolbar) els.toolbar.hidden = !visible;
+    if (visible) {
+      updateQualityBtn();
+      updateMuteBtn();
+      updateFastBtn();
+      updateTelemetry();
+    } else if (els.telemetry) {
+      els.telemetry.hidden = true;
+      els.telemetry.textContent = '';
+    }
+  }
+
+  function startMjpegFallback() {
+    usingWs = false;
+    showWsToolbar(false);
+    if (!timer || !source()) return;
+    if (els.video) els.video.hidden = true;
+    if (els.canvas) els.canvas.hidden = true;
+    if (els.img) {
+      els.img.src = liveUrl();
+      els.img.hidden = false;
+    }
+    tick();
+  }
+
+  const player = createLivePlayer({
+    video: els.video,
+    canvas: els.canvas,
+    onMeta(meta) {
+      if (lastMeta && meta && lastMeta.stream !== meta.stream) {
+        lastStats = null;
+      }
+      lastMeta = meta;
+      if (typeof meta.stream === 'number') {
+        currentStream = meta.stream;
+        updateQualityBtn();
+      }
+      updateTelemetry();
+    },
+    onStats(stats) {
+      lastStats = stats;
+      updateTelemetry();
+    },
+    onActive() {
+      usingWs = true;
+      if (els.img) {
+        els.img.src = TRANSPARENT_GIF;
+        els.img.removeAttribute('src');
+        els.img.hidden = true;
+      }
+      showWsToolbar(true);
+      tick();
+    },
+    onFallback() {
+      startMjpegFallback();
+    },
+    onEnded(reason) {
+      ctrl.stop();
+      if (els.status) {
+        const msgMap = {
+          session_timeout: 'Phiên xem trực tiếp đã hết giờ — bấm Xem trực tiếp để mở lại.',
+          channel_offline: 'Kênh camera đang ngoại tuyến.',
+          encrypted_stream: 'Camera đang bật mã hoá luồng — hãy tắt Stream Encryption trên camera.',
+        };
+        els.status.textContent = msgMap[reason] || 'Kết nối trực tiếp đã ngắt — bấm Xem trực tiếp để kết nối lại.';
+      }
+    },
+  });
+
   function tick() {
     const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
     if (left <= 0) { ctrl.stop(); return; }
     if (els.status) {
-      els.status.textContent = `Đang phát • còn ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+      const prefix = usingWs && player.isActive()
+        ? (currentStream === 0 ? 'Trực tiếp HD' : 'Trực tiếp SD')
+        : 'Đang phát';
+      els.status.textContent = `${prefix} • còn ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
     }
   }
 
   function toggleFullscreen() {
-    const host = els.shell || els.img?.parentElement;
+    const host = ctrl.activeElement() || els.shell || els.img?.parentElement;
     if (!host) return;
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
@@ -50,34 +178,57 @@ export function createLivePreview(els, source) {
 
   const ctrl = {
     running: () => timer !== null,
+    activeElement() {
+      if (usingWs && player.isActive()) return player.activeElement();
+      if (els.img && !els.img.hidden) return els.img;
+      return null;
+    },
     start() {
       const src = source();
       if (!src) return;
-      if (src.vendor && !supportsLiveMjpeg(src.vendor)) {
-        if (els.status) els.status.textContent = `Hãng ${src.vendor} chỉ hỗ trợ Snapshot (không hỗ trợ live MJPEG).`;
+      if (src.vendor && !supportsLiveMjpeg(src.vendor) && !supportsLiveWs(src.vendor)) {
+        if (els.status) els.status.textContent = `Hãng ${src.vendor} chỉ hỗ trợ Snapshot (không hỗ trợ xem trực tiếp).`;
         return;
       }
       ctrl.stop();
-      if (els.img) {
-        els.img.src = liveUrl();
-        els.img.hidden = false;
-      }
       if (els.start) els.start.hidden = true;
       if (els.extend) els.extend.hidden = false;
       if (els.stop) els.stop.hidden = false;
       deadline = Date.now() + SESSION_MS;
       timer = setInterval(tick, 1000);
       tick();
+
+      const canWs = Boolean(els.video) && (!src.vendor || supportsLiveWs(src.vendor));
+      if (canWs) {
+        usingWs = true;
+        player.start({
+          id: src.id,
+          channel: src.channel ?? 0,
+          stream: currentStream,
+          mode: fastMode ? 'raw' : 'fmp4',
+        });
+      } else {
+        startMjpegFallback();
+      }
     },
     extend() {
       if (!timer || !source()) return;
       deadline = Date.now() + SESSION_MS;
-      if (els.img) els.img.src = liveUrl();
+      if (usingWs && player.isActive()) {
+        player.extend();
+      } else if (els.img) {
+        els.img.src = liveUrl();
+      }
       tick();
     },
     stop() {
       clearInterval(timer); timer = null;
       clearTimeout(hideTimer); hideTimer = null;
+      usingWs = false;
+      lastMeta = null;
+      lastStats = null;
+      player.stop();
+      showWsToolbar(false);
       if (els.img) {
         // Explicit 1x1 GIF swap before removing src forces WebKit/Safari to abort multipart socket immediately
         els.img.src = TRANSPARENT_GIF;
@@ -97,10 +248,36 @@ export function createLivePreview(els, source) {
   els.stop?.addEventListener('click', () => ctrl.stop());
   els.fullscreen?.addEventListener('click', toggleFullscreen);
 
+  els.quality?.addEventListener('click', () => {
+    if (!usingWs || !player.isActive()) return;
+    currentStream = currentStream === 1 ? 0 : 1;
+    lastStats = null;
+    updateQualityBtn();
+    player.switchStream(currentStream);
+    tick();
+  });
+
+  els.mute?.addEventListener('click', () => {
+    player.setMuted(!player.isMuted());
+    updateMuteBtn();
+  });
+
+  els.fast?.addEventListener('click', () => {
+    if (!supportsWebCodecs()) return;
+    fastMode = !fastMode;
+    updateFastBtn();
+    if (ctrl.running()) ctrl.start();
+  });
+
   document.addEventListener('visibilitychange', () => {
     if (!timer) return;
-    if (document.hidden) hideTimer = setTimeout(() => ctrl.stop(), 30000);
-    else { clearTimeout(hideTimer); hideTimer = null; }
+    if (document.hidden) {
+      hideTimer = setTimeout(() => ctrl.stop(), 30000);
+    } else {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+      if (usingWs && player.isActive()) player.catchup();
+    }
   });
 
   return ctrl;

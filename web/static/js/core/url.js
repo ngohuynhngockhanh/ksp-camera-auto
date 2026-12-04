@@ -31,3 +31,16 @@ export function buildApiUrl(relPath, params) {
   }
   return u.toString();
 }
+
+/**
+ * Build a WebSocket URL (`ws:` or `wss:`) resolved against `document.baseURI`.
+ * Works identically at `/` and behind Fleet Proxy `<base href="/fleet/proxy/{box_id}/kspcam/">`.
+ * @param {string} relPath
+ * @param {Record<string, string|number|boolean|null|undefined>} [params]
+ * @returns {string}
+ */
+export function buildWsUrl(relPath, params) {
+  const u = new URL(buildApiUrl(relPath, params));
+  u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+  return u.toString();
+}

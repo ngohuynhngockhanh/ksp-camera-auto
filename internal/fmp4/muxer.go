@@ -1,0 +1,301 @@
+// Package fmp4 implements a zero-dependency pure-Go ISO-BMFF per-frame
+// fragmented MP4 (fMP4) muxer for low-latency MSE / iOS ManagedMediaSource
+// streaming of H.264 (avc1), H.265/HEVC (hvc1), and AAC (mp4a) bitstreams.
+package fmp4
+
+import (
+	"errors"
+	"fmt"
+)
+
+// VideoCodec identifies the configured video elementary stream codec.
+type VideoCodec uint8
+
+const (
+	VideoNone VideoCodec = iota
+	VideoH264
+	VideoH265
+)
+
+func (c VideoCodec) String() string {
+	switch c {
+	case VideoH264:
+		return "H.264"
+	case VideoH265:
+		return "H.265"
+	default:
+		return "unknown"
+	}
+}
+
+// AudioConfig configures the optional AAC audio track inside the fMP4 container.
+type AudioConfig struct {
+	SampleRate int
+	Channels   int
+	ObjectType int // 0 or 2 => AAC-LC
+}
+
+// TrackInfo summarizes the parsed video/audio track metadata and raw decoder
+// configuration records (avcC / hvcC / AudioSpecificConfig) for MSE and WebCodecs.
+type TrackInfo struct {
+	VideoCodec  VideoCodec
+	Width       int
+	Height      int
+	FPS         int
+	CodecString string // RFC 6381 video codec string (e.g. "hvc1.1.6.L120.90")
+	VideoConfig []byte // raw avcC or hvcC bytes
+	HasAudio    bool
+	AudioCodec  string // RFC 6381 audio codec string (e.g. "mp4a.40.2")
+	SampleRate  int
+	Channels    int
+	AudioASC    []byte // raw AudioSpecificConfig bytes
+}
+
+// MIMEType returns the MSE/ManagedMediaSource MIME string for the configured tracks.
+func (t TrackInfo) MIMEType() string {
+	if t.CodecString == "" {
+		return ""
+	}
+	if t.HasAudio && t.AudioCodec != "" {
+		return fmt.Sprintf(`video/mp4; codecs="%s, %s"`, t.CodecString, t.AudioCodec)
+	}
+	return fmt.Sprintf(`video/mp4; codecs="%s"`, t.CodecString)
+}
+
+// Muxer produces an fMP4 initialization segment (ftyp+moov) and per-frame
+// media segments (moof+mdat) for one live stream. Not safe for concurrent use
+// without external synchronization.
+type Muxer struct {
+	info        TrackInfo
+	initCfg     InitConfig
+	initSeg     []byte
+	initDirty   bool
+	seqNum      uint32
+	baseSet     bool
+	basePTSMs   int64
+	videoInit   bool
+	lastVideoDT uint64
+	audioInit   bool
+	nextAudioDT uint64
+}
+
+// NewMuxer creates an unconfigured per-frame fMP4 muxer.
+func NewMuxer() *Muxer {
+	return &Muxer{}
+}
+
+// ConfigureVideoH264 parses the H.264 SPS/PPS NALUs and configures Track 1 as avc1.
+func (m *Muxer) ConfigureVideoH264(sps, pps []byte, fps int) error {
+	avcc, spsInfo, err := BuildAVCC(sps, pps)
+	if err != nil {
+		return err
+	}
+	if fps <= 0 {
+		fps = 25
+	}
+	m.info.VideoCodec = VideoH264
+	m.info.Width = spsInfo.Width
+	m.info.Height = spsInfo.Height
+	m.info.FPS = fps
+	m.info.CodecString = spsInfo.CodecString()
+	m.info.VideoConfig = avcc
+
+	m.initCfg.VideoFourCC = "avc1"
+	m.initCfg.VideoConfigTag = "avcC"
+	m.initCfg.VideoConfigData = avcc
+	m.initCfg.Width = spsInfo.Width
+	m.initCfg.Height = spsInfo.Height
+	m.initDirty = true
+	return nil
+}
+
+// ConfigureVideoH265 parses the H.265 VPS/SPS/PPS NALUs and configures Track 1 as hvc1.
+func (m *Muxer) ConfigureVideoH265(vps, sps, pps []byte, fps int) error {
+	hvcc, spsInfo, err := BuildHVCC(vps, sps, pps)
+	if err != nil {
+		return err
+	}
+	if fps <= 0 {
+		fps = 25
+	}
+	m.info.VideoCodec = VideoH265
+	m.info.Width = spsInfo.Width
+	m.info.Height = spsInfo.Height
+	m.info.FPS = fps
+	m.info.CodecString = spsInfo.CodecString()
+	m.info.VideoConfig = hvcc
+
+	m.initCfg.VideoFourCC = "hvc1"
+	m.initCfg.VideoConfigTag = "hvcC"
+	m.initCfg.VideoConfigData = hvcc
+	m.initCfg.Width = spsInfo.Width
+	m.initCfg.Height = spsInfo.Height
+	m.initDirty = true
+	return nil
+}
+
+// ConfigureAudioAAC configures optional Track 2 as MPEG-4 AAC (mp4a + esds).
+func (m *Muxer) ConfigureAudioAAC(cfg AudioConfig) error {
+	objType := cfg.ObjectType
+	if objType <= 0 {
+		objType = 2 // AAC-LC
+	}
+	ch := cfg.Channels
+	if ch <= 0 {
+		ch = 1
+	}
+	asc, err := BuildAudioSpecificConfig(objType, cfg.SampleRate, ch)
+	if err != nil {
+		return err
+	}
+	m.info.HasAudio = true
+	m.info.AudioCodec = fmt.Sprintf("mp4a.40.%d", objType)
+	m.info.SampleRate = cfg.SampleRate
+	m.info.Channels = ch
+	m.info.AudioASC = asc
+
+	m.initCfg.HasAudio = true
+	m.initCfg.AudioSampleRate = cfg.SampleRate
+	m.initCfg.AudioChannels = ch
+	m.initCfg.AudioASC = asc
+	m.initDirty = true
+	return nil
+}
+
+// Ready reports whether at least the video track has been configured.
+func (m *Muxer) Ready() bool {
+	return m.info.VideoCodec != VideoNone
+}
+
+// TrackInfo returns a snapshot of the configured video/audio track metadata.
+func (m *Muxer) TrackInfo() TrackInfo {
+	cp := m.info
+	if len(m.info.VideoConfig) > 0 {
+		cp.VideoConfig = append([]byte(nil), m.info.VideoConfig...)
+	}
+	if len(m.info.AudioASC) > 0 {
+		cp.AudioASC = append([]byte(nil), m.info.AudioASC...)
+	}
+	return cp
+}
+
+// InitSegment returns the cached (or freshly built) ftyp+moov initialization segment.
+func (m *Muxer) InitSegment() ([]byte, error) {
+	if !m.Ready() {
+		return nil, errors.New("fmp4: video track not configured")
+	}
+	if m.initDirty || len(m.initSeg) == 0 {
+		seg, err := BuildInitSegment(m.initCfg)
+		if err != nil {
+			return nil, err
+		}
+		m.initSeg = seg
+		m.initDirty = false
+	}
+	return m.initSeg, nil
+}
+
+// VideoSegment converts an Annex-B H.264/H.265 video access unit into both a
+// length-prefixed AVCC/HVCC sample and a per-frame fMP4 media segment (moof+mdat).
+// Parameter sets (VPS/SPS/PPS) are stripped from the sample payload for strict
+// avc1/hvc1 compliance.
+func (m *Muxer) VideoSegment(annexB []byte, ptsMs int64, durationMs int64, isKeyframe bool) (fmp4Chunk []byte, sample []byte, keyframe bool, err error) {
+	if !m.Ready() {
+		return nil, nil, false, errors.New("fmp4: video track not configured")
+	}
+	isHEVC := m.info.VideoCodec == VideoH265
+	sample, detectedKey := AnnexBToAVCC(annexB, isHEVC, true)
+	if len(sample) == 0 {
+		return nil, nil, false, errors.New("fmp4: empty video access unit after stripping parameter sets")
+	}
+	keyframe = isKeyframe || detectedKey
+
+	defaultDur := m.defaultVideoDurationTicks()
+	durTicks := defaultDur
+	if durationMs > 0 {
+		durTicks = uint32(durationMs * 90)
+	}
+
+	if !m.baseSet {
+		m.baseSet = true
+		m.basePTSMs = ptsMs
+	}
+
+	var dts uint64
+	relMs := ptsMs - m.basePTSMs
+	if !m.videoInit {
+		m.videoInit = true
+		if relMs > 0 {
+			dts = uint64(relMs) * 90
+		}
+	} else {
+		if relMs > 0 {
+			cand := uint64(relMs) * 90
+			if cand > m.lastVideoDT {
+				dts = cand
+			} else {
+				dts = m.lastVideoDT + uint64(defaultDur)
+			}
+		} else {
+			dts = m.lastVideoDT + uint64(defaultDur)
+		}
+	}
+	m.lastVideoDT = dts
+
+	m.seqNum++
+	fmp4Chunk = BuildMediaSegment(m.seqNum, VideoTrackID, dts, durTicks, sample, keyframe)
+	return fmp4Chunk, sample, keyframe, nil
+}
+
+// AudioSegment strips any ADTS header from payload and muxes the raw AAC frame
+// into a Track 2 fMP4 media segment (moof+mdat). It returns both the fMP4 chunk
+// and the raw ADTS-free AAC bytes (suitable for WebCodecs).
+func (m *Muxer) AudioSegment(payload []byte, ptsMs int64) (fmp4Chunk []byte, rawAAC []byte, err error) {
+	if !m.info.HasAudio || m.info.SampleRate <= 0 {
+		return nil, nil, errors.New("fmp4: audio track not configured")
+	}
+	raw, _, _ := StripADTS(payload)
+	if len(raw) == 0 {
+		return nil, nil, errors.New("fmp4: empty AAC payload")
+	}
+	// Make an owned copy so callers/caches do not alias caller-provided slices.
+	rawAAC = append([]byte(nil), raw...)
+
+	const aacFrameSamples uint32 = 1024
+	if !m.baseSet {
+		m.baseSet = true
+		m.basePTSMs = ptsMs
+	}
+
+	sr := uint64(m.info.SampleRate)
+	var targetDT uint64
+	if relMs := ptsMs - m.basePTSMs; relMs > 0 {
+		targetDT = uint64(relMs) * sr / 1000
+	}
+
+	var dts uint64
+	if !m.audioInit {
+		m.audioInit = true
+		dts = targetDT
+	} else {
+		dts = m.nextAudioDT
+		// Re-sync gently only if camera audio clock jumps forward > 250ms.
+		maxDrift := sr / 4
+		if targetDT > dts+maxDrift {
+			dts = targetDT
+		}
+	}
+	m.nextAudioDT = dts + uint64(aacFrameSamples)
+
+	m.seqNum++
+	fmp4Chunk = BuildMediaSegment(m.seqNum, AudioTrackID, dts, aacFrameSamples, rawAAC, true)
+	return fmp4Chunk, rawAAC, nil
+}
+
+func (m *Muxer) defaultVideoDurationTicks() uint32 {
+	fps := m.info.FPS
+	if fps <= 0 {
+		fps = 25
+	}
+	return VideoTimescale / uint32(fps)
+}

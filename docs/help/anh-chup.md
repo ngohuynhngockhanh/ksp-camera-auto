@@ -5,7 +5,7 @@ section: cameras
 order: 30
 keywords: [ảnh chụp, chụp hình, xem hình, xem hình hàng loạt, snapshot, tất cả kênh, lightbox, phóng to, tải lại ảnh, kiểm tra hình ảnh, gallery, đầu ghi]
 ui: "#cameras"
-covers: ["/api/snapshot", "/api/live"]
+covers: ["/api/snapshot", "/api/live", "/api/live/ws"]
 related: [kho-camera, doc-cau-hinh, ten-kenh-osd]
 ---
 ## Mục đích
@@ -34,6 +34,16 @@ xem camera riêng.
    chụp ảnh mới và **Đóng** để quay về lưới.
 6. Ô nào lỗi sẽ hiện thẳng thông báo lỗi từ camera thay vì icon vỡ hình — bấm
    vào ô lỗi để thử chụp lại.
+
+## Xem trực tiếp thời gian thực (Realtime WebSocket)
+
+- Khi bấm **▶ Xem trực tiếp** trong trang chi tiết camera hoặc cửa sổ PTZ nhanh,
+  trình duyệt kết nối WebSocket thời gian thực (`/api/live/ws`) phát trực tiếp
+  H.265/H.264 gốc kèm âm thanh (AAC / G.711) không cần giải mã lại trên thiết bị.
+- Có thể chuyển nhanh luồng **SD / HD**, bật/tắt tiếng (**Âm thanh**), hoặc bật
+  chế độ **Siêu nhanh** (WebCodecs trên kết nối HTTPS) để điều khiển PTZ mượt mà.
+- Nhiều người cùng xem một camera sẽ chia sẻ chung một kết nối về camera; trình
+  duyệt đời cũ hoặc hãng chưa hỗ trợ WebSocket sẽ tự động lùi về luồng MJPEG (`/api/live`).
 
 ## Lưu ý
 

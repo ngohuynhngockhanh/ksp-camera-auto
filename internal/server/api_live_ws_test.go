@@ -1,0 +1,302 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
+)
+
+const (
+	wsTestH264KeyB64 = "AAAAAWdkAAyssgKDPz4CIAAAAwAgAAAGQeKFSQAAAAFo68PLIsAAAAABZYiEC//+21vzLKpSiq0ORvowkv1w6svdwqUDRlDO08l6mYAASTNgV/CNInRpWAJoAAA7gvIEVwWUggOz"
+	wsTestH264PB64   = "AAAAAUGaOxCv/jhAAD0g"
+	wsTestH265KeyB64 = "AAAAAUABDAH//wFgAAADAJAAAAMAAAMAPJKAkAAAAAFCAQEBYAAAAwCQAAADAAADADygCggLn3lkqSTK8BaAgAAAAwCAAAAMhAAAAAFEAcFytGJAAAAAASgBrx1lqiD3z4D/8cwfyYR9+La6+s1htePBAi3gqBeWA0xOGp7QkwAAAwAkwAAUwAAAAwAAAwAKCA=="
+	wsTestH265PB64   = "AAAAAQIB0Al+EMY62nD5iTrzkhnLlK0ugA=="
+)
+
+type wsMockSource struct {
+	frames    chan dahua.MediaFrame
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func newWSMockSource() *wsMockSource {
+	return &wsMockSource{
+		frames: make(chan dahua.MediaFrame, 32),
+		closed: make(chan struct{}),
+	}
+}
+
+func (m *wsMockSource) ReadFrame(ctx context.Context) (dahua.MediaFrame, error) {
+	select {
+	case <-ctx.Done():
+		return dahua.MediaFrame{}, ctx.Err()
+	case <-m.closed:
+		return dahua.MediaFrame{}, context.Canceled
+	case f := <-m.frames:
+		return f, nil
+	}
+}
+
+func (m *wsMockSource) MakeKeyFrame() error { return nil }
+
+func (m *wsMockSource) Close() error {
+	m.closeOnce.Do(func() { close(m.closed) })
+	return nil
+}
+
+func newLiveWSTestServer(t *testing.T, factory livehub.SourceFactory) (*Server, string, string) {
+	t.Helper()
+	t.Setenv("KSPCAM_KEY", t.Name()+"-key")
+	cfg := config.Default()
+	cfg.Server.Username = "admin"
+	cfg.Server.Password = "pw-" + t.Name()
+	cfg.CamerasFile = filepath.Join(t.TempDir(), "cameras.yaml")
+
+	inv, err := config.LoadInventory(cfg.CamerasFile)
+	if err != nil {
+		t.Fatalf("LoadInventory: %v", err)
+	}
+	if err := inv.Upsert(config.Device{
+		ID:       "cam-dh",
+		Name:     "Dahua Test",
+		Vendor:   config.VendorDahua,
+		Host:     "192.168.1.50",
+		Port:     37777,
+		Username: "admin",
+		Password: "secret",
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	srv, err := New(cfg, inv)
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if factory != nil {
+		srv.liveHub.Close()
+		srv.liveHub = livehub.New(factory, livehub.Config{
+			IdleGrace:        50 * time.Millisecond,
+			KeyFrameCooldown: 100 * time.Millisecond,
+		})
+	}
+	t.Cleanup(srv.Close)
+	return srv, srv.session.create("admin"), srv.session.create("viewer")
+}
+
+func TestLiveWSAuthAndOriginGuards(t *testing.T) {
+	srv, adminTok, viewerTok := newLiveWSTestServer(t, nil)
+
+	// 1. Unauthenticated API call -> 401
+	reqUnauth := httptest.NewRequest(http.MethodGet, "/api/live/ws?id=cam-dh", nil)
+	reqUnauth.Header.Set("Accept", "application/json")
+	recUnauth := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /api/live/ws = %d, want 401", recUnauth.Code)
+	}
+
+	// 2. Unauthorized cross-origin -> 403 Forbidden BEFORE WS upgrade
+	reqEvil := httptest.NewRequest(http.MethodGet, "/api/live/ws?id=cam-dh", nil)
+	reqEvil.Host = "192.168.1.10:2028"
+	reqEvil.Header.Set("Origin", "https://evil.example")
+	reqEvil.AddCookie(&http.Cookie{Name: sessionCookie, Value: adminTok})
+	recEvil := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recEvil, reqEvil)
+	if recEvil.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin /api/live/ws = %d, want 403", recEvil.Code)
+	}
+
+	// 3. Viewer role allowed past requireAuth (fails with 404 on missing id, NOT 403!)
+	reqViewer := httptest.NewRequest(http.MethodGet, "/api/live/ws?id=missing", nil)
+	reqViewer.Host = "192.168.1.10:2028"
+	reqViewer.Header.Set("Origin", "http://192.168.1.10:2028")
+	reqViewer.AddCookie(&http.Cookie{Name: sessionCookie, Value: viewerTok})
+	recViewer := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recViewer, reqViewer)
+	if recViewer.Code != http.StatusNotFound {
+		t.Fatalf("viewer /api/live/ws?id=missing = %d, want 404 (must not be 403)", recViewer.Code)
+	}
+
+	// 4. Unit-check isAllowedWSOrigin across all 4 CSWSH policy rules.
+	nowTs := strconv.FormatInt(time.Now().Unix(), 10)
+	fakeSig := strings.Repeat("c3", 32)
+
+	// 4a. Empty Origin allowed
+	rEmpty := httptest.NewRequest(http.MethodGet, "/api/live/ws", nil)
+	if !isAllowedWSOrigin(rEmpty) {
+		t.Fatal("empty Origin should be allowed")
+	}
+
+	// 4b. Same-origin Host allowed
+	rSame := httptest.NewRequest(http.MethodGet, "/api/live/ws", nil)
+	rSame.Host = "192.168.1.10:2028"
+	rSame.Header.Set("Origin", "http://192.168.1.10:2028")
+	if !isAllowedWSOrigin(rSame) {
+		t.Fatal("same-origin Host should be allowed")
+	}
+
+	// 4c. X-Forwarded-Host match (FRPC vhost) allowed
+	rFRPC := httptest.NewRequest(http.MethodGet, "/api/live/ws", nil)
+	rFRPC.Host = "127.0.0.1:2028"
+	rFRPC.Header.Set("X-Forwarded-Host", "cam-demo.inut.io.vn")
+	rFRPC.Header.Set("Origin", "https://cam-demo.inut.io.vn")
+	if !isAllowedWSOrigin(rFRPC) {
+		t.Fatal("FRPC X-Forwarded-Host origin should be allowed")
+	}
+
+	// 4d. Fleet Proxy Yamux HMAC allowed even though Host=127.0.0.1:2028 and Origin=https://hub.inut.io.vn
+	rFleet := httptest.NewRequest(http.MethodGet, "/api/live/ws?id=missing", nil)
+	rFleet.RemoteAddr = "127.0.0.1:45678"
+	rFleet.Host = "127.0.0.1:2028"
+	rFleet.Header.Set("Origin", "https://hub.bida.inut.io.vn")
+	rFleet.Header.Set("X-Inut-Staff-Sig", fakeSig)
+	rFleet.Header.Set("X-Inut-SSO-User", "staff")
+	rFleet.Header.Set("X-Inut-SSO-Role", "admin")
+	rFleet.Header.Set("X-Inut-SSO-Ts", nowTs)
+	rFleet.Header.Set("X-Inut-Box-ID", "inut_204_157")
+	if !isAllowedWSOrigin(rFleet) {
+		t.Fatal("valid Yamux Fleet Proxy staff request should be allowed")
+	}
+	recFleet := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recFleet, rFleet)
+	if recFleet.Code != http.StatusNotFound {
+		t.Fatalf("Fleet Proxy staff /api/live/ws?id=missing = %d, want 404 (auth + origin passed)", recFleet.Code)
+	}
+
+	// 4e. Forged staff header over public FRPC Host rejected
+	rForged := httptest.NewRequest(http.MethodGet, "/api/live/ws", nil)
+	rForged.RemoteAddr = "127.0.0.1:45679"
+	rForged.Host = "public.example.com"
+	rForged.Header.Set("Origin", "https://evil.example")
+	rForged.Header.Set("X-Inut-Staff-Sig", fakeSig)
+	rForged.Header.Set("X-Inut-SSO-User", "staff")
+	rForged.Header.Set("X-Inut-SSO-Ts", nowTs)
+	rForged.Header.Set("X-Inut-Box-ID", "inut_204_157")
+	if isAllowedWSOrigin(rForged) {
+		t.Fatal("forged cross-origin staff header over non-loopback Host must be rejected")
+	}
+}
+
+func TestLiveWSEndToEndFMP4AndSwitchStream(t *testing.T) {
+	h265Key, _ := base64.StdEncoding.DecodeString(wsTestH265KeyB64)
+	h265P, _ := base64.StdEncoding.DecodeString(wsTestH265PB64)
+	h264Key, _ := base64.StdEncoding.DecodeString(wsTestH264KeyB64)
+	h264P, _ := base64.StdEncoding.DecodeString(wsTestH264PB64)
+
+	sub1Src := newWSMockSource()
+	mainSrc := newWSMockSource()
+
+	srv, _, viewerTok := newLiveWSTestServer(t, func(ctx context.Context, key livehub.StreamKey) (livehub.StreamSource, error) {
+		if key.Stream == 0 {
+			mainSrc.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH264, IsKeyframe: true, FPS: 25, TimestampMs: 2000, Payload: h264Key}
+			mainSrc.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH264, IsKeyframe: false, FPS: 25, TimestampMs: 2040, Payload: h264P}
+			return mainSrc, nil
+		}
+		sub1Src.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, FPS: 25, TimestampMs: 1000, Payload: h265Key}
+		sub1Src.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: false, FPS: 25, TimestampMs: 1040, Payload: h265P}
+		return sub1Src, nil
+	})
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/live/ws?id=cam-dh&channel=0&stream=1&mode=fmp4"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	hdr := http.Header{}
+	hdr.Set("Origin", ts.URL)
+	hdr.Set("Cookie", sessionCookie+"="+viewerTok)
+
+	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr})
+	if err != nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("websocket.Dial failed (status=%d): %v", status, err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "test done")
+
+	// 1. Read Sub1 (H.265) meta + 0x01 init (hvc1) + 0x02 keyframe chunk (moof+mdat)
+	typ, data, err := conn.Read(ctx)
+	if err != nil || typ != websocket.MessageText {
+		t.Fatalf("read meta: typ=%v err=%v", typ, err)
+	}
+	var meta1 livehub.StreamMeta
+	if err := json.Unmarshal(data, &meta1); err != nil || meta1.Codec != "H.265" || meta1.Stream != 1 || meta1.Width != 320 {
+		t.Fatalf("unexpected sub1 meta: %s (err=%v)", data, err)
+	}
+
+	typ, data, err = conn.Read(ctx)
+	if err != nil || typ != websocket.MessageBinary || data[0] != livehub.TagFMP4Init {
+		t.Fatalf("expected binary 0x01 init, got typ=%v tag=0x%02x err=%v", typ, data[0], err)
+	}
+	if !bytes.Contains(data[1:], []byte("ftyp")) || !bytes.Contains(data[1:], []byte("hvc1")) {
+		t.Fatal("sub1 init segment missing ftyp/hvc1")
+	}
+
+	typ, data, err = conn.Read(ctx)
+	if err != nil || typ != websocket.MessageBinary || data[0] != livehub.TagFMP4Chunk {
+		t.Fatalf("expected binary 0x02 chunk, got typ=%v err=%v", typ, err)
+	}
+	if !bytes.Contains(data[1:], []byte("moof")) || !bytes.Contains(data[1:], []byte("mdat")) {
+		t.Fatal("sub1 chunk missing moof/mdat")
+	}
+	// Drain P-frame chunk
+	_, _, _ = conn.Read(ctx)
+
+	// 2. Seamlessly switch to Main HD (stream=0, H.264) on the SAME WebSocket!
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"cmd":"switch_stream","stream":0}`)); err != nil {
+		t.Fatalf("write switch_stream: %v", err)
+	}
+
+	var gotMainMeta, gotMainInit, gotMainChunk bool
+	for i := 0; i < 10 && !(gotMainMeta && gotMainInit && gotMainChunk); i++ {
+		typ, data, err = conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read after switch_stream: %v", err)
+		}
+		if typ == websocket.MessageText {
+			var m livehub.StreamMeta
+			if json.Unmarshal(data, &m) == nil && m.Type == "meta" && m.Stream == 0 && m.Codec == "H.264" {
+				gotMainMeta = true
+			}
+			continue
+		}
+		if data[0] == livehub.TagFMP4Init && bytes.Contains(data[1:], []byte("avc1")) {
+			gotMainInit = true
+		} else if data[0] == livehub.TagFMP4Chunk && gotMainInit && bytes.Contains(data[1:], []byte("moof")) {
+			gotMainChunk = true
+		}
+	}
+	if !gotMainMeta || !gotMainInit || !gotMainChunk {
+		t.Fatalf("switch_stream incomplete: meta=%v init=%v chunk=%v", gotMainMeta, gotMainInit, gotMainChunk)
+	}
+
+	// 3. Clean disconnect -> wait past 50ms idle grace and verify 0 active streams remain.
+	_ = conn.Close(websocket.StatusNormalClosure, "bye")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := srv.liveHub.Stats(); st.ActiveStreams == 0 && st.TotalViewers == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("expected 0 active streams after WS disconnect, got %+v", srv.liveHub.Stats())
+}

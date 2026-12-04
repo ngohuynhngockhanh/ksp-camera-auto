@@ -174,6 +174,8 @@
                 <button class="btn btn-ghost btn-sm detail-preview-toggle" type="button" id="cd-preview-toggle" data-testid="detail-preview-toggle" aria-expanded="true" aria-controls="cd-preview-media">Thu gọn ảnh ▴</button>
                 <div class="detail-preview-media" id="cd-preview-media">
                   <div class="ce-preview-img-wrap" id="ce-preview-img-wrap"><span class="spinner"></span></div>
+                  <video id="cd-live-video" class="ptz-live-video" autoplay muted playsinline hidden></video>
+                  <canvas id="cd-live-canvas" class="ptz-live-video" hidden></canvas>
                   <img id="cd-live" class="ptz-live-img" alt="Xem trực tiếp" hidden>
                 </div>
                 <div class="detail-preview-actions">
@@ -182,6 +184,12 @@
                   <button class="btn btn-secondary btn-sm" type="button" id="cd-live-stop" data-testid="live-stop" hidden>Dừng</button>
                   <button class="btn btn-secondary btn-sm" type="button" id="cd-live-fullscreen" title="Toàn màn hình">⛶ Phóng to</button>
                   <button class="btn btn-secondary btn-sm" type="button" id="ce-preview-reload">Tải lại ảnh</button>
+                </div>
+                <div class="detail-live-toolbar" id="cd-live-toolbar" hidden>
+                  <button class="btn btn-secondary btn-sm" type="button" id="cd-live-quality" data-testid="live-quality" aria-pressed="false" title="Chuyển chất lượng SD / HD">SD</button>
+                  <button class="btn btn-secondary btn-sm" type="button" id="cd-live-mute" data-testid="live-mute" aria-pressed="true" title="Bật hoặc tắt âm thanh">🔇 Tắt tiếng</button>
+                  <button class="btn btn-secondary btn-sm" type="button" id="cd-live-fast" data-testid="live-fast" aria-pressed="false" title="Chế độ siêu nhanh WebCodecs (HTTPS)" hidden>⚡ Siêu nhanh</button>
+                  <span class="live-telemetry-pill" id="cd-live-telemetry" data-testid="live-telemetry" hidden></span>
                 </div>
                 <span class="muted" id="cd-live-status" data-testid="live-status"></span>
                 <div class="field field-sm section-gap">
@@ -1870,6 +1878,8 @@
           <div class="quick-ptz-layout">
             <div class="quick-ptz-preview">
               <div class="ce-preview-img-wrap" id="quick-ptz-img-wrap"><span class="spinner"></span></div>
+              <video id="quick-ptz-live-video" class="ptz-live-video" autoplay muted playsinline hidden></video>
+              <canvas id="quick-ptz-live-canvas" class="ptz-live-video" hidden></canvas>
               <img id="quick-ptz-live" class="ptz-live-img" alt="Xem trực tiếp PTZ" hidden>
               <div class="quick-ptz-live-actions">
                 <button class="btn btn-primary btn-sm" type="button" id="quick-ptz-live-start">▶ Xem trực tiếp</button>

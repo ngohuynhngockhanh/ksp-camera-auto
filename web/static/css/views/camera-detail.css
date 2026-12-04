@@ -13,9 +13,46 @@
     gap: var(--space-2);
   }
 
-  /* When Live MJPEG is streaming, swap out the static snapshot wrap so preview height never doubles */
-  .detail-preview-media:has(#cd-live:not([hidden])) #ce-preview-img-wrap {
+  /* When Live video/canvas/MJPEG is streaming, swap out the static snapshot wrap so preview height never doubles */
+  .detail-preview-media:has(#cd-live:not([hidden]), #cd-live-video:not([hidden]), #cd-live-canvas:not([hidden])) #ce-preview-img-wrap,
+  .quick-ptz-preview:has(#quick-ptz-live:not([hidden]), #quick-ptz-live-video:not([hidden]), #quick-ptz-live-canvas:not([hidden])) #quick-ptz-img-wrap {
     display: none;
+  }
+
+  .ptz-live-video {
+    display: block;
+    width: 100%;
+    max-width: 480px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: #000;
+    aspect-ratio: 16 / 9;
+    object-fit: contain;
+  }
+
+  .detail-live-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .detail-live-toolbar .btn.is-active {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .live-telemetry-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2, var(--bg-elev));
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--muted);
+    white-space: nowrap;
   }
 
   .detail-preview.is-collapsed .detail-preview-media {
@@ -84,7 +121,9 @@
     cursor: zoom-out;
     padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   }
-  .detail-preview .is-pseudo-fullscreen img {
+  .detail-preview .is-pseudo-fullscreen img,
+  .detail-preview .is-pseudo-fullscreen video,
+  .detail-preview .is-pseudo-fullscreen canvas {
     width: 100%;
     height: 100%;
     max-height: 100dvh;
@@ -150,7 +189,8 @@
       min-height: 36px;
     }
     .detail-preview-media .ce-preview-img-wrap,
-    .detail-preview-media img.ptz-live-img {
+    .detail-preview-media img.ptz-live-img,
+    .detail-preview-media .ptz-live-video {
       max-height: 148px;
       aspect-ratio: 16 / 9;
       margin-bottom: 0;

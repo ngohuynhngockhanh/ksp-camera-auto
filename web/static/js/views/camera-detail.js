@@ -93,14 +93,14 @@ async function loadPreview(cacheBust) {
   }
 }
 
-// Fullscreen targets the live <img> while streaming, else the snapshot wrap.
-// iOS Safari has no element fullscreen: fall back to a CSS pseudo-fullscreen.
+// Fullscreen targets the active live element (<video>, <canvas>, or <img>) while streaming,
+// else the static snapshot wrap. iOS Safari falls back to CSS pseudo-fullscreen.
 function toggleFullscreen() {
   const pseudo = document.querySelector('.detail-preview .is-pseudo-fullscreen');
   if (pseudo) { pseudo.classList.remove('is-pseudo-fullscreen'); return; }
   if (document.fullscreenElement) { document.exitFullscreen?.().catch(() => {}); return; }
-  const img = $('cd-live');
-  const target = (live && live.running() && !img.hidden) ? img : $('ce-preview-img-wrap');
+  const active = live && live.running() ? live.activeElement?.() : null;
+  const target = active || $('ce-preview-img-wrap');
   const pseudoOn = () => target.classList.add('is-pseudo-fullscreen');
   if (typeof target.requestFullscreen === 'function') {
     try { Promise.resolve(target.requestFullscreen()).catch(pseudoOn); } catch (_) { pseudoOn(); }
@@ -244,10 +244,17 @@ function setPreviewCollapsed(collapsed) {
 export function initCameraDetail() {
   live = createLivePreview({
     img: $('cd-live'),
+    video: $('cd-live-video'),
+    canvas: $('cd-live-canvas'),
     start: $('cd-live-start'),
     extend: $('cd-live-extend'),
     stop: $('cd-live-stop'),
     status: $('cd-live-status'),
+    toolbar: $('cd-live-toolbar'),
+    quality: $('cd-live-quality'),
+    mute: $('cd-live-mute'),
+    fast: $('cd-live-fast'),
+    telemetry: $('cd-live-telemetry'),
   }, () => (ctx.tile ? { id: ctx.tile.camId, channel: ctx.tile.channel, vendor: ctx.cam()?.vendor } : null));
 
   $('cd-live-fullscreen')?.addEventListener('click', toggleFullscreen);

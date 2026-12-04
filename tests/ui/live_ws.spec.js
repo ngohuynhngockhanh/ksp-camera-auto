@@ -1,0 +1,233 @@
+const { test, expect } = require('@playwright/test');
+const { openApp, assertNoHorizontalOverflow } = require('./fixtures');
+
+// Real ISO-BMFF fMP4 segments produced by internal/fmp4.Muxer (H.264 320x180 High, avc1.64000C)
+// so Chromium's real MediaSource / SourceBuffer validates and decodes genuine fMP4 frames.
+const FMP4_INIT = Buffer.from(
+  'AAAAIGZ0eXBpc29tAAACAGlzb21pc281aXNvNm1wNDEAAAJ8bW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAAAAAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAeB0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAUAAAAC0AAAAAAF8bWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAFfkAAAAABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABJ21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAOdzdGJsAAAAm3N0c2QAAAAAAAAAAQAAAIthdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAUAAtABIAAAASAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGP//AAAANWF2Y0MBZAAM/+EAGGdkAAyssgKDPz4CIAAAAwAgAAAGQeKFSQEABmjrw8siwP34+AAAAAAQc3R0cwAAAAAAAAAAAAAAEHN0c2MAAAAAAAAAAAAAABRzdHN6AAAAAAAAAAAAAAAAAAAAEHN0Y28AAAAAAAAAAAAAAChtdmV4AAAAIHRyZXgAAAAAAAAAAQAAAAEAAAAAAAAAAAAAAAA=',
+  'base64',
+);
+const FMP4_KEY = Buffer.from(
+  'AAAAZG1vb2YAAAAQbWZoZAAAAAAAAAABAAAATHRyYWYAAAAQdGZoZAACAAAAAAABAAAAFHRmZHQBAAAAAAAAAAAAAAAAAAAgdHJ1bgAABwEAAAABAAAAbAAADhAAAABAAgAAAAAAAEhtZGF0AAAAPGWIhAv//ttb8yyqUoqtDkb6MJL9cOrL3cKlA0ZQztPJepmAAEkzYFfwjSJ0aVgCaAAAO4LyBFcFlIIDsw==',
+  'base64',
+);
+const FMP4_P = Buffer.from(
+  'AAAAZG1vb2YAAAAQbWZoZAAAAAAAAAACAAAATHRyYWYAAAAQdGZoZAACAAAAAAABAAAAFHRmZHQBAAAAAAAAAAAADhAAAAAgdHJ1bgAABwEAAAABAAAAbAAADhAAAAAPAQEAAAAAABdtZGF0AAAAC0GaOxCv/jhAAD0g',
+  'base64',
+);
+
+function tagFrame(tag, payload) {
+  return Buffer.concat([Buffer.from([tag]), payload]);
+}
+
+function g711Frame(tag, samples) {
+  const hdr = Buffer.alloc(9);
+  hdr[0] = tag;
+  return Buffer.concat([hdr, samples]);
+}
+
+test.describe('Phase 2 Realtime WebSocket Live Player', () => {
+  test('buildWsUrl resolves root and Fleet Proxy <base href> paths cleanly', async ({ page }) => {
+    await openApp(page, { hash: 'cameras/list' });
+
+    const urls = await page.evaluate(async () => {
+      const { buildWsUrl } = await import('/js/core/url.js');
+      const rootWs = buildWsUrl('api/live/ws', { id: 'cam-1', channel: 0, stream: 1, mode: 'fmp4' });
+
+      const base = document.createElement('base');
+      base.href = '/fleet/proxy/inut_204_157/kspcam/';
+      document.head.appendChild(base);
+      const fleetWs = buildWsUrl('/api/live/ws', { id: 'cam-1', channel: 2, stream: 0, mode: 'raw' });
+
+      base.href = 'https://hub.bida.inut.io.vn/fleet/proxy/inut_204_157/kspcam/';
+      const fleetWss = buildWsUrl('api/live/ws', { id: 'cam-1', stream: 1 });
+      base.remove();
+
+      return { rootWs, fleetWs, fleetWss };
+    });
+
+    expect(urls.rootWs).toBe('ws://127.0.0.1:4173/api/live/ws?id=cam-1&channel=0&stream=1&mode=fmp4');
+    expect(urls.fleetWs).toBe('ws://127.0.0.1:4173/fleet/proxy/inut_204_157/kspcam/api/live/ws?id=cam-1&channel=2&stream=0&mode=raw');
+    expect(urls.fleetWss).toBe('wss://hub.bida.inut.io.vn/fleet/proxy/inut_204_157/kspcam/api/live/ws?id=cam-1&stream=1');
+  });
+
+  test('WS fMP4 playback, SD<->HD switch_stream, mute/unmute, telemetry, fullscreen, and zero overflow', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    const clientCmds = [];
+    let wsConnectUrl = '';
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      wsConnectUrl = ws.url();
+      ws.send(JSON.stringify({
+        type: 'meta',
+        codec: 'H.264',
+        codecString: 'avc1.64000C',
+        width: 320,
+        height: 180,
+        fps: 25,
+        audioCodec: 'G.711A',
+        sampleRate: 8000,
+        channels: 1,
+        stream: 1,
+        channel: 0,
+      }));
+      ws.send(tagFrame(0x01, FMP4_INIT));
+      ws.send(tagFrame(0x02, FMP4_KEY));
+      ws.send(tagFrame(0x02, FMP4_P));
+      ws.send(JSON.stringify({ type: 'stats', fps: 25, kbps: 512, viewers: 1, dropped: 0, stream: 1 }));
+
+      ws.onMessage(msg => {
+        if (typeof msg !== 'string') return;
+        const cmd = JSON.parse(msg);
+        clientCmds.push(cmd);
+        if (cmd.cmd === 'switch_stream') {
+          ws.send(JSON.stringify({
+            type: 'meta',
+            codec: 'H.264',
+            codecString: 'avc1.64000C',
+            width: 320,
+            height: 180,
+            fps: 30,
+            stream: cmd.stream,
+            channel: 0,
+          }));
+          ws.send(tagFrame(0x01, FMP4_INIT));
+          ws.send(tagFrame(0x02, FMP4_KEY));
+          ws.send(g711Frame(0x03, Buffer.alloc(160, 0xD5)));
+        }
+      });
+    });
+
+    await openApp(page, { hash: 'cameras/cam/cam-1/osd' });
+    await expect(page.getByTestId('camera-detail')).toBeVisible();
+
+    await page.getByTestId('live-start').click();
+
+    // Tier 1 WS fMP4 video becomes visible; legacy MJPEG img remains hidden.
+    const video = page.locator('#cd-live-video');
+    await expect(video).toBeVisible();
+    await expect(page.locator('#cd-live')).toBeHidden();
+    expect(wsConnectUrl).toContain('/api/live/ws');
+    expect(wsConnectUrl).toContain('id=cam-1');
+    expect(wsConnectUrl).toContain('stream=1');
+    expect(wsConnectUrl).toContain('mode=fmp4');
+
+    // Telemetry pill and WS toolbar appear cleanly with zero horizontal overflow.
+    const telemetry = page.locator('#cd-live-telemetry');
+    await expect(telemetry).toBeVisible();
+    await expect(telemetry).toContainText('H.264');
+    await expect(telemetry).toContainText('25fps');
+    await expect(telemetry).toContainText('WS');
+    await assertNoHorizontalOverflow(page);
+
+    // Fullscreen button targets #cd-live-video while WS fMP4 is active.
+    await page.evaluate(() => {
+      window.__videoFsCalled = false;
+      const v = document.getElementById('cd-live-video');
+      if (v) v.requestFullscreen = async () => { window.__videoFsCalled = true; };
+    });
+    await page.locator('#cd-live-fullscreen').click();
+    expect(await page.evaluate(() => window.__videoFsCalled)).toBe(true);
+
+    // Toggle mute/unmute updates button state and video.muted.
+    const muteBtn = page.locator('#cd-live-mute');
+    await expect(muteBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(await video.evaluate(v => v.muted)).toBe(true);
+    await muteBtn.click();
+    await expect(muteBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(muteBtn).toContainText('Âm thanh');
+    expect(await video.evaluate(v => v.muted)).toBe(false);
+
+    // SD -> HD switch_stream sends JSON command on the same WS and updates telemetry + label.
+    const qualityBtn = page.locator('#cd-live-quality');
+    await expect(qualityBtn).toHaveText('SD');
+    await qualityBtn.click();
+    await expect.poll(() => clientCmds.find(c => c.cmd === 'switch_stream' && c.stream === 0)).toBeTruthy();
+    await expect(qualityBtn).toHaveText('HD');
+    await expect(telemetry).toContainText('30fps');
+    await assertNoHorizontalOverflow(page);
+
+    // Switch back HD -> SD.
+    await qualityBtn.click();
+    await expect.poll(() => clientCmds.find(c => c.cmd === 'switch_stream' && c.stream === 1)).toBeTruthy();
+    await expect(qualityBtn).toHaveText('SD');
+
+    // Stop cleanly hides video & toolbar.
+    await page.getByTestId('live-stop').click();
+    await expect(video).toBeHidden();
+    await expect(page.locator('#cd-live-toolbar')).toBeHidden();
+    await expect(page.getByTestId('live-start')).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('automatic Tier-3 MJPEG fallback when WS returns server error before first frame', async ({ page }) => {
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      ws.send(JSON.stringify({
+        type: 'error',
+        code: 'unsupported_vendor',
+        message: 'vendor does not support WS yet',
+      }));
+      ws.close({ code: 1008, reason: 'unsupported_vendor' });
+    });
+
+    await openApp(page, { hash: 'cameras/cam/cam-1/osd' });
+    await page.getByTestId('live-start').click();
+
+    // Must immediately fall back to #cd-live MJPEG <img>.
+    const img = page.locator('#cd-live');
+    await expect(img).toBeVisible();
+    await expect(img).toHaveAttribute('src', /\/api\/live\?/);
+    await expect(page.locator('#cd-live-video')).toBeHidden();
+    await expect(page.locator('#cd-live-toolbar')).toBeHidden();
+
+    // Fullscreen button now targets #cd-live when MJPEG fallback is active.
+    await page.evaluate(() => {
+      window.__imgFsCalled = false;
+      const el = document.getElementById('cd-live');
+      if (el) el.requestFullscreen = async () => { window.__imgFsCalled = true; };
+    });
+    await page.locator('#cd-live-fullscreen').click();
+    expect(await page.evaluate(() => window.__imgFsCalled)).toBe(true);
+    await assertNoHorizontalOverflow(page);
+  });
+
+  test('mid-stream WS disconnect exits live state cleanly and shows disconnect status', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    let serverWs = null;
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      serverWs = ws;
+      ws.send(JSON.stringify({
+        type: 'meta',
+        codec: 'H.264',
+        codecString: 'avc1.64000C',
+        width: 320,
+        height: 180,
+        fps: 25,
+        stream: 1,
+        channel: 0,
+      }));
+      ws.send(tagFrame(0x01, FMP4_INIT));
+      ws.send(tagFrame(0x02, FMP4_KEY));
+    });
+
+    await openApp(page, { hash: 'cameras/cam/cam-1/osd' });
+    await page.getByTestId('live-start').click();
+
+    const video = page.locator('#cd-live-video');
+    await expect(video).toBeVisible();
+    await expect(page.locator('#cd-live-toolbar')).toBeVisible();
+
+    // Simulate camera/socket dropping mid-playback (must NOT stay frozen or silently keep ticking).
+    serverWs.close({ code: 1001, reason: 'stream_eof' });
+
+    await expect(video).toBeHidden();
+    await expect(page.locator('#cd-live-toolbar')).toBeHidden();
+    await expect(page.getByTestId('live-start')).toBeVisible();
+    await expect(page.getByTestId('live-stop')).toBeHidden();
+    await expect(page.locator('#cd-live-status')).toContainText('đã ngắt');
+    expect(pageErrors).toEqual([]);
+  });
+});

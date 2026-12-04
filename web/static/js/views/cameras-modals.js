@@ -320,6 +320,8 @@ export function initCameraModals() {
   if (ptzDlg) {
     quickPtzLive = createLivePreview({
       img: document.getElementById('quick-ptz-live'),
+      video: document.getElementById('quick-ptz-live-video'),
+      canvas: document.getElementById('quick-ptz-live-canvas'),
       start: document.getElementById('quick-ptz-live-start'),
       stop: document.getElementById('quick-ptz-live-stop'),
     }, () => quickPtzCam ? { id: quickPtzCam.id, channel: 0, vendor: quickPtzCam.vendor } : null);

@@ -27,7 +27,9 @@ import (
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/eventbus"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mcp"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/redbida"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/scheduler"
@@ -59,6 +61,7 @@ type Server struct {
 	uploadsStop chan struct{}
 	bridge      *nvrBridge
 	scheduler   *scheduler.Scheduler
+	liveHub     *livehub.Hub
 }
 
 // New builds a Server with routes registered.
@@ -122,6 +125,10 @@ func New(cfg config.Config, inv *config.Inventory) (*Server, error) {
 	s.uploadsStop = make(chan struct{})
 	s.startUploadsCleaner(24 * time.Hour)
 	s.bridge = newNVRBridge(s)
+	s.liveHub = livehub.New(
+		livehub.NewDahuaSourceFactory(inv, dahua.DialOptions{}, s.liveSource),
+		livehub.Config{},
+	)
 	if cfg.Scheduler.Enabled {
 		sFile := cfg.Scheduler.SchedulesFile
 		if sFile == "" {
@@ -164,6 +171,9 @@ func (s *Server) Close() {
 	}
 	if s.scheduler != nil {
 		s.scheduler.Stop()
+	}
+	if s.liveHub != nil {
+		s.liveHub.Close()
 	}
 }
 
@@ -211,6 +221,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/password/restore", api(s.handlePasswordRestore))
 	s.mux.Handle("/api/snapshot", api(s.handleSnapshot))
 	s.mux.Handle("/api/live", api(s.handleLive))
+	s.mux.Handle("/api/live/ws", s.requireAuth(http.HandlerFunc(s.handleLiveWS)))
 	s.mux.Handle("/api/nvr/scan", api(s.handleNVRScan))
 	s.mux.Handle("/api/nvr/link", api(s.handleNVRLink))
 	s.mux.Handle("/api/nvr/channels", api(s.handleNVRChannels))
@@ -321,7 +332,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 // + download surface). Everything else behind requireAuth is admin-only.
 func viewerAllowed(path, method string) bool {
 	switch path {
-	case "/api/config", "/api/cameras", "/api/recordings", "/api/live", "/api/snapshot", "/api/nvr/channels", "/api/export-progress":
+	case "/api/config", "/api/cameras", "/api/recordings", "/api/live", "/api/live/ws", "/api/snapshot", "/api/nvr/channels", "/api/export-progress":
 		return method == http.MethodGet
 	case "/api/network/traffic/interfaces", "/api/network/traffic/snapshot", "/api/network/traffic/stream":
 		return method == http.MethodGet

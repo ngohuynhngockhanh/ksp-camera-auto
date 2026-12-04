@@ -175,6 +175,8 @@ func TestAllStaticAssetsLoadable(t *testing.T) {
 		"app.js",
 		"ui-core.js",
 		"js/components/timeline-scrubber.js",
+		"js/components/live-player.js",
+		"js/components/live-preview.js",
 		"js/views/review.js",
 		"css/views/review.css",
 		"js/views/scan.js",
