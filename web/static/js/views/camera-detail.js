@@ -93,19 +93,40 @@ async function loadPreview(cacheBust) {
   }
 }
 
+function exitPseudoFullscreen() {
+  document.querySelectorAll('.detail-preview .is-pseudo-fullscreen').forEach(el => {
+    el.classList.remove('is-pseudo-fullscreen');
+  });
+  $('cd-preview')?.classList.remove('has-pseudo-fullscreen');
+}
+
 // Fullscreen targets the active live element (<video>, <canvas>, or <img>) while streaming,
-// else the static snapshot wrap. iOS Safari falls back to CSS pseudo-fullscreen.
+// else the static snapshot wrap. Supports native Fullscreen API, iOS Safari webkitEnterFullscreen,
+// and CSS pseudo-fullscreen fallback.
 function toggleFullscreen() {
   const pseudo = document.querySelector('.detail-preview .is-pseudo-fullscreen');
-  if (pseudo) { pseudo.classList.remove('is-pseudo-fullscreen'); return; }
-  if (document.fullscreenElement) { document.exitFullscreen?.().catch(() => {}); return; }
+  if (pseudo) { exitPseudoFullscreen(); return; }
+  if (document.fullscreenElement || document.webkitFullscreenElement) {
+    if (typeof document.exitFullscreen === 'function') {
+      document.exitFullscreen().catch(() => {});
+    } else if (typeof document.webkitExitFullscreen === 'function') {
+      document.webkitExitFullscreen();
+    }
+    return;
+  }
   const active = live && live.running() ? live.activeElement?.() : null;
   const target = active || $('ce-preview-img-wrap');
-  const pseudoOn = () => target.classList.add('is-pseudo-fullscreen');
+  if (!target) return;
+  const pseudoOn = () => {
+    target.classList.add('is-pseudo-fullscreen');
+    $('cd-preview')?.classList.add('has-pseudo-fullscreen');
+  };
   if (typeof target.requestFullscreen === 'function') {
     try { Promise.resolve(target.requestFullscreen()).catch(pseudoOn); } catch (_) { pseudoOn(); }
   } else if (typeof target.webkitRequestFullscreen === 'function') {
-    target.webkitRequestFullscreen();
+    try { target.webkitRequestFullscreen(); } catch (_) { pseudoOn(); }
+  } else if (typeof target.webkitEnterFullscreen === 'function') {
+    try { target.webkitEnterFullscreen(); } catch (_) { pseudoOn(); }
   } else {
     pseudoOn();
   }
@@ -215,7 +236,7 @@ export function closeCameraDetail() {
   ctx.tile = null;
   loaded.clear();
   network.reset();
-  document.querySelector('.detail-preview .is-pseudo-fullscreen')?.classList.remove('is-pseudo-fullscreen');
+  exitPseudoFullscreen();
 }
 
 function onChannelChange(ev) {
@@ -259,8 +280,12 @@ export function initCameraDetail() {
 
   $('cd-live-fullscreen')?.addEventListener('click', toggleFullscreen);
   $('cd-preview-media')?.addEventListener('click', ev => {
-    const el = ev.target.closest('.is-pseudo-fullscreen');
-    if (el) el.classList.remove('is-pseudo-fullscreen');
+    if (ev.target.closest('.is-pseudo-fullscreen')) exitPseudoFullscreen();
+  });
+  document.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape' && document.querySelector('.detail-preview .is-pseudo-fullscreen')) {
+      exitPseudoFullscreen();
+    }
   });
   $('cd-preview-toggle')?.addEventListener('click', () => setPreviewCollapsed(!$('cd-preview').classList.contains('is-collapsed')));
   $('ce-preview-reload')?.addEventListener('click', () => loadPreview(true));

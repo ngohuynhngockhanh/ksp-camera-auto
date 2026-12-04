@@ -400,4 +400,70 @@ test.describe('Phase 2 Realtime WebSocket Live Player', () => {
     }
     expect(pageErrors).toEqual([]);
   });
+
+  test('fullscreen expands live <video> to full viewport in both native :fullscreen and pseudo-fullscreen fallback', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      ws.send(JSON.stringify({
+        type: 'meta',
+        codec: 'H.264',
+        codecString: 'avc1.64000C',
+        width: 320,
+        height: 180,
+        fps: 25,
+        stream: 1,
+        channel: 0,
+      }));
+      ws.send(tagFrame(0x01, FMP4_INIT));
+      ws.send(tagFrame(0x02, FMP4_KEY));
+    });
+
+    await openApp(page, { hash: 'cameras/cam/cam-1/osd' });
+    await page.getByTestId('live-start').click();
+    const video = page.locator('#cd-live-video');
+    await expect(video).toBeVisible();
+
+    const vp = page.viewportSize();
+
+    // 1. Native Fullscreen API: must break out of 480px desktop and 148px mobile preview caps.
+    await page.locator('#cd-live-fullscreen').click();
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement?.id || '')).toBe('cd-live-video');
+    const nativeGeom = await video.evaluate(v => {
+      const r = v.getBoundingClientRect();
+      const cs = getComputedStyle(v);
+      return { w: r.width, h: r.height, maxWidth: cs.maxWidth, maxHeight: cs.maxHeight };
+    });
+    expect(nativeGeom.maxWidth).toBe('none');
+    expect(nativeGeom.maxHeight).toBe('none');
+    expect(nativeGeom.w).toBeGreaterThanOrEqual(vp.width - 2);
+    expect(nativeGeom.h).toBeGreaterThanOrEqual(vp.height - 2);
+
+    await page.evaluate(() => document.exitFullscreen());
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
+
+    // 2. Pseudo-fullscreen fallback (iOS / blocked Fullscreen API): must also fill full viewport
+    //    and elevate .detail-preview above .topbar, exiting cleanly on Escape.
+    await video.evaluate(v => {
+      v.requestFullscreen = () => Promise.reject(new Error('blocked'));
+    });
+    await page.locator('#cd-live-fullscreen').click();
+    await expect(video).toHaveClass(/is-pseudo-fullscreen/);
+    const pseudoGeom = await page.evaluate(() => {
+      const v = document.getElementById('cd-live-video');
+      const r = v.getBoundingClientRect();
+      const previewZ = parseInt(getComputedStyle(document.getElementById('cd-preview')).zIndex, 10) || 0;
+      const topbarZ = parseInt(getComputedStyle(document.querySelector('.topbar')).zIndex, 10) || 0;
+      return { w: r.width, h: r.height, previewZ, topbarZ };
+    });
+    expect(pseudoGeom.w).toBeGreaterThanOrEqual(vp.width - 2);
+    expect(pseudoGeom.h).toBeGreaterThanOrEqual(vp.height - 2);
+    expect(pseudoGeom.previewZ).toBeGreaterThan(pseudoGeom.topbarZ);
+
+    await page.keyboard.press('Escape');
+    await expect(video).not.toHaveClass(/is-pseudo-fullscreen/);
+    await page.getByTestId('live-stop').click();
+    expect(pageErrors).toEqual([]);
+  });
 });

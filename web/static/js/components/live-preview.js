@@ -261,7 +261,11 @@ export function createLivePreview(els, source) {
         els.img.removeAttribute('src');
         els.img.hidden = true;
       }
-      if (els.shell) els.shell.classList.remove('is-pseudo-fullscreen');
+      [els.shell, els.video, els.canvas, els.img].forEach(el => {
+        if (!el) return;
+        el.classList.remove('is-pseudo-fullscreen');
+        el.closest?.('.detail-preview')?.classList.remove('has-pseudo-fullscreen');
+      });
       if (els.start) els.start.hidden = false;
       if (els.extend) els.extend.hidden = true;
       if (els.stop) els.stop.hidden = true;
