@@ -181,9 +181,14 @@ func (s *Server) handleCameras(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCamerasList(w http.ResponseWriter, r *http.Request) {
 	devices := s.inv.List()
+	redactSecrets := s.sessionRole(r) == "viewer"
 	out := make([]deviceView, 0, len(devices))
 	for _, d := range devices {
-		out = append(out, toView(d))
+		v := toView(d)
+		if redactSecrets {
+			v.Password = ""
+		}
+		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

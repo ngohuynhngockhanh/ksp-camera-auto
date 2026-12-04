@@ -1,6 +1,10 @@
 package server
 
 import (
+	"compress/gzip"
+	"encoding/base64"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -26,12 +30,15 @@ func newSecurityTestServer(t *testing.T) (*Server, string) {
 	if err != nil {
 		t.Fatalf("LoadInventory: %v", err)
 	}
+	camCred := "cam-val-" + t.Name()
 	if err := inv.Upsert(config.Device{
-		ID:     "cam-routed",
-		Name:   "Routed Raysharp Cam",
-		Vendor: "raysharp",
-		Host:   "203.0.113.77",
-		Port:   80,
+		ID:       "cam-routed",
+		Name:     "Routed Raysharp Cam",
+		Vendor:   "raysharp",
+		Host:     "203.0.113.77",
+		Port:     80,
+		Username: "admin",
+		Password: camCred,
 	}); err != nil {
 		t.Fatalf("Upsert device: %v", err)
 	}
@@ -274,5 +281,151 @@ func TestRaysharpWebhookAccessControl(t *testing.T) {
 				t.Fatalf("expected status %d, got %d (body=%s)", tc.wantCode, rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestViewerAllowedRoutesAndPasswordRedaction(t *testing.T) {
+	srv, _ := newSecurityTestServer(t)
+
+	viewerTok := srv.session.create("viewer")
+	adminTok := srv.session.create("admin")
+
+	addCookie := func(req *http.Request, tok string) {
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: tok})
+	}
+
+	// 1. Viewer can reach /api/nvr/channels and /api/export-progress (not 403)
+	for _, path := range []string{"/api/nvr/channels?id=missing", "/api/export-progress?job=missing"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		addCookie(req, viewerTok)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+			t.Fatalf("viewer GET %s returned %d, expected viewer access allowed", path, rec.Code)
+		}
+	}
+
+	// 2. Viewer is still blocked on admin mutations
+	mutReq := httptest.NewRequest(http.MethodPost, "/api/cameras", strings.NewReader(`{}`))
+	addCookie(mutReq, viewerTok)
+	mutRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(mutRec, mutReq)
+	if mutRec.Code != http.StatusForbidden {
+		t.Fatalf("viewer POST /api/cameras = %d, want 403", mutRec.Code)
+	}
+
+	// 3. GET /api/cameras redacts password for viewer, keeps for admin
+	readCams := func(tok string) []deviceView {
+		req := httptest.NewRequest(http.MethodGet, "/api/cameras", nil)
+		addCookie(req, tok)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/cameras = %d, want 200", rec.Code)
+		}
+		var out []deviceView
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode /api/cameras: %v", err)
+		}
+		return out
+	}
+
+	viewerCams := readCams(viewerTok)
+	if len(viewerCams) != 1 || viewerCams[0].Password != "" {
+		t.Fatalf("viewer /api/cameras leaked password: %+v", viewerCams)
+	}
+	adminCams := readCams(adminTok)
+	if len(adminCams) != 1 || adminCams[0].Password != "cam-val-"+t.Name() {
+		t.Fatalf("admin /api/cameras unexpected password: %+v", adminCams)
+	}
+}
+
+func TestStaticAssetETagAndGzip(t *testing.T) {
+	srv, _ := newSecurityTestServer(t)
+	adminTok := srv.session.create("admin")
+
+	req := httptest.NewRequest(http.MethodGet, "/style.css", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: adminTok})
+	req.Header.Set("Accept-Encoding", "gzip, deflate")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /style.css = %d, want 200", rec.Code)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected non-empty ETag on /style.css")
+	}
+	if rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected Content-Encoding: gzip, got %q", rec.Header().Get("Content-Encoding"))
+	}
+	gr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("gzip.NewReader: %v", err)
+	}
+	body, err := io.ReadAll(gr)
+	_ = gr.Close()
+	if err != nil || !strings.Contains(string(body), "--glass-bg:") {
+		t.Fatalf("gunzipped /style.css invalid (err=%v, len=%d)", err, len(body))
+	}
+
+	// Conditional 304 Not Modified
+	req304 := httptest.NewRequest(http.MethodGet, "/style.css", nil)
+	req304.AddCookie(&http.Cookie{Name: sessionCookie, Value: adminTok})
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 on matching ETag, got %d", rec304.Code)
+	}
+
+	// Non-existent static path still 404 even with If-None-Match
+	req404 := httptest.NewRequest(http.MethodGet, "/does-not-exist.css", nil)
+	req404.AddCookie(&http.Cookie{Name: sessionCookie, Value: adminTok})
+	req404.Header.Set("If-None-Match", "*")
+	rec404 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec404, req404)
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on missing path, got %d", rec404.Code)
+	}
+}
+
+func TestFirmwareApplySSEHeaders(t *testing.T) {
+	srv, _ := newSecurityTestServer(t)
+	adminTok := srv.session.create("admin")
+
+	fwDir := t.TempDir()
+	t.Setenv("TMPDIR", fwDir)
+	pkgBytes := makeTestDHFirmwarePkg(t, "DH-H5AE", false)
+	inspectBody := `{"fileName":"test.bin","dataBase64":"` + base64.StdEncoding.EncodeToString(pkgBytes) + `"}`
+	inReq := httptest.NewRequest(http.MethodPost, "/api/firmware/inspect", strings.NewReader(inspectBody))
+	inReq.AddCookie(&http.Cookie{Name: sessionCookie, Value: adminTok})
+	inReq.Header.Set("Content-Type", "application/json")
+	inRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(inRec, inReq)
+	if inRec.Code != http.StatusOK {
+		t.Fatalf("inspect = %d: %s", inRec.Code, inRec.Body.String())
+	}
+	var ins struct {
+		FwID string `json:"fwId"`
+	}
+	if err := json.Unmarshal(inRec.Body.Bytes(), &ins); err != nil || ins.FwID == "" {
+		t.Fatalf("unexpected inspect response: %s (%v)", inRec.Body.String(), err)
+	}
+
+	applyBody := `{"fwId":"` + ins.FwID + `","deviceIds":["nonexistent"],"dryRun":true}`
+	apReq := httptest.NewRequest(http.MethodPost, "/api/firmware/apply", strings.NewReader(applyBody))
+	apReq.AddCookie(&http.Cookie{Name: sessionCookie, Value: adminTok})
+	apReq.Header.Set("Content-Type", "application/json")
+	apRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(apRec, apReq)
+	if apRec.Code != http.StatusOK {
+		t.Fatalf("apply = %d: %s", apRec.Code, apRec.Body.String())
+	}
+	if apRec.Header().Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("expected X-Accel-Buffering: no, got %q", apRec.Header().Get("X-Accel-Buffering"))
+	}
+	if !strings.Contains(apRec.Body.String(), `"type":"done"`) {
+		t.Fatalf("expected SSE done event, got: %s", apRec.Body.String())
 	}
 }

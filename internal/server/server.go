@@ -3,8 +3,10 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
@@ -14,7 +16,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -285,7 +289,7 @@ func (s *Server) routes() {
 	})))
 
 	// Authenticated app + static assets.
-	fileServer := http.FileServer(http.FS(s.static))
+	fileServer := staticAssetMiddleware(s.static, http.FileServer(http.FS(s.static)))
 	s.mux.Handle("/", s.requireAuth(fileServer))
 }
 
@@ -317,7 +321,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 // + download surface). Everything else behind requireAuth is admin-only.
 func viewerAllowed(path, method string) bool {
 	switch path {
-	case "/api/config", "/api/cameras", "/api/recordings", "/api/live", "/api/snapshot":
+	case "/api/config", "/api/cameras", "/api/recordings", "/api/live", "/api/snapshot", "/api/nvr/channels", "/api/export-progress":
 		return method == http.MethodGet
 	case "/api/network/traffic/interfaces", "/api/network/traffic/snapshot", "/api/network/traffic/stream":
 		return method == http.MethodGet
@@ -329,6 +333,138 @@ func viewerAllowed(path, method string) bool {
 		return true
 	}
 	return false
+}
+
+// staticAssetMiddleware adds deterministic ETags (with 304 Not Modified),
+// Cache-Control revalidation, and gzip compression for embedded text assets.
+func staticAssetMiddleware(staticFS fs.FS, next http.Handler) http.Handler {
+	bootHash := computeStaticHash(staticFS)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			next.ServeHTTP(w, r)
+			return
+		}
+		clean := path.Clean("/" + r.URL.Path)
+		fsPath := strings.TrimPrefix(clean, "/")
+		if fsPath == "" {
+			fsPath = "index.html"
+		}
+		if st, err := fs.Stat(staticFS, fsPath); err == nil {
+			if st.IsDir() {
+				if _, idxErr := fs.Stat(staticFS, path.Join(fsPath, "index.html")); idxErr != nil {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			etag := fmt.Sprintf("W/\"%s-%s\"", bootHash, clean)
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Cache-Control", "public, max-age=0, must-revalidate")
+			w.Header().Set("Vary", "Accept-Encoding")
+			if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			if r.Method == http.MethodGet && r.Header.Get("Range") == "" &&
+				isCompressibleStaticExt(fsPath) && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+				gw := &gzipStaticWriter{ResponseWriter: w}
+				defer gw.Close()
+				next.ServeHTTP(gw, r)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func computeStaticHash(staticFS fs.FS) string {
+	h := sha256.New()
+	var files []string
+	_ = fs.WalkDir(staticFS, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		files = append(files, p)
+		return nil
+	})
+	sort.Strings(files)
+	for _, p := range files {
+		_, _ = io.WriteString(h, p)
+		_, _ = io.WriteString(h, "\x00")
+		if f, err := staticFS.Open(p); err == nil {
+			_, _ = io.Copy(h, f)
+			_ = f.Close()
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
+func ifNoneMatchMatches(headerVal, etag string) bool {
+	if headerVal == "" {
+		return false
+	}
+	for _, part := range strings.Split(headerVal, ",") {
+		p := strings.TrimSpace(part)
+		if p == "*" || p == etag || strings.TrimPrefix(p, "W/") == strings.TrimPrefix(etag, "W/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isCompressibleStaticExt(p string) bool {
+	switch strings.ToLower(path.Ext(p)) {
+	case ".html", ".css", ".js", ".mjs", ".json", ".svg":
+		return true
+	default:
+		return false
+	}
+}
+
+func acceptsGzip(acceptEncoding string) bool {
+	for _, part := range strings.Split(acceptEncoding, ",") {
+		enc := strings.TrimSpace(strings.SplitN(part, ";", 2)[0])
+		if strings.EqualFold(enc, "gzip") {
+			return true
+		}
+	}
+	return false
+}
+
+type gzipStaticWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	wroteHeader bool
+	useGzip     bool
+}
+
+func (g *gzipStaticWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	if code == http.StatusOK && g.ResponseWriter.Header().Get("Content-Encoding") == "" {
+		g.useGzip = true
+		g.ResponseWriter.Header().Del("Content-Length")
+		g.ResponseWriter.Header().Set("Content-Encoding", "gzip")
+		g.gz = gzip.NewWriter(g.ResponseWriter)
+	}
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipStaticWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.useGzip && g.gz != nil {
+		return g.gz.Write(p)
+	}
+	return g.ResponseWriter.Write(p)
+}
+
+func (g *gzipStaticWriter) Close() {
+	if g.gz != nil {
+		_ = g.gz.Close()
+	}
 }
 
 // limitBody caps the request body size to guard constrained boxes against

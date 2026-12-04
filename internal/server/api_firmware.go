@@ -397,8 +397,42 @@ func (s *Server) handleFirmwareApply(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
+
+	var writeMu sync.Mutex
+	var streamClosed bool
+	stopKeepalive := make(chan struct{})
+	defer func() {
+		writeMu.Lock()
+		streamClosed = true
+		writeMu.Unlock()
+		close(stopKeepalive)
+	}()
+
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopKeepalive:
+				return
+			case <-r.Context().Done():
+				return
+			case <-ticker.C:
+				writeMu.Lock()
+				if !streamClosed && r.Context().Err() == nil {
+					_, _ = w.Write([]byte(": keepalive\n\n"))
+					if flusher != nil {
+						flusher.Flush()
+					}
+				}
+				writeMu.Unlock()
+			}
+		}
+	}()
+
 	emit := func(ev FirmwareSSEEvent) {
 		if r.Context().Err() != nil {
 			return
@@ -407,10 +441,14 @@ func (s *Server) handleFirmwareApply(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		_, _ = w.Write([]byte("data: " + string(b) + "\n\n"))
-		if flusher != nil {
-			flusher.Flush()
+		writeMu.Lock()
+		if !streamClosed && r.Context().Err() == nil {
+			_, _ = w.Write([]byte("data: " + string(b) + "\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
 		}
+		writeMu.Unlock()
 	}
 
 	to := s.reqTimeout(req.TimeoutSeconds)
