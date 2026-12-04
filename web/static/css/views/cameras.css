@@ -1,0 +1,188 @@
+/* Phase 2a Views CSS: Mobile-First Camera List, Expandable Cards, Lazy Grid, Multi-Select Bar & SheetModals. */
+@layer views {
+  .mobile-meta-line,
+  .cam-expand-toggle {
+    display: none;
+  }
+
+  .cam-multi-bar {
+    position: sticky;
+    bottom: var(--space-3);
+    z-index: var(--z-floating);
+    margin-top: var(--space-3);
+    padding: 10px 14px;
+    border-radius: var(--radius-lg);
+    background: var(--glass-bg);
+    backdrop-filter: var(--glass-blur);
+    border: 1px solid var(--glass-border-accent);
+    box-shadow: var(--glass-shadow);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .cam-multi-bar[hidden] { display: none; }
+  .cam-multi-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .cam-sn-btn {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--accent);
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    font-size: 0.78rem;
+  }
+  .sn-qr-sheet-body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-3);
+    text-align: center;
+  }
+  .sn-qr-canvas-box {
+    background: #ffffff;
+    padding: 12px;
+    border-radius: var(--radius);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .camera-toolbar {
+    overflow: visible;
+    position: relative;
+    z-index: var(--z-sticky);
+  }
+
+  @media (max-width: 767px) {
+    .mobile-meta-line {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      margin-top: 2px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .cam-expand-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: var(--tap-min);
+      min-height: var(--tap-min);
+      margin-left: auto;
+      border-radius: var(--radius-sm);
+    }
+
+    #cam-table.reflow tbody tr[data-id] {
+      position: relative;
+      padding: 10px 12px 10px 54px;
+      margin-bottom: 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      background: var(--surface);
+    }
+    #cam-table.reflow tbody tr[data-id].is-selected {
+      border-color: var(--accent);
+      background: var(--glass-bg-accent);
+    }
+
+    #cam-table.reflow td.cell-check {
+      position: absolute;
+      left: 6px;
+      top: 10px;
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      border: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #cam-table.reflow td.cell-check .cam-cb {
+      width: 22px;
+      height: 22px;
+      margin: 0;
+    }
+
+    #cam-table.reflow td.cell-name {
+      padding: 2px 0 6px;
+      border-bottom: 1px solid var(--border-subtle, var(--border));
+      text-align: left;
+      align-items: center;
+      gap: 6px;
+    }
+    #cam-table.reflow td.cell-name::before {
+      content: none;
+    }
+    #cam-table.reflow td.cell-name .btn-icon[data-action="rename-inline"] {
+      min-width: 36px;
+      min-height: 36px;
+    }
+
+    #cam-table.reflow td.cam-sec-cell {
+      display: none;
+    }
+    #cam-table.reflow tr.is-expanded td.cam-sec-cell {
+      display: flex;
+    }
+
+    #cam-table.reflow td.actions-cell {
+      padding-top: 8px;
+      gap: 6px;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    #cam-table.reflow td.actions-cell .row-quick-actions {
+      display: flex;
+      flex: 1 1 auto;
+      gap: 4px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+    }
+    #cam-table.reflow td.actions-cell .quick-btn,
+    #cam-table.reflow td.actions-cell .row-menu > summary {
+      min-width: var(--tap-min);
+      min-height: var(--tap-min);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0;
+    }
+    #cam-table.reflow td.actions-cell .cam-view-btn {
+      width: auto;
+      min-height: var(--tap-min);
+      margin: 0;
+      padding: 0 12px;
+    }
+    #cam-table.reflow td.actions-cell .row-menu {
+      flex: 0 0 auto;
+    }
+    #cam-table.reflow td.actions-cell .row-menu[open] {
+      flex: 1 1 100%;
+    }
+    #cam-table.reflow td.actions-cell .row-menu-items .btn {
+      min-height: var(--tap-min);
+    }
+
+    .cam-multi-bar {
+      bottom: calc(var(--bottomnav-h) + var(--safe-bottom) + 8px);
+    }
+
+    /* Quick PTZ Sheet responsive stack on phone */
+    .quick-ptz-layout {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-3);
+    }
+  }
+}

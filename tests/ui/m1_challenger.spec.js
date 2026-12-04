@@ -72,7 +72,9 @@ test.describe('Milestone 1 Challenger Stress Tests', () => {
     await expect(page.locator('#bulk-selected-count')).toContainText('1 camera');
   });
 
-  test('Select All checkbox synchronization across Table and Grid views', async ({ page }) => {
+  // #select-all lives in the desktop <thead>, which .reflow hides under 767px.
+  test('Select All checkbox synchronization across Table and Grid views', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop');
     const selectAll = page.locator('#select-all');
 
     // Check Select All

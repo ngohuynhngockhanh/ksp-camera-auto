@@ -28,7 +28,7 @@ test('sorting by host reorders the table', async ({ page }, testInfo) => {
 });
 
 test('clicking a row opens that camera detail page', async ({ page }) => {
-  await page.getByTestId('camera-row').first().click();
+  await page.getByTestId('camera-row').first().locator('td.cell-name').click();
   await expect(page.getByTestId('camera-detail')).toBeVisible();
   await expect(page.locator('#detail-name')).toHaveText('Cổng chính');
   // The task tabs and page heading step aside in detail mode.

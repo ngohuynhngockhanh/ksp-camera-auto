@@ -149,21 +149,22 @@ const probeCache = {}; // id -> streamInfo[]
 let scanResults = [];
 let lastRun = null; // { type, total, ok, fail, time }
 
+window.__kspCamerasBridge = {
+  getCameras: () => cameras,
+  getSelectedSet: () => selectedCameraSet,
+  getProbeCache: () => probeCache,
+  rememberProbeResult: (id, payload) => rememberProbeResult(id, payload),
+  loadCameras: () => loadCameras(),
+  gotoDetail: (id, tab) => gotoCameraDetail(id, tab),
+  rebootDevice: (c) => rebootDevice(c),
+  renderDashboard: () => renderDashboard(),
+  buildTiles: (ids) => buildTiles(ids),
+  startDetailLive: () => { if (typeof detailLive !== 'undefined' && detailLive && !detailLive.running()) detailLive.start(); },
+  setPendingDetailChannel: (ch) => { pendingDetailChannel = ch; },
+};
+
 function fmtStreamInfo(list) {
-  if (!list || !list.length) return '';
-  return list.map(s => {
-    const ch = (s.channel ? 'K' + s.channel + ' ' : '');
-    const label = ['main', 'sub1', 'sub2'][s.stream] || ('s' + s.stream);
-    const name = s.name ? ` "${escapeHtml(s.name)}"` : '';
-    const audio = s.audioEnable ? (s.audioCodec || 'on') : 'tắt';
-    const codec = s.compression ? (s.compression + (s.profile ? '/' + s.profile : '')) : '';
-    const fps = (s.fps > 0 ? s.fps + 'fps' : 'fps theo nguồn');
-    const gop = (s.gop > 0 ? ' · GOP ' + s.gop : '');
-    const bitrate = (s.bitrateKbps > 0 ? ' · ' + s.bitrateKbps + 'Kbps' + (s.bitrateMode ? ' ' + s.bitrateMode : '') : '');
-    const osd = (s.osdLines || []).filter(Boolean);
-    const osdLine = osd.length ? `<br>&nbsp;&nbsp;OSD: ${osd.map(escapeHtml).join(' / ')}` : '';
-    return `${ch}${label}${name}: ${s.width}x${s.height} ${codec} · ${fps} · audio ${audio} · smart ${s.smartCodec ? 'bật' : 'tắt'}${gop}${bitrate}${osdLine}`;
-  }).join('<br>');
+  return window.__kspCameras?.fmtStreamInfo ? window.__kspCameras.fmtStreamInfo(list) : '';
 }
 
 function rememberProbeResult(id, payload) {
@@ -175,26 +176,6 @@ function rememberProbeResult(id, payload) {
     serialNumber: result.serialNumber || c.serialNumber || '',
   }) : c);
   return streams;
-}
-
-function cameraSerialHtml(c) {
-  if (c.vendor !== 'dahua' && c.vendor !== 'raysharp' && c.vendor !== 'xiongmai' && c.vendor !== 'tvt') return '<span class="muted">–</span>';
-  if (!c.serialNumber) return '<span class="muted">chưa dò SN</span>';
-  return `<div class="camera-serial"><code>${escapeHtml(c.serialNumber)}</code>` +
-    `<div class="camera-serial-qr" data-testid="camera-serial-qr" data-serial="${escapeHtml(c.serialNumber)}"></div></div>`;
-}
-
-function renderCameraSerialQRCodes(root) {
-  if (typeof QRCode === 'undefined') return;
-  root.querySelectorAll('.camera-serial-qr[data-serial]').forEach(el => {
-    el.innerHTML = '';
-    new QRCode(el, {
-      text: el.dataset.serial,
-      width: 88,
-      height: 88,
-      correctLevel: QRCode.CorrectLevel.M,
-    });
-  });
 }
 
 /* ---------- routing ---------- */
@@ -383,181 +364,17 @@ function renderDashboard() {
   if (hikEl) hikEl.textContent = cameras.filter(c => c.vendor === 'hikvision').length;
 }
 
-/* ---------- cameras table ---------- */
+/* ---------- cameras table (delegated to js/views/cameras-list.js) ---------- */
 
-function renderCameraSkeleton() {
-  const tbody = document.getElementById('cam-tbody');
-  tbody.innerHTML = Array.from({ length: 3 }).map(() => `
-    <tr class="skeleton-row"><td colspan="10"><span class="skeleton" style="width:100%;display:block"></span></td></tr>
-  `).join('');
-}
-
-let camSort = { key: 'name', dir: 1 };
-const camCollator = new Intl.Collator('vi', { numeric: true, sensitivity: 'base' });
-
-function camSortVal(c, key) {
-  switch (key) {
-    case 'name': return `${c.name || ''} ${c.channelName || ''}`.trim();
-    case 'host': return c.host || '';
-    case 'port': return c.port || 0;
-    case 'vendor': return c.vendor || '';
-    case 'username': return c.username || '';
-    case 'password': return c.password || '';
-    case 'stream': return (fmtStreamInfo(probeCache[c.id]) || '').replace(/<[^>]*>/g, '');
-    default: return '';
-  }
-}
-
-let cameraViewMode = localStorage.getItem('kspcam_cam_view_mode') || 'table';
-
-function setCameraViewMode(mode) {
-  cameraViewMode = (mode === 'grid') ? 'grid' : 'table';
-  localStorage.setItem('kspcam_cam_view_mode', cameraViewMode);
-  const tableBtn = document.getElementById('cam-view-table-btn');
-  const gridBtn = document.getElementById('cam-view-grid-btn');
-  const tableWrap = document.getElementById('cam-table-wrap') || document.getElementById('cam-table');
-  const gridWrap = document.getElementById('cam-grid');
-  if (tableBtn) tableBtn.classList.toggle('active', cameraViewMode === 'table');
-  if (gridBtn) gridBtn.classList.toggle('active', cameraViewMode === 'grid');
-  if (tableWrap) tableWrap.hidden = (cameraViewMode === 'grid');
-  if (gridWrap) gridWrap.hidden = (cameraViewMode === 'table');
-}
-
-function sortedCameras() {
-  const { key, dir } = camSort;
-  return cameras.slice().sort((a, b) => {
-    const va = camSortVal(a, key), vb = camSortVal(b, key);
-    if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
-    return camCollator.compare(String(va), String(vb)) * dir;
-  });
-}
-
-function renderCameras() {
-  const tbody = document.getElementById('cam-tbody');
-  const grid = document.getElementById('cam-grid');
-  document.querySelectorAll('#cam-table th.sortable').forEach(th => {
-    th.classList.toggle('sort-asc', th.dataset.sort === camSort.key && camSort.dir === 1);
-    th.classList.toggle('sort-desc', th.dataset.sort === camSort.key && camSort.dir === -1);
-  });
-  const query = (document.getElementById('camera-search').value || '').trim().toLocaleLowerCase('vi');
-  const vendor = document.getElementById('camera-vendor-filter').value;
-  const visible = sortedCameras().filter(c => {
-    if (vendor && c.vendor !== vendor) return false;
-    if (!query) return true;
-    return [c.name, c.channelName, c.host, c.username].some(v => String(v || '').toLocaleLowerCase('vi').includes(query));
-  });
-  document.getElementById('camera-list-count').textContent = `${visible.length}/${cameras.length} camera`;
-  if (!cameras.length) {
-    tbody.innerHTML = '<tr><td colspan="10" class="empty-hint">Chưa có camera nào. Bấm “Thêm camera”.</td></tr>';
-    if (grid) grid.innerHTML = '<p class="empty-hint">Chưa có camera nào. Bấm “Thêm camera”.</p>';
-    renderDashboard();
-    return;
-  }
-  if (!visible.length) {
-    tbody.innerHTML = '<tr><td colspan="10" class="empty-hint">Không có camera khớp bộ lọc.</td></tr>';
-    if (grid) grid.innerHTML = '<p class="empty-hint">Không có camera khớp bộ lọc.</p>';
-    renderDashboard();
-    return;
-  }
-  tbody.innerHTML = visible.map(c => `
-    <tr data-id="${escapeHtml(c.id)}" data-testid="camera-row" tabindex="0" aria-label="Mở cấu hình ${escapeHtml(c.name || c.host)}">
-      <td class="cell-check"><input type="checkbox" class="cam-cb" value="${escapeHtml(c.id)}" ${selectedCameraSet.has(c.id) ? 'checked' : ''} aria-label="Chọn ${escapeHtml(c.name || c.host)}"></td>
-      <td data-label="Tên" class="cell-name">
-        <span class="cell-name-text">${escapeHtml(c.name || '(chưa đặt tên)')}</span>${c.channelName ? '<span class="muted"> · ' + escapeHtml(c.channelName) + '</span>' : ''}
-        ${c.isNvr ? '<span class="badge">NVR</span>' : ''}
-        ${(c.noStorage && c.nvrId) ? `<span class="badge ok" title="Xem lại/tải lấy từ đầu ghi, kênh ${c.nvrChannel || '?'}">⛁ đầu ghi</span>` : ''}
-        <button class="btn-icon" data-action="rename-inline" data-id="${escapeHtml(c.id)}" title="Sửa nhanh tên trong kho" aria-label="Sửa tên">${ICONS.edit}</button>
-      </td>
-      <td data-label="Host">${escapeHtml(c.host)}</td>
-      <td data-label="Cổng">${c.port}</td>
-      <td data-label="Hãng">${escapeHtml(c.vendor)}</td>
-      <td data-label="SN / QR">${cameraSerialHtml(c)}</td>
-      <td data-label="Tài khoản">${escapeHtml(c.username || '')}</td>
-      <td data-label="Mật khẩu"><span class="password-cell"><code data-password-for="${escapeHtml(c.id)}">••••••••</code><button class="btn-icon password-toggle" data-action="reveal-pass" data-id="${escapeHtml(c.id)}" aria-label="Hiện mật khẩu">Hiện</button></span></td>
-      <td data-label="Thông tin luồng" class="probe-box" id="probe-${cssEscape(c.id)}">${fmtStreamInfo(probeCache[c.id]) || '<span class="muted">chưa dò</span>'}</td>
-      <td class="actions-cell">
-        <span class="row-quick-actions">
-          <button class="btn-icon quick-btn" data-action="quick-live" data-id="${escapeHtml(c.id)}" title="Xem Live MJPEG">👁️</button>
-          <button class="btn-icon quick-btn" data-action="quick-snap" data-id="${escapeHtml(c.id)}" title="Chụp ảnh Snapshot">📷</button>
-          <button class="btn-icon quick-btn" data-action="quick-ptz" data-id="${escapeHtml(c.id)}" title="Bàn xoay PTZ">🎮</button>
-          <button class="btn-icon quick-btn" data-action="quick-reboot" data-id="${escapeHtml(c.id)}" title="Khởi động lại">🔄</button>
-          <button class="btn-icon quick-btn" data-action="quick-sync-time" data-id="${escapeHtml(c.id)}" title="Đồng bộ giờ NTP">⏰</button>
-        </span>
-        <button class="btn btn-secondary" data-action="view" data-id="${escapeHtml(c.id)}">Xem hình</button>
-        <details class="row-menu">
-          <summary class="btn btn-secondary" aria-label="Thao tác khác cho ${escapeHtml(c.name || c.host)}">⋯</summary>
-          <div class="row-menu-items">
-            <button class="btn btn-secondary" data-action="detail" data-id="${escapeHtml(c.id)}">Cấu hình chi tiết</button>
-            <button class="btn btn-secondary" data-action="probe" data-id="${escapeHtml(c.id)}">Dò cấu hình</button>
-            <button class="btn btn-secondary" data-action="view-all" data-id="${escapeHtml(c.id)}">Xem tất cả kênh</button>
-            <button class="btn btn-secondary" data-action="edit" data-id="${escapeHtml(c.id)}">Sửa thông tin kho</button>
-            <button class="btn btn-danger" data-action="delete" data-id="${escapeHtml(c.id)}">Xóa khỏi kho</button>
-          </div>
-        </details>
-      </td>
-    </tr>
-  `).join('');
-
-  if (grid) {
-    grid.innerHTML = visible.map(c => {
-      const streams = probeCache[c.id] || [];
-      const main = streams.find(s => s.stream === 0) || streams[0];
-      const resTag = main ? `${main.width}x${main.height}` : '';
-      const fpsTag = (main && main.fps > 0) ? `${main.fps}fps` : '';
-      const codecTag = main ? main.compression : '';
-      const audioTag = (main && main.audioEnable) ? (main.audioCodec || 'AAC') : '';
-      const vendorClass = `vendor-${c.vendor || 'dahua'}`;
-      const isChecked = selectedCameraSet.has(c.id);
-      const snapUrl = `/api/snapshot?id=${encodeURIComponent(c.id)}&channel=0&stream=1&_r=${Date.now()}`;
-      return `
-      <div class="cam-card ${isChecked ? 'selected' : ''}" data-id="${escapeHtml(c.id)}" data-testid="camera-card" tabindex="0" aria-label="Camera ${escapeHtml(c.name || c.host)}">
-        <div class="cam-card-thumb-wrap">
-          <img class="cam-card-thumb" src="${snapUrl}" alt="${escapeHtml(c.name || c.host)}" loading="lazy" onerror="this.onerror=null; this.parentElement.innerHTML='<div class=\\'cam-card-thumb-fallback\\'><span>📷 Không có ảnh</span><small class=\\'muted\\'>${escapeHtml(c.host)}</small></div>';">
-          <div class="cam-card-badge-overlay">
-            <label class="cam-card-check" title="Chọn camera">
-              <input type="checkbox" class="cam-card-cb" value="${escapeHtml(c.id)}" ${isChecked ? 'checked' : ''}>
-            </label>
-            <span class="cam-card-vendor-badge ${vendorClass}">${escapeHtml(c.vendor)}</span>
-          </div>
-        </div>
-        <div class="cam-card-body">
-          <div class="cam-card-title-row">
-            <h4 class="cam-card-title" title="${escapeHtml(c.name || c.host)}">${escapeHtml(c.name || '(chưa đặt tên)')}</h4>
-            ${c.isNvr ? '<span class="badge">NVR</span>' : ''}
-            ${(c.noStorage && c.nvrId) ? '<span class="badge ok" title="Xem lại từ đầu ghi">⛁ NVR</span>' : ''}
-          </div>
-          <div class="cam-card-meta">
-            <span>${escapeHtml(c.host)}:${c.port}</span>
-            ${c.channelName ? `<span class="muted">· ${escapeHtml(c.channelName)}</span>` : ''}
-          </div>
-          <div class="cam-card-specs">
-            ${resTag ? `<span class="cam-spec-tag">${resTag}</span>` : ''}
-            ${fpsTag ? `<span class="cam-spec-tag">${fpsTag}</span>` : ''}
-            ${codecTag ? `<span class="cam-spec-tag">${codecTag}</span>` : ''}
-            ${audioTag ? `<span class="cam-spec-tag" style="color:var(--success)">🔊 ${audioTag}</span>` : ''}
-          </div>
-          <div class="cam-card-actions">
-            <button class="btn-icon" data-action="quick-live" data-id="${escapeHtml(c.id)}" title="Xem Live Stream">👁️</button>
-            <button class="btn-icon" data-action="quick-snap" data-id="${escapeHtml(c.id)}" title="Chụp ảnh tức thời">📷</button>
-            <button class="btn-icon" data-action="quick-ptz" data-id="${escapeHtml(c.id)}" title="Điều khiển PTZ">🎮</button>
-            <button class="btn-icon" data-action="quick-reboot" data-id="${escapeHtml(c.id)}" title="Khởi động lại">🔄</button>
-            <button class="btn-icon" data-action="quick-sync-time" data-id="${escapeHtml(c.id)}" title="Đồng bộ giờ NTP">⏰</button>
-            <button class="btn-icon" data-action="detail" data-id="${escapeHtml(c.id)}" title="Cấu hình chi tiết">⚙</button>
-          </div>
-        </div>
-      </div>`;
-    }).join('');
-  }
-
-  renderCameraSerialQRCodes(tbody);
-  setCameraViewMode(cameraViewMode);
-  renderDashboard();
-}
+function renderCameraSkeleton() { window.__kspCameras?.renderSkeleton?.(); }
+function setCameraViewMode(mode) { window.__kspCameras?.setViewMode?.(mode); }
+function renderCameras() { window.__kspCameras?.render?.(); }
 
 async function loadCameras() {
   renderCameraSkeleton();
   try {
     cameras = await api('/api/cameras');
+    window.__kspCamerasLoaded = true;
     for (const id of selectedCameraSet) if (!cameras.some(c => c.id === id)) selectedCameraSet.delete(id);
     renderCameras();
     renderBulkSelection();
@@ -661,38 +478,8 @@ function resolveLegacyHash() {
   });
 })();
 
-// "Dò tên kênh (tất cả)" — probe every Dahua camera's channel/OSD title and save
-// it, so the review dropdown shows "Camera01 - <channel name>".
-(function () {
-  const btn = document.getElementById('probe-names-btn');
-  if (!btn) return;
-  btn.addEventListener('click', async () => {
-    const msg = document.getElementById('probe-names-msg');
-    btn.disabled = true; msg.textContent = 'Đang dò tên kênh (có thể mất chút)...';
-    try {
-      const res = await api('/api/channel-names', { method: 'POST', body: JSON.stringify({ ids: [], timeoutSeconds: timeoutSec() }) });
-      msg.textContent = `Đã dò ${res.count} tên kênh.`;
-      await loadCameras();
-    } catch (e) { msg.textContent = 'Lỗi: ' + e.message; }
-    finally { btn.disabled = false; }
-  });
-})();
-
-function selectedCameraIds() {
-  return Array.from(selectedCameraSet);
-}
-
-function setCameraSelected(id, selected) {
-  if (selected) selectedCameraSet.add(id);
-  else selectedCameraSet.delete(id);
-  document.querySelectorAll('.cam-cb, .bulk-cam-cb, .cam-card-cb').forEach(cb => {
-    if (cb.value === id) cb.checked = selected;
-  });
-  document.querySelectorAll(`.cam-card[data-id="${CSS.escape(id)}"]`).forEach(card => {
-    card.classList.toggle('selected', selected);
-  });
-  renderBulkSelection();
-}
+function selectedCameraIds() { return Array.from(selectedCameraSet); }
+function setCameraSelected(id, selected) { window.__kspCameras?.setSelected?.(id, selected); }
 
 // renderNvrList fills the Đầu ghi tab: one row per NVR in the inventory, with
 // how many cameras fall back to it and a direct link to its storage page.
@@ -761,336 +548,8 @@ async function checkNvrHealth(id, button) {
   finally { if (button) button.disabled = false; }
 }
 
-function renderBulkSelection() {
-  const ids = selectedCameraIds();
-  const countEl = document.getElementById('bulk-selected-count');
-  const chipsEl = document.getElementById('bulk-selected-chips');
-  const deleteBtn = document.getElementById('bulk-delete-cameras-btn');
-  if (deleteBtn) {
-    deleteBtn.disabled = ids.length === 0;
-    deleteBtn.textContent = ids.length ? `Xóa các cam đã chọn (${ids.length})` : 'Xóa các cam đã chọn';
-  }
-  const selectAll = document.getElementById('select-all');
-  const visibleChecks = Array.from(document.querySelectorAll('.cam-cb'));
-  const selectedVisible = visibleChecks.filter(cb => cb.checked).length;
-  if (selectAll) {
-    selectAll.checked = visibleChecks.length > 0 && selectedVisible === visibleChecks.length;
-    selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visibleChecks.length;
-  }
-  document.getElementById('apply-count').textContent = ids.length ? ids.length + ' camera đã chọn' : '';
-  if (!ids.length) {
-    countEl.textContent = 'Chưa chọn camera nào (0 camera).';
-    chipsEl.innerHTML = '';
-  } else {
-    countEl.textContent = ids.length + ' camera đã chọn:';
-    chipsEl.innerHTML = ids.map(id => {
-      const c = cameras.find(x => x.id === id);
-      return `<button type="button" class="chip chip-btn" data-unselect-camera="${escapeHtml(id)}" title="Bỏ chọn">${escapeHtml(c ? (c.name || c.host) : id)} ×</button>`;
-    }).join('');
-  }
-  document.getElementById('bulk-camera-picker').innerHTML = cameras.length ? cameras.map(c => `
-    <label class="bulk-camera-option">
-      <input type="checkbox" class="bulk-cam-cb" value="${escapeHtml(c.id)}" ${selectedCameraSet.has(c.id) ? 'checked' : ''}>
-      <span><strong>${escapeHtml(c.name || '(chưa đặt tên)')}</strong><small>${escapeHtml(c.host)} · ${escapeHtml(c.vendor)}</small></span>
-    </label>`).join('') : '<p class="empty-hint">Chưa có camera trong kho.</p>';
-}
-
-/* ---------- add / edit / delete / probe ---------- */
-
-// The camera form is one <dialog> in two explicit modes. Editing used to reuse
-// the inline "add" card, which quietly created a SECOND inventory entry when
-// host/port changed (the id is host:port). Now editing locks those two fields
-// behind a deliberate "Đổi địa chỉ" click that says what will happen.
-let cameraFormMode = 'add'; // 'add' | 'edit'
-
-function openCameraForm(cam) {
-  cameraFormMode = cam ? 'edit' : 'add';
-  const dlg = document.getElementById('camera-form-dialog');
-  const msg = document.getElementById('add-msg');
-  const locked = document.getElementById('camera-form-locked');
-  msg.textContent = ''; msg.className = 'msg';
-  document.getElementById('camera-form-title').textContent =
-    cam ? `Sửa "${cam.name || cam.host}"` : 'Thêm camera';
-  document.getElementById('add-submit-btn').textContent = cam ? 'Lưu thay đổi' : 'Thêm camera';
-  document.getElementById('f-name').value = cam ? (cam.name || '') : '';
-  document.getElementById('f-host').value = cam ? (cam.host || '') : '';
-  document.getElementById('f-port').value = cam ? (cam.port || '') : '';
-  document.getElementById('f-vendor').value = cam ? (cam.vendor || 'dahua') : 'dahua';
-  document.getElementById('f-username').value = cam ? (cam.username || '') : '';
-  const pw = document.getElementById('f-password');
-  pw.value = cam ? (cam.password || '') : '';
-  pw.placeholder = cam ? 'để trống = giữ mật khẩu cũ' : '••••••';
-  const isNvrEl = document.getElementById('f-isnvr');
-  if (isNvrEl) isNvrEl.checked = cam ? !!cam.isNvr : false;
-  setCameraFormAddressLocked(!!cam);
-  locked.hidden = !cam;
-  openDialog(dlg);
-  document.getElementById('f-name').focus();
-}
-
-function setCameraFormAddressLocked(lock) {
-  document.getElementById('f-host').disabled = lock;
-  document.getElementById('f-port').disabled = lock;
-}
-
-document.getElementById('camera-add-open').addEventListener('click', () => openCameraForm(null));
-document.getElementById('camera-form-cancel').addEventListener('click',
-  () => closeDialog(document.getElementById('camera-form-dialog')));
-document.getElementById('camera-form-unlock').addEventListener('click', () => {
-  setCameraFormAddressLocked(false);
-  const m = document.getElementById('add-msg');
-  m.className = 'msg';
-  m.textContent = 'Lưu với địa chỉ mới sẽ tạo một camera mới; camera cũ vẫn còn trong kho.';
-});
-
-document.getElementById('add-form').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  const msg = document.getElementById('add-msg');
-  msg.textContent = ''; msg.className = 'msg';
-  const body = {
-    name: document.getElementById('f-name').value.trim(),
-    // .value still reads correctly on a disabled input; disabling only stops
-    // the user editing it and keeps it out of the form's own submission set.
-    host: document.getElementById('f-host').value.trim(),
-    port: parseInt(document.getElementById('f-port').value, 10) || 0,
-    vendor: document.getElementById('f-vendor').value,
-    username: document.getElementById('f-username').value,
-    password: document.getElementById('f-password').value,
-    isNvr: document.getElementById('f-isnvr') ? document.getElementById('f-isnvr').checked : false,
-  };
-  const btn = document.getElementById('add-submit-btn');
-  setBusy(btn, true, 'Đang lưu...');
-  try {
-    await api('/api/cameras', { method: 'POST', body: JSON.stringify(body) });
-    showToast(cameraFormMode === 'edit' ? 'Đã lưu thay đổi.' : 'Đã thêm camera.', 'ok');
-    closeDialog(document.getElementById('camera-form-dialog'));
-    await loadCameras();
-  } catch (e) {
-    msg.textContent = 'Lỗi: ' + e.message;
-    msg.className = 'msg err';
-    showToast('Lỗi: ' + e.message, 'err');
-  } finally {
-    setBusy(btn, false);
-  }
-});
-
-// Clicking the row opens the camera detail page; the checkbox, the inline
-// rename input and every action control opt out via this guard.
-function rowOpensDetail(ev) {
-  if (ev.target.closest('button, input, select, textarea, a, summary, details')) return null;
-  const tr = ev.target.closest('tr[data-id], .cam-card[data-id]');
-  return tr ? tr.dataset.id : null;
-}
-
-async function syncDeviceTime(c) {
-  if (!c) return;
-  try {
-    const timeStr = (new Date()).toISOString().replace('T', ' ').slice(0, 19);
-    await api('/api/device-time', {
-      method: 'POST',
-      body: JSON.stringify({
-        id: c.id,
-        currentTime: timeStr,
-        ntpEnable: true,
-        timeoutSeconds: timeoutSec(),
-      }),
-    });
-    showToast(`Đã đồng bộ giờ máy chủ cho "${c.name || c.host}".`, 'ok');
-  } catch (e) {
-    showToast('Lỗi đồng bộ giờ: ' + e.message, 'err');
-  }
-}
-
-async function handleCameraAction(action, id, btn) {
-  const c = cameras.find(x => x.id === id);
-  if (!id) return;
-  const menu = btn?.closest('details.row-menu');
-  if (menu) menu.open = false;
-
-  if (action === 'detail') { gotoCameraDetail(id, 'osd'); return; }
-  if (action === 'edit') { if (c) openCameraForm(c); return; }
-  if (action === 'delete') {
-    const ok = await showConfirm('Xóa camera', `Xóa camera "${c ? (c.name || c.host) : id}" khỏi kho?`, { danger: true, okLabel: 'Xóa' });
-    if (!ok) return;
-    if (btn) btn.disabled = true;
-    try {
-      await api('/api/cameras/delete', { method: 'POST', body: JSON.stringify({ id, timeoutSeconds: timeoutSec() }) });
-      delete probeCache[id];
-      showToast('Đã xóa camera.', 'ok');
-      await loadCameras();
-    } catch (e) {
-      showToast('Lỗi xóa: ' + e.message, 'err');
-      if (btn) btn.disabled = false;
-    }
-    return;
-  }
-  if (action === 'probe') {
-    if (btn) btn.disabled = true;
-    const cell = document.getElementById('probe-' + cssEscape(id));
-    if (cell) cell.innerHTML = '<span class="muted">đang dò...</span>';
-    try {
-      rememberProbeResult(id, await api('/api/probe', { method: 'POST', body: JSON.stringify({ id, timeoutSeconds: timeoutSec() }) }));
-      renderCameras();
-    } catch (e) {
-      if (cell) cell.innerHTML = `<span class="msg err">${escapeHtml(e.message)}</span>`;
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-    return;
-  }
-  if (action === 'view') {
-    openGallery(buildTiles([id]));
-    return;
-  }
-  if (action === 'view-all') {
-    await viewAllChannels(id, btn);
-    return;
-  }
-  if (action === 'rename-inline') {
-    startInlineRename(btn?.closest('.cell-name'), id);
-    return;
-  }
-  if (action === 'reveal-pass') {
-    const code = Array.from(document.querySelectorAll('[data-password-for]')).find(el => el.dataset.passwordFor === id);
-    if (!c || !code) return;
-    const revealed = btn.dataset.revealed === 'true';
-    code.textContent = revealed ? '••••••••' : (c.password || '(trống)');
-    btn.dataset.revealed = revealed ? 'false' : 'true';
-    btn.textContent = revealed ? 'Hiện' : 'Ẩn';
-    btn.setAttribute('aria-label', revealed ? 'Hiện mật khẩu' : 'Ẩn mật khẩu');
-    return;
-  }
-  if (action === 'quick-live') {
-    gotoCameraDetail(id, 'osd');
-    setTimeout(() => {
-      if (detailLive && !detailLive.running()) detailLive.start();
-    }, 250);
-    return;
-  }
-  if (action === 'quick-snap') {
-    lightboxIdx = null;
-    const snapUrl = `api/snapshot?id=${encodeURIComponent(id)}&channel=0&stream=0&timeoutSeconds=${timeoutSec()}&_r=${Date.now()}`;
-    const lb = document.getElementById('lightbox-dialog');
-    const img = document.getElementById('lightbox-img');
-    const lbl = document.getElementById('lightbox-label');
-    if (lb && img && lbl) {
-      lbl.textContent = `Snapshot: ${c ? (c.name || c.host) : id} — ${new Date().toLocaleTimeString('vi-VN')}`;
-      img.src = snapUrl;
-      openDialog(lb);
-    }
-    return;
-  }
-  if (action === 'quick-ptz') {
-    if (c) openQuickPtz(c);
-    return;
-  }
-  if (action === 'quick-reboot') {
-    if (c) rebootDevice(c);
-    return;
-  }
-  if (action === 'quick-sync-time') {
-    if (c) syncDeviceTime(c);
-    return;
-  }
-}
-
-document.getElementById('cam-tbody').addEventListener('click', async (ev) => {
-  const rowId = rowOpensDetail(ev);
-  if (rowId) { gotoCameraDetail(rowId, 'osd'); return; }
-  const btn = ev.target.closest('button[data-action]');
-  if (!btn) return;
-  const id = btn.dataset.id;
-  await handleCameraAction(btn.dataset.action, id, btn);
-});
-
-document.getElementById('cam-grid')?.addEventListener('click', async (ev) => {
-  const btn = ev.target.closest('button[data-action]');
-  if (btn) {
-    ev.stopPropagation();
-    const id = btn.dataset.id;
-    await handleCameraAction(btn.dataset.action, id, btn);
-    return;
-  }
-  const checkLabel = ev.target.closest('.cam-card-check');
-  if (checkLabel) {
-    ev.stopPropagation();
-    const cb = checkLabel.querySelector('.cam-card-cb');
-    if (cb) setCameraSelected(cb.value, cb.checked);
-    return;
-  }
-  const cb = ev.target.closest('.cam-card-cb');
-  if (cb) {
-    ev.stopPropagation();
-    setCameraSelected(cb.value, cb.checked);
-    return;
-  }
-  if (ev.target.closest('.cam-card-actions')) return;
-  const card = ev.target.closest('.cam-card[data-id]');
-  if (card) {
-    gotoCameraDetail(card.dataset.id, 'osd');
-  }
-});
-
-document.getElementById('cam-grid')?.addEventListener('change', (ev) => {
-  if (ev.target.classList.contains('cam-card-cb')) {
-    setCameraSelected(ev.target.value, ev.target.checked);
-  }
-});
-
-document.getElementById('camera-search').addEventListener('input', renderCameras);
-document.getElementById('camera-vendor-filter').addEventListener('change', renderCameras);
-// Keyboard parity with the row click.
-document.getElementById('cam-tbody').addEventListener('keydown', (ev) => {
-  if (ev.key !== 'Enter' || ev.target.tagName !== 'TR') return;
-  const id = ev.target.dataset.id;
-  if (id) { ev.preventDefault(); gotoCameraDetail(id, 'osd'); }
-});
-document.getElementById('bulk-camera-picker').addEventListener('change', ev => {
-  if (ev.target.classList.contains('bulk-cam-cb')) setCameraSelected(ev.target.value, ev.target.checked);
-});
-document.getElementById('bulk-selected-chips').addEventListener('click', ev => {
-  const btn = ev.target.closest('[data-unselect-camera]');
-  if (btn) setCameraSelected(btn.dataset.unselectCamera, false);
-});
-
-document.getElementById('bulk-delete-cameras-btn').addEventListener('click', async () => {
-  const ids = selectedCameraIds();
-  if (!ids.length) return;
-  const labels = ids.map(id => {
-    const c = cameras.find(x => x.id === id);
-    return c ? (c.name || c.host || id) : id;
-  });
-  const preview = labels.slice(0, 5).join(', ') + (labels.length > 5 ? ` và ${labels.length - 5} camera khác` : '');
-  const ok = await showConfirm(
-    'Xóa camera hàng loạt',
-    `Xóa ${ids.length} camera khỏi kho?\n${preview}`,
-    { danger: true, okLabel: 'Xóa tất cả' },
-  );
-  if (!ok) return;
-
-  const btn = document.getElementById('bulk-delete-cameras-btn');
-  setBusy(btn, true, 'Đang xóa...');
-  try {
-    const result = await api('/api/cameras/delete-bulk', {
-      method: 'POST',
-      body: JSON.stringify({ ids }),
-    });
-    for (const id of ids) {
-      selectedCameraSet.delete(id);
-      delete probeCache[id];
-    }
-    const deleted = Number.isFinite(result && result.deleted) ? result.deleted : ids.length;
-    const skipped = Number.isFinite(result && result.skipped) ? result.skipped : 0;
-    const suffix = skipped ? `, bỏ qua ${skipped} camera không còn trong kho` : '';
-    showToast(`Đã xóa ${deleted} camera khỏi kho${suffix}.`, 'ok');
-    await loadCameras();
-  } catch (e) {
-    showToast('Lỗi xóa: ' + e.message, 'err');
-  } finally {
-    setBusy(btn, false);
-    renderBulkSelection();
-  }
-});
+function renderBulkSelection() { window.__kspCameras?.renderBulkSelection?.(); }
+function openCameraForm(cam) { window.__kspCameras?.openForm?.(cam); }
 
 /* ---------- Mạng (Dahua/KBVision): static IP + Wi-Fi, device-level ---------- */
 
@@ -1541,80 +1000,6 @@ async function scanWiFi() {
 // (via the existing POST /api/cameras upsert — inventory label only, never
 // touches the device), Escape cancels. Guards against a double-submit when
 // Enter's save is immediately followed by the resulting blur.
-function startInlineRename(cell, id) {
-  if (!cell) return;
-  const c = cameras.find(x => x.id === id);
-  if (!c) return;
-  const oldName = c.name || '';
-  cell.innerHTML = `<input class="cell-name-input" value="${escapeHtml(oldName)}">`;
-  const input = cell.querySelector('input');
-  input.focus();
-  input.select();
-  let done = false;
-  const finish = async (save) => {
-    if (done) return;
-    done = true;
-    const newName = input.value.trim();
-    if (!save || newName === oldName) { renderCameras(); return; }
-    try {
-      await api('/api/cameras', {
-        method: 'POST',
-        body: JSON.stringify({
-          id: c.id, name: newName, host: c.host, port: c.port,
-          vendor: c.vendor, username: c.username, password: '', isNvr: !!c.isNvr,
-        }),
-      });
-      showToast('Đã đổi tên.', 'ok');
-      await loadCameras();
-    } catch (e) {
-      showToast('Lỗi đổi tên: ' + e.message, 'err');
-      renderCameras();
-    }
-  };
-  input.addEventListener('keydown', (kev) => {
-    if (kev.key === 'Enter') finish(true);
-    else if (kev.key === 'Escape') finish(false);
-  });
-  input.addEventListener('blur', () => finish(true));
-}
-
-document.querySelector('#cam-table thead').addEventListener('click', (ev) => {
-  const th = ev.target.closest('th.sortable');
-  if (!th) return;
-  const key = th.dataset.sort;
-  if (camSort.key === key) camSort.dir = -camSort.dir;
-  else camSort = { key, dir: 1 };
-  renderCameras();
-});
-
-document.getElementById('select-all').addEventListener('change', (ev) => {
-  const isChecked = ev.target.checked;
-  const visibleChecks = document.querySelectorAll('.cam-cb');
-  if (visibleChecks.length) {
-    visibleChecks.forEach(cb => {
-      if (isChecked) selectedCameraSet.add(cb.value);
-      else selectedCameraSet.delete(cb.value);
-    });
-  } else {
-    cameras.forEach(c => {
-      if (isChecked) selectedCameraSet.add(c.id);
-      else selectedCameraSet.delete(c.id);
-    });
-  }
-  document.querySelectorAll('.cam-cb, .bulk-cam-cb, .cam-card-cb').forEach(cb => {
-    cb.checked = selectedCameraSet.has(cb.value);
-  });
-  document.querySelectorAll('.cam-card').forEach(card => {
-    const id = card.dataset.id;
-    card.classList.toggle('selected', id ? selectedCameraSet.has(id) : isChecked);
-  });
-  renderBulkSelection();
-});
-
-document.getElementById('cam-tbody').addEventListener('change', (ev) => {
-  if (ev.target.classList.contains('cam-cb')) setCameraSelected(ev.target.value, ev.target.checked);
-});
-
 /* ---------- bulk-edit form wiring ---------- */
 
 // One spec per bulk setting, instead of six near-identical wireToggle calls
@@ -1828,165 +1213,7 @@ function buildTiles(ids) {
   return tiles;
 }
 
-// viewAllChannels probes a device to discover every channel it reports (main
-// stream of each), then opens the gallery over that full channel grid — the
-// NVR use case, independent of the "Kênh" spec field.
-async function viewAllChannels(id, btn) {
-  const c = cameras.find(x => x.id === id);
-  const camName = c ? (c.name || c.host) : id;
-  if (btn) btn.disabled = true;
-  try {
-    const info = probeCache[id] || rememberProbeResult(id, await api('/api/probe', { method: 'POST', body: JSON.stringify({ id, timeoutSeconds: timeoutSec() }) }));
-    const channels = Array.from(new Set(info.map(s => s.channel))).sort((a, b) => a - b);
-    if (!channels.length) { showToast('Không tìm thấy kênh nào (dò thử trước).', 'err'); return; }
-    // StreamInfo.channel is 1-based; the snapshot API's channel param is
-    // 0-based (matches Profile.Channel).
-    openGallery(channels.map(ch => ({ camId: id, camName, channel: ch - 1, stream: 0, streamLabel: 'main' })));
-  } catch (e) {
-    showToast('Lỗi dò kênh: ' + e.message, 'err');
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-let galleryTiles = [];
-let galleryTileURLs = []; // current blob: URL per tile index (null until loaded), so the lightbox can reuse it without re-fetching
-let galleryObjectURLs = []; // every blob: URL ever handed out, revoked on next open/close to avoid leaks
-
-function revokeGalleryURLs() {
-  galleryObjectURLs.forEach(u => URL.revokeObjectURL(u));
-  galleryObjectURLs = [];
-}
-
-function openGallery(tiles) {
-  if (!tiles.length) { showToast('Không có kênh/camera nào để xem hình.', 'err'); return; }
-  galleryTiles = tiles;
-  galleryTileURLs = tiles.map(() => null);
-  revokeGalleryURLs();
-  const grid = document.getElementById('gallery-grid');
-  grid.innerHTML = tiles.map((t, i) => `
-    <div class="gallery-tile gallery-tile-loading" data-idx="${i}">
-      <div class="gallery-tile-img-wrap"><span class="spinner"></span></div>
-      <div class="gallery-tile-label">${escapeHtml(t.camName)} · K${t.channel + 1} ${t.streamLabel}</div>
-      <button class="btn btn-secondary btn-block" data-gallery-edit="${i}">Sửa tên &amp; OSD</button>
-    </div>
-  `).join('');
-  document.getElementById('gallery-dialog').showModal();
-  loadGalleryTilesBatched(tiles);
-}
-
-// GALLERY_BATCH_SIZE caps how many snapshot fetches run at once. Loading all
-// tiles in parallel can overwhelm an embedded camera/NVR's small HTTP server
-// (a "Tất cả kênh" grid can have dozens of tiles); loading one at a time is
-// gentle but slow for a large NVR. Batches of 4 balance the two — matches
-// the "gentle on slow devices" philosophy used elsewhere (probe-selected,
-// bulk apply) without being needlessly slow.
-const GALLERY_BATCH_SIZE = 4;
-
-async function loadGalleryTilesBatched(tiles) {
-  for (let i = 0; i < tiles.length; i += GALLERY_BATCH_SIZE) {
-    if (!document.getElementById('gallery-dialog').open) return; // closed mid-loop
-    const batch = tiles.slice(i, i + GALLERY_BATCH_SIZE);
-    await Promise.all(batch.map((t, j) => loadGalleryTile(i + j, t, false)));
-  }
-}
-
-// loadGalleryTile fetches the JPEG itself (rather than a plain <img src=...>)
-// so a failure's actual server error text (device unreachable, wrong port,
-// etc.) can be shown right in the tile — this is a debug tool, a generic
-// "couldn't load" isn't useful. cacheBust forces a fresh request on retry.
-async function loadGalleryTile(i, t, cacheBust) {
-  const tile = document.querySelector(`#gallery-grid .gallery-tile[data-idx="${i}"]`);
-  if (!tile) return;
-  const wrap = tile.querySelector('.gallery-tile-img-wrap');
-  tile.classList.remove('gallery-tile-error');
-  tile.classList.add('gallery-tile-loading');
-  galleryTileURLs[i] = null;
-  wrap.innerHTML = '<span class="spinner"></span>';
-  let q = `id=${encodeURIComponent(t.camId)}&channel=${t.channel}&stream=${t.stream}&timeoutSeconds=${timeoutSec()}`;
-  if (cacheBust) q += '&_r=' + Date.now();
-  try {
-    const resp = await fetch('/api/snapshot?' + q);
-    if (resp.status === 401) { location.href = '/login'; return; }
-    if (!resp.ok) {
-      const text = await resp.text().catch(() => '');
-      let msg = text || resp.statusText;
-      try { const j = JSON.parse(text); if (j && j.error) msg = j.error; } catch (e) { /* not JSON */ }
-      throw new Error(msg);
-    }
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    galleryObjectURLs.push(url);
-    galleryTileURLs[i] = url;
-    wrap.innerHTML = `<img src="${url}" alt="${escapeHtml(t.camName)} K${t.channel + 1} ${escapeHtml(t.streamLabel)}">` +
-      `<button class="gallery-tile-reload" data-tile-reload="${i}" title="Tải lại" aria-label="Tải lại ảnh">${ICONS.reload}</button>`;
-    tile.classList.remove('gallery-tile-loading');
-    // If the lightbox is currently showing this same tile, refresh it too.
-    if (document.getElementById('lightbox-dialog').open && lightboxIdx === i) {
-      document.getElementById('lightbox-img').src = url;
-    }
-  } catch (e) {
-    tile.classList.remove('gallery-tile-loading');
-    tile.classList.add('gallery-tile-error');
-    wrap.innerHTML = `<div class="gallery-tile-err-msg">${escapeHtml(e.message)}</div><div class="gallery-tile-retry">Bấm để thử lại</div>`;
-  }
-}
-
-document.getElementById('gallery-grid').addEventListener('click', (ev) => {
-  const editBtn = ev.target.closest('[data-gallery-edit]');
-  if (editBtn) {
-    const tile = galleryTiles[parseInt(editBtn.dataset.galleryEdit, 10)];
-    closeDialog(document.getElementById('gallery-dialog'));
-    // The channel list is fetched asynchronously, so hand the wanted channel to
-    // openCameraDetail rather than poking the <select> before it has options.
-    pendingDetailChannel = tile.channel || 0;
-    gotoCameraDetail(tile.camId, 'osd');
-    return;
-  }
-  const reloadBtn = ev.target.closest('[data-tile-reload]');
-  if (reloadBtn) {
-    const i = parseInt(reloadBtn.dataset.tileReload, 10);
-    loadGalleryTile(i, galleryTiles[i], true);
-    return;
-  }
-  const errTile = ev.target.closest('.gallery-tile.gallery-tile-error');
-  if (errTile && ev.target.closest('.gallery-tile-img-wrap')) {
-    const i = parseInt(errTile.dataset.idx, 10);
-    loadGalleryTile(i, galleryTiles[i], true);
-    return;
-  }
-  const img = ev.target.closest('.gallery-tile-img-wrap img');
-  if (img) {
-    const tile = img.closest('.gallery-tile');
-    openLightbox(parseInt(tile.dataset.idx, 10));
-  }
-});
-
-document.getElementById('gallery-close').addEventListener('click', () => document.getElementById('gallery-dialog').close());
-document.getElementById('gallery-dialog').addEventListener('close', revokeGalleryURLs);
-
-/* ---------- lightbox (click a tile to view full-size) ---------- */
-
-let lightboxIdx = null;
-
-function openLightbox(i) {
-  const url = galleryTileURLs[i];
-  if (!url) return;
-  lightboxIdx = i;
-  const t = galleryTiles[i];
-  document.getElementById('lightbox-img').src = url;
-  document.getElementById('lightbox-label').textContent = `${t.camName} · K${t.channel + 1} ${t.streamLabel}`;
-  document.getElementById('lightbox-dialog').showModal();
-}
-
-document.getElementById('lightbox-reload').addEventListener('click', () => {
-  if (lightboxIdx == null) return;
-  loadGalleryTile(lightboxIdx, galleryTiles[lightboxIdx], true);
-});
-document.getElementById('lightbox-close').addEventListener('click', () => document.getElementById('lightbox-dialog').close());
-document.getElementById('lightbox-dialog').addEventListener('click', (ev) => {
-  if (ev.target.id === 'lightbox-dialog') document.getElementById('lightbox-dialog').close(); // backdrop click
-});
+function openGallery(tiles) { window.__kspCameras?.openGallery?.(tiles); }
 
 /* ---------- per-channel name/OSD edit panel ---------- */
 
@@ -2074,125 +1301,11 @@ document.getElementById('ce-panel-ptz').addEventListener('pointerleave', ptzStop
 // Belt-and-suspenders: if the user routes away mid-press, stop the camera.
 window.addEventListener('hashchange', ptzStop);
 
-/* ---------- Quick PTZ Dialog controller & PTZ keyboard navigation ---------- */
-let quickPtzCam = null;
-let quickPtzLive = null;
-let quickPtzActive = null;
-
-function initQuickPtzDialog() {
-  const dlg = document.getElementById('quick-ptz-dialog');
-  if (!dlg) return;
-  const liveImg = document.getElementById('quick-ptz-live');
-  const startBtn = document.getElementById('quick-ptz-live-start');
-  const stopBtn = document.getElementById('quick-ptz-live-stop');
-  const pad = document.getElementById('quick-ptz-pad');
-  const speedInput = document.getElementById('quick-ptz-speed');
-
-  quickPtzLive = livePreview({
-    img: liveImg,
-    start: startBtn,
-    stop: stopBtn,
-  }, () => quickPtzCam ? { id: quickPtzCam.id, channel: 0 } : null);
-
-  document.getElementById('quick-ptz-close')?.addEventListener('click', () => {
-    if (quickPtzLive) quickPtzLive.stop();
-    closeDialog(dlg);
-  });
-  document.getElementById('quick-ptz-goto-detail')?.addEventListener('click', () => {
-    if (quickPtzCam) {
-      const id = quickPtzCam.id;
-      if (quickPtzLive) quickPtzLive.stop();
-      closeDialog(dlg);
-      gotoCameraDetail(id, 'ptz');
-    }
-  });
-
-  const sendQuickPTZ = (code, start) => {
-    if (!quickPtzCam) return;
-    api('/api/ptz', {
-      method: 'POST',
-      body: JSON.stringify({
-        id: quickPtzCam.id,
-        channel: 0,
-        code,
-        speed: parseInt(speedInput?.value, 10) || 5,
-        start,
-        timeoutSeconds: timeoutSec(),
-      }),
-    }).catch(() => {});
-  };
-
-  if (pad) {
-    pad.addEventListener('pointerdown', (ev) => {
-      const btn = ev.target.closest('[data-ptz]');
-      if (!btn) return;
-      ev.preventDefault();
-      btn.setPointerCapture?.(ev.pointerId);
-      quickPtzActive = btn.dataset.ptz;
-      sendQuickPTZ(quickPtzActive, true);
-    });
-    pad.addEventListener('pointerup', () => {
-      if (!quickPtzActive) return;
-      const code = quickPtzActive;
-      quickPtzActive = null;
-      sendQuickPTZ(code, false);
-    });
-    pad.addEventListener('pointercancel', () => {
-      if (!quickPtzActive) return;
-      const code = quickPtzActive;
-      quickPtzActive = null;
-      sendQuickPTZ(code, false);
-    });
-  }
-
-  dlg.querySelectorAll('.quick-ptz-controls button[data-ptz]').forEach(btn => {
-    if (btn.closest('#quick-ptz-pad')) return;
-    btn.addEventListener('pointerdown', (ev) => {
-      ev.preventDefault();
-      btn.setPointerCapture?.(ev.pointerId);
-      quickPtzActive = btn.dataset.ptz;
-      sendQuickPTZ(quickPtzActive, true);
-    });
-    btn.addEventListener('pointerup', () => {
-      if (!quickPtzActive) return;
-      const code = quickPtzActive;
-      quickPtzActive = null;
-      sendQuickPTZ(code, false);
-    });
-    btn.addEventListener('pointercancel', () => {
-      if (!quickPtzActive) return;
-      const code = quickPtzActive;
-      quickPtzActive = null;
-      sendQuickPTZ(code, false);
-    });
-  });
-}
-
-function openQuickPtz(c) {
-  quickPtzCam = c;
-  const dlg = document.getElementById('quick-ptz-dialog');
-  if (!dlg) return;
-  const title = document.getElementById('quick-ptz-title');
-  if (title) title.textContent = `Điều khiển PTZ nhanh — ${c.name || c.host}`;
-  const wrap = document.getElementById('quick-ptz-img-wrap');
-  if (wrap) {
-    wrap.innerHTML = `<img src="/api/snapshot?id=${encodeURIComponent(c.id)}&channel=0&stream=1&_r=${Date.now()}" alt="${escapeHtml(c.name || c.host)}">`;
-  }
-  openDialog(dlg, {
-    onClose: () => {
-      if (quickPtzLive) quickPtzLive.stop();
-      quickPtzCam = null;
-    }
-  });
-}
-
-// PTZ Keyboard navigation (Arrow keys & WASD)
+// PTZ Keyboard navigation for detail PTZ tab (Arrow keys & WASD)
 window.addEventListener('keydown', (ev) => {
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName)) return;
   const inDetailPTZ = ceActiveTab === 'ptz' && !document.getElementById('camera-detail').hidden;
-  const inQuickPTZ = document.getElementById('quick-ptz-dialog')?.open;
-  if (!inDetailPTZ && !inQuickPTZ) return;
-
+  if (!inDetailPTZ || !channelEditTile) return;
   const keyMap = {
     'ArrowUp': 'Up', 'KeyW': 'Up', 'w': 'Up', 'W': 'Up',
     'ArrowDown': 'Down', 'KeyS': 'Down', 's': 'Down', 'S': 'Down',
@@ -2200,24 +1313,13 @@ window.addEventListener('keydown', (ev) => {
     'ArrowRight': 'Right', 'KeyD': 'Right', 'd': 'Right', 'D': 'Right',
   };
   const code = keyMap[ev.code] || keyMap[ev.key];
-  if (code && !ev.repeat) {
-    ev.preventDefault();
-    if (inQuickPTZ && quickPtzCam) {
-      quickPtzActive = code;
-      const speed = parseInt(document.getElementById('quick-ptz-speed')?.value, 10) || 5;
-      api('/api/ptz', { method: 'POST', body: JSON.stringify({ id: quickPtzCam.id, channel: 0, code, speed, start: true, timeoutSeconds: timeoutSec() }) }).catch(() => {});
-    } else if (inDetailPTZ && channelEditTile) {
-      ptzStart(code);
-    }
-  }
+  if (code && !ev.repeat) { ev.preventDefault(); ptzStart(code); }
 });
 
 window.addEventListener('keyup', (ev) => {
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName)) return;
   const inDetailPTZ = ceActiveTab === 'ptz' && !document.getElementById('camera-detail').hidden;
-  const inQuickPTZ = document.getElementById('quick-ptz-dialog')?.open;
-  if (!inDetailPTZ && !inQuickPTZ) return;
-
+  if (!inDetailPTZ || !channelEditTile) return;
   const keyMap = {
     'ArrowUp': 'Up', 'KeyW': 'Up', 'w': 'Up', 'W': 'Up',
     'ArrowDown': 'Down', 'KeyS': 'Down', 's': 'Down', 'S': 'Down',
@@ -2225,15 +1327,7 @@ window.addEventListener('keyup', (ev) => {
     'ArrowRight': 'Right', 'KeyD': 'Right', 'd': 'Right', 'D': 'Right',
   };
   const code = keyMap[ev.code] || keyMap[ev.key];
-  if (code) {
-    if (inQuickPTZ && quickPtzCam) {
-      quickPtzActive = null;
-      const speed = parseInt(document.getElementById('quick-ptz-speed')?.value, 10) || 5;
-      api('/api/ptz', { method: 'POST', body: JSON.stringify({ id: quickPtzCam.id, channel: 0, code, speed, start: false, timeoutSeconds: timeoutSec() }) }).catch(() => {});
-    } else if (inDetailPTZ && channelEditTile) {
-      ptzStop();
-    }
-  }
+  if (code) ptzStop();
 });
 
 /* ---------- live view (MJPEG over the DVRIP snapshot, no ffmpeg) ---------- */
@@ -3968,11 +3062,6 @@ async function init() {
     else goto('cameras/list');
   });
   wireShinobiTabEvents();
-  initQuickPtzDialog();
-
-  document.getElementById('cam-view-table-btn')?.addEventListener('click', () => setCameraViewMode('table'));
-  document.getElementById('cam-view-grid-btn')?.addEventListener('click', () => setCameraViewMode('grid'));
-  setCameraViewMode(cameraViewMode);
 
   const themeBtn = document.getElementById('theme-toggle');
   themeBtn.innerHTML = `<span class="icon-sun">${ICONS.sun}</span><span class="icon-moon">${ICONS.moon}</span>`;

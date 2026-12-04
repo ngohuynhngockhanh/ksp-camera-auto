@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="css/base.css">
 <link rel="stylesheet" href="css/shell.css">
 <link rel="stylesheet" href="css/components.css">
+<link rel="stylesheet" href="css/views/cameras.css">
 <link rel="stylesheet" href="vis-timeline-graph2d.min.css">
 <link rel="stylesheet" href="style.css">
 <link rel="modulepreload" href="js/core/url.js">
@@ -347,6 +348,14 @@
               </table>
             </div>
             <div class="cam-grid" id="cam-grid" data-testid="camera-grid" hidden></div>
+            <div class="cam-multi-bar" id="cam-multi-bar" data-testid="cam-multi-bar" hidden>
+              <strong id="cam-multi-count" class="tabular-nums">Đã chọn 0 camera</strong>
+              <div class="cam-multi-actions">
+                <button class="btn btn-primary btn-sm" type="button" id="cam-multi-bulk">Chỉnh hàng loạt</button>
+                <button class="btn btn-danger btn-sm" type="button" id="cam-multi-delete">Xóa đã chọn</button>
+                <button class="btn btn-ghost btn-sm" type="button" id="cam-multi-clear">Bỏ chọn</button>
+              </div>
+            </div>
           </div>
 
           <div class="card" data-camera-panel="bulk">
@@ -1632,125 +1641,167 @@
       </div>
     </dialog>
 
-    <dialog id="gallery-dialog" class="dialog-wide">
-      <div class="dialog-body">
-        <div class="dialog-title">Xem hình</div>
-        <div class="gallery-grid" id="gallery-grid"></div>
-      </div>
-      <div class="dialog-actions">
-        <button class="btn btn-secondary" id="gallery-close">Đóng</button>
+    <dialog id="gallery-dialog" class="sheet-dialog dialog-wide" data-size="wide" data-mobile-sheet="true">
+      <div class="sheet-shell">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3>Xem hình</h3>
+          <button class="btn-icon btn-ghost" type="button" onclick="this.closest('dialog').close()" aria-label="Đóng">✕</button>
+        </div>
+        <div class="sheet-body">
+          <div class="gallery-grid" id="gallery-grid"></div>
+        </div>
+        <div class="sheet-footer">
+          <button class="btn btn-secondary" type="button" id="gallery-close">Đóng</button>
+        </div>
       </div>
     </dialog>
 
-    <dialog id="lightbox-dialog" class="dialog-wide dialog-lightbox">
-      <div class="dialog-body lightbox-body">
-        <div class="lightbox-label" id="lightbox-label"></div>
-        <img id="lightbox-img" alt="">
+    <dialog id="lightbox-dialog" class="sheet-dialog dialog-wide dialog-lightbox" data-size="wide" data-mobile-sheet="true">
+      <div class="sheet-shell">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 class="lightbox-label" id="lightbox-label"></h3>
+          <button class="btn-icon btn-ghost" type="button" onclick="this.closest('dialog').close()" aria-label="Đóng">✕</button>
+        </div>
+        <div class="sheet-body lightbox-body">
+          <img id="lightbox-img" alt="">
+        </div>
+        <div class="sheet-footer">
+          <button class="btn btn-secondary" type="button" id="lightbox-reload">Tải lại</button>
+          <button class="btn btn-secondary" type="button" id="lightbox-close">Đóng</button>
+        </div>
       </div>
-      <div class="dialog-actions">
-        <button class="btn btn-secondary" id="lightbox-reload">Tải lại</button>
-        <button class="btn btn-secondary" id="lightbox-close">Đóng</button>
+    </dialog>
+
+    <dialog id="sn-qr-dialog" class="sheet-dialog" data-size="sm" data-mobile-sheet="true">
+      <div class="sheet-shell">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 id="sn-qr-title">Serial &amp; QR</h3>
+          <button class="btn-icon btn-ghost" type="button" onclick="this.closest('dialog').close()" aria-label="Đóng">✕</button>
+        </div>
+        <div class="sheet-body sn-qr-sheet-body">
+          <div class="sn-qr-canvas-box" id="sn-qr-box"></div>
+          <code id="sn-qr-code-text" class="mono"></code>
+        </div>
+        <div class="sheet-footer">
+          <button class="btn btn-secondary" type="button" id="sn-qr-copy">Sao chép SN</button>
+          <button class="btn btn-secondary" type="button" id="sn-qr-close">Đóng</button>
+        </div>
       </div>
     </dialog>
 
     <!-- Thêm/sửa camera. Hai chế độ tách bạch: khi sửa, host/cổng bị khoá vì
          đổi chúng tạo ra một bản ghi MỚI (id = host:port) chứ không sửa tại chỗ. -->
-    <dialog id="camera-form-dialog">
-      <div class="dialog-body">
-        <div class="dialog-title" id="camera-form-title">Thêm camera</div>
-        <form id="add-form">
-          <div class="grid">
-            <div class="field">
-              <label for="f-name">Tên</label>
-              <input id="f-name" name="name" placeholder="Camera cổng chính" data-testid="form-name">
+    <dialog id="camera-form-dialog" class="sheet-dialog" data-mobile-sheet="true">
+      <div class="sheet-shell">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 id="camera-form-title">Thêm camera</h3>
+          <button class="btn-icon btn-ghost" type="button" onclick="this.closest('dialog').close()" aria-label="Đóng">✕</button>
+        </div>
+        <div class="sheet-body">
+          <form id="add-form">
+            <div class="grid">
+              <div class="field">
+                <label for="f-name">Tên</label>
+                <input id="f-name" name="name" placeholder="Camera cổng chính" data-testid="form-name">
+              </div>
+              <div class="field">
+                <label for="f-host">Host / IP</label>
+                <input id="f-host" name="host" required placeholder="192.168.1.10" data-testid="form-host">
+              </div>
+              <div class="field">
+                <label for="f-port">Cổng</label>
+                <input id="f-port" name="port" type="number" placeholder="37777" data-testid="form-port">
+              </div>
+              <div class="field">
+                <label for="f-vendor">Hãng</label>
+                <select id="f-vendor" name="vendor" data-testid="form-vendor">
+                  <option value="dahua">Dahua / KBVision</option>
+                  <option value="hikvision">Hikvision</option>
+                  <option value="raysharp">Raysharp / Advantech (AI)</option>
+                  <option value="xiongmai">Xiongmai / XMEye / iCSee (34567 / 80)</option>
+                  <option value="tvt">TVT / Secuvision (NVMS-9000 / ONVIF 80)</option>
+                  <option value="tiandy">Tiandy (xem lại + xem IP)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="f-username">Tài khoản</label>
+                <input id="f-username" name="username" placeholder="admin" data-testid="form-username">
+              </div>
+              <div class="field">
+                <label for="f-password">Mật khẩu</label>
+                <input id="f-password" name="password" type="text" placeholder="••••••" data-testid="form-password">
+              </div>
             </div>
-            <div class="field">
-              <label for="f-host">Host / IP</label>
-              <input id="f-host" name="host" required placeholder="192.168.1.10" data-testid="form-host">
+            <div class="field" style="margin-top: 8px;">
+              <label class="checkbox-row" for="f-isnvr">
+                <input type="checkbox" id="f-isnvr" name="isNvr" data-testid="form-isnvr"> Thiết bị là Đầu ghi (NVR nhiều kênh)
+              </label>
             </div>
-            <div class="field">
-              <label for="f-port">Cổng</label>
-              <input id="f-port" name="port" type="number" placeholder="37777" data-testid="form-port">
+            <p class="muted" id="camera-form-locked" hidden>
+              Host và cổng đang khoá — đổi địa chỉ sẽ tạo camera mới chứ không sửa camera này.
+              <button class="btn btn-sm btn-secondary" type="button" id="camera-form-unlock" data-testid="form-unlock">Đổi địa chỉ</button>
+            </p>
+            <div class="msg" id="add-msg"></div>
+            <div class="sheet-footer">
+              <button class="btn btn-secondary" type="button" id="camera-form-cancel">Hủy</button>
+              <button class="btn" type="submit" id="add-submit-btn" data-testid="form-submit">Thêm camera</button>
             </div>
-            <div class="field">
-              <label for="f-vendor">Hãng</label>
-              <select id="f-vendor" name="vendor" data-testid="form-vendor">
-                <option value="dahua">Dahua / KBVision</option>
-                <option value="hikvision">Hikvision</option>
-                <option value="raysharp">Raysharp / Advantech (AI)</option>
-                <option value="xiongmai">Xiongmai / XMEye / iCSee (34567 / 80)</option>
-                <option value="tvt">TVT / Secuvision (NVMS-9000 / ONVIF 80)</option>
-                <option value="tiandy">Tiandy (xem lại + xem IP)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="f-username">Tài khoản</label>
-              <input id="f-username" name="username" placeholder="admin" data-testid="form-username">
-            </div>
-            <div class="field">
-              <label for="f-password">Mật khẩu</label>
-              <input id="f-password" name="password" type="text" placeholder="••••••" data-testid="form-password">
-            </div>
-          </div>
-          <div class="field" style="margin-top: 8px;">
-            <label class="checkbox-row" for="f-isnvr">
-              <input type="checkbox" id="f-isnvr" name="isNvr" data-testid="form-isnvr"> Thiết bị là Đầu ghi (NVR nhiều kênh)
-            </label>
-          </div>
-          <p class="muted" id="camera-form-locked" hidden>
-            Host và cổng đang khoá — đổi địa chỉ sẽ tạo camera mới chứ không sửa camera này.
-            <button class="btn btn-sm btn-secondary" type="button" id="camera-form-unlock" data-testid="form-unlock">Đổi địa chỉ</button>
-          </p>
-          <div class="msg" id="add-msg"></div>
-          <div class="dialog-actions">
-            <button class="btn btn-secondary" type="button" id="camera-form-cancel">Hủy</button>
-            <button class="btn" type="submit" id="add-submit-btn" data-testid="form-submit">Thêm camera</button>
-          </div>
-        </form>
+          </form>
+        </div>
       </div>
     </dialog>
 
-    <dialog id="quick-ptz-dialog" class="dialog-quick-ptz">
-      <div class="dialog-body">
-        <div class="dialog-title" id="quick-ptz-title">Điều khiển PTZ nhanh</div>
-        <div class="quick-ptz-layout">
-          <div class="quick-ptz-preview">
-            <div class="ce-preview-img-wrap" id="quick-ptz-img-wrap"><span class="spinner"></span></div>
-            <img id="quick-ptz-live" class="ptz-live-img" alt="Xem trực tiếp PTZ" hidden>
-            <div class="quick-ptz-live-actions">
-              <button class="btn btn-primary btn-sm" type="button" id="quick-ptz-live-start">▶ Xem trực tiếp</button>
-              <button class="btn btn-secondary btn-sm" type="button" id="quick-ptz-live-stop" hidden>Dừng</button>
-            </div>
-          </div>
-          <div class="quick-ptz-controls">
-            <div class="ptz-pad" id="quick-ptz-pad">
-              <button class="qptz-btn" data-ptz="LeftUp" aria-label="Trái trên">↖</button>
-              <button class="qptz-btn" data-ptz="Up" aria-label="Lên">↑</button>
-              <button class="qptz-btn" data-ptz="RightUp" aria-label="Phải trên">↗</button>
-              <button class="qptz-btn" data-ptz="Left" aria-label="Trái">←</button>
-              <button class="qptz-btn ptz-center" disabled aria-hidden="true">●</button>
-              <button class="qptz-btn" data-ptz="Right" aria-label="Phải">→</button>
-              <button class="qptz-btn" data-ptz="LeftDown" aria-label="Trái dưới">↙</button>
-              <button class="qptz-btn" data-ptz="Down" aria-label="Xuống">↓</button>
-              <button class="qptz-btn" data-ptz="RightDown" aria-label="Phải dưới">↘</button>
-            </div>
-            <div class="field field-sm">
-              <label for="quick-ptz-speed">Tốc độ (1–8)</label>
-              <input id="quick-ptz-speed" type="range" min="1" max="8" value="5">
-            </div>
-            <div class="row">
-              <button class="btn btn-secondary btn-sm" data-ptz="ZoomTele">Zoom +</button>
-              <button class="btn btn-secondary btn-sm" data-ptz="ZoomWide">Zoom −</button>
-              <button class="btn btn-secondary btn-sm" data-ptz="FocusFar">Nét xa</button>
-              <button class="btn btn-secondary btn-sm" data-ptz="FocusNear">Nét gần</button>
-            </div>
-          </div>
+    <dialog id="quick-ptz-dialog" class="sheet-dialog dialog-quick-ptz" data-size="wide" data-mobile-sheet="true">
+      <div class="sheet-shell">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 id="quick-ptz-title">Điều khiển PTZ nhanh</h3>
+          <button class="btn-icon btn-ghost" type="button" onclick="this.closest('dialog').close()" aria-label="Đóng">✕</button>
         </div>
-        <p class="muted section-gap">Giữ chuột/chạm để xoay/zoom, thả ra để dừng. Hỗ trợ phím mũi tên và WASD.</p>
-      </div>
-      <div class="dialog-actions">
-        <button class="btn btn-secondary" type="button" id="quick-ptz-goto-detail">Mở cấu hình PTZ đầy đủ</button>
-        <button class="btn btn-secondary" type="button" id="quick-ptz-close">Đóng</button>
+        <div class="sheet-body">
+          <div class="quick-ptz-layout">
+            <div class="quick-ptz-preview">
+              <div class="ce-preview-img-wrap" id="quick-ptz-img-wrap"><span class="spinner"></span></div>
+              <img id="quick-ptz-live" class="ptz-live-img" alt="Xem trực tiếp PTZ" hidden>
+              <div class="quick-ptz-live-actions">
+                <button class="btn btn-primary btn-sm" type="button" id="quick-ptz-live-start">▶ Xem trực tiếp</button>
+                <button class="btn btn-secondary btn-sm" type="button" id="quick-ptz-live-stop" hidden>Dừng</button>
+              </div>
+            </div>
+            <div class="quick-ptz-controls">
+              <div class="ptz-pad" id="quick-ptz-pad" tabindex="0">
+                <button class="qptz-btn" data-ptz="LeftUp" aria-label="Trái trên">↖</button>
+                <button class="qptz-btn" data-ptz="Up" aria-label="Lên">↑</button>
+                <button class="qptz-btn" data-ptz="RightUp" aria-label="Phải trên">↗</button>
+                <button class="qptz-btn" data-ptz="Left" aria-label="Trái">←</button>
+                <button class="qptz-btn ptz-center" disabled aria-hidden="true">●</button>
+                <button class="qptz-btn" data-ptz="Right" aria-label="Phải">→</button>
+                <button class="qptz-btn" data-ptz="LeftDown" aria-label="Trái dưới">↙</button>
+                <button class="qptz-btn" data-ptz="Down" aria-label="Xuống">↓</button>
+                <button class="qptz-btn" data-ptz="RightDown" aria-label="Phải dưới">↘</button>
+              </div>
+              <div class="field field-sm">
+                <label for="quick-ptz-speed">Tốc độ (1–8)</label>
+                <input id="quick-ptz-speed" type="range" min="1" max="8" value="5">
+              </div>
+              <div class="row">
+                <button class="btn btn-secondary btn-sm" data-ptz="ZoomTele">Zoom +</button>
+                <button class="btn btn-secondary btn-sm" data-ptz="ZoomWide">Zoom −</button>
+                <button class="btn btn-secondary btn-sm" data-ptz="FocusFar">Nét xa</button>
+                <button class="btn btn-secondary btn-sm" data-ptz="FocusNear">Nét gần</button>
+              </div>
+            </div>
+          </div>
+          <p class="muted section-gap">Giữ chuột/chạm để xoay/zoom, thả ra để dừng. Hỗ trợ phím mũi tên và WASD.</p>
+        </div>
+        <div class="sheet-footer">
+          <button class="btn btn-secondary" type="button" id="quick-ptz-goto-detail">Mở cấu hình PTZ đầy đủ</button>
+          <button class="btn btn-secondary" type="button" id="quick-ptz-close">Đóng</button>
+        </div>
       </div>
     </dialog>
 

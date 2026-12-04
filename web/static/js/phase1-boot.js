@@ -6,6 +6,16 @@ import { store } from './core/store.js';
 import { initAppShell } from './components/app-shell.js';
 import { initDashboardView, renderDashboard } from './views/dashboard.js';
 import { initSystemView, renderSystemView } from './views/system.js';
+import {
+  initCameraListView,
+  renderCameras,
+  renderCameraSkeleton,
+  renderBulkSelection,
+  setCameraViewMode,
+  setCameraSelected,
+  fmtStreamInfo,
+} from './views/cameras-list.js';
+import { openCameraForm, openGallery, openQuickPtz } from './views/cameras-modals.js';
 
 const SIDEBAR_COLLAPSED_KEY = 'kspcam_sidebar_collapsed';
 
@@ -21,6 +31,17 @@ function syncSidebarCollapse(collapsed) {
 window.__kspCore = { store };
 window.__kspDashboard = { render: renderDashboard };
 window.__kspSystem = { show: renderSystemView };
+window.__kspCameras = {
+  render: renderCameras,
+  renderSkeleton: renderCameraSkeleton,
+  renderBulkSelection,
+  setViewMode: setCameraViewMode,
+  setSelected: setCameraSelected,
+  fmtStreamInfo,
+  openForm: openCameraForm,
+  openGallery,
+  openQuickPtz,
+};
 
 function syncFromBootState() {
   const b = window.__kspBootState;
@@ -35,7 +56,12 @@ function boot() {
   initAppShell();
   initDashboardView();
   initSystemView();
+  initCameraListView();
   syncFromBootState();
+  if (window.__kspCamerasLoaded) {
+    renderCameras();
+    renderBulkSelection();
+  }
 
   const savedCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
   syncSidebarCollapse(savedCollapsed);
