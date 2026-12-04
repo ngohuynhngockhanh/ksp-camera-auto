@@ -59,6 +59,13 @@ func NewDahuaSourceFactory(inv *config.Inventory, dialOpts dahua.DialOptions, re
 	}
 }
 
+// NewDahuaSource opens a live Dahua/KBVision DVRIP RealPlay StreamSource for
+// dev on 0-based channel and stream (0=Main, 1=Sub1, 2=Sub2), automatically
+// falling back from configured port 37777 to KBVision port 8888 if unreachable.
+func NewDahuaSource(ctx context.Context, dev config.Device, channel, stream int, dialOpts dahua.DialOptions) (StreamSource, error) {
+	return openDahuaWithPortFallback(ctx, dev, channel, stream, dialOpts)
+}
+
 func openDahuaWithPortFallback(ctx context.Context, dev config.Device, ch, stream int, dialOpts dahua.DialOptions) (*dahua.RealPlaySession, error) {
 	port := dev.Port
 	if port <= 0 {

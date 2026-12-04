@@ -27,7 +27,6 @@ import (
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
-	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/eventbus"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mcp"
@@ -126,7 +125,7 @@ func New(cfg config.Config, inv *config.Inventory) (*Server, error) {
 	s.startUploadsCleaner(24 * time.Hour)
 	s.bridge = newNVRBridge(s)
 	s.liveHub = livehub.New(
-		livehub.NewDahuaSourceFactory(inv, dahua.DialOptions{}, s.liveSource),
+		s.newLiveSourceFactory(),
 		livehub.Config{},
 	)
 	if cfg.Scheduler.Enabled {

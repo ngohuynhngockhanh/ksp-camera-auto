@@ -35,15 +35,23 @@ xem camera riêng.
 6. Ô nào lỗi sẽ hiện thẳng thông báo lỗi từ camera thay vì icon vỡ hình — bấm
    vào ô lỗi để thử chụp lại.
 
-## Xem trực tiếp thời gian thực (Realtime WebSocket)
+## Xem trực tiếp thời gian thực (Realtime WebSocket — Hỗ trợ đủ 6 hãng)
 
 - Khi bấm **▶ Xem trực tiếp** trong trang chi tiết camera hoặc cửa sổ PTZ nhanh,
   trình duyệt kết nối WebSocket thời gian thực (`/api/live/ws`) phát trực tiếp
-  H.265/H.264 gốc kèm âm thanh (AAC / G.711) không cần giải mã lại trên thiết bị.
+  H.265/H.264 gốc kèm âm thanh (AAC / G.711A / G.711U) không cần giải mã lại
+  trên thiết bị (0% `ffmpeg`).
+- Hỗ trợ đầy đủ cả **6 hãng camera**: **Dahua / KBVision** (ưu tiên kết nối trực
+  tiếp DVRIP và tự động chuyển sang RTSP khi cần), cùng **Hikvision**, **Tiandy**,
+  **Raysharp**, **Xiongmai**, và **TVT** (kết nối RTSP TCP-interleaved thuần Go
+  trên cổng `554`).
 - Có thể chuyển nhanh luồng **SD / HD**, bật/tắt tiếng (**Âm thanh**), hoặc bật
   chế độ **Siêu nhanh** (WebCodecs trên kết nối HTTPS) để điều khiển PTZ mượt mà.
-- Nhiều người cùng xem một camera sẽ chia sẻ chung một kết nối về camera; trình
-  duyệt đời cũ hoặc hãng chưa hỗ trợ WebSocket sẽ tự động lùi về luồng MJPEG (`/api/live`).
+- Nhiều người cùng xem một camera sẽ chia sẻ chung một kết nối về camera. Nếu
+  trình duyệt đời cũ hoặc kết nối WebSocket gặp lỗi:
+  - Camera **Dahua / KBVision** và **Tiandy** tự động lùi về luồng MJPEG (`/api/live`).
+  - Camera **Hikvision**, **Raysharp**, **Xiongmai**, **TVT** hiển thị thông báo
+    lỗi tiếng Việt rõ ràng để kiểm tra cổng RTSP `554` hoặc dùng **Ảnh chụp (Snapshot)**.
 
 ## Lưu ý
 

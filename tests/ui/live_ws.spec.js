@@ -230,4 +230,174 @@ test.describe('Phase 2 Realtime WebSocket Live Player', () => {
     await expect(page.locator('#cd-live-status')).toContainText('đã ngắt');
     expect(pageErrors).toEqual([]);
   });
+
+  test('non-Dahua (Hikvision) unlocks live-start and streams WS fMP4 realtime with zero overflow', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    let wsConnectUrl = '';
+    const clientCmds = [];
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      wsConnectUrl = ws.url();
+      ws.send(JSON.stringify({
+        type: 'meta',
+        codec: 'H.264',
+        codecString: 'avc1.64000C',
+        width: 320,
+        height: 180,
+        fps: 25,
+        stream: 1,
+        channel: 0,
+      }));
+      ws.send(tagFrame(0x01, FMP4_INIT));
+      ws.send(tagFrame(0x02, FMP4_KEY));
+      ws.send(tagFrame(0x02, FMP4_P));
+      ws.send(JSON.stringify({ type: 'stats', fps: 25, kbps: 480, viewers: 1, dropped: 0, stream: 1 }));
+
+      ws.onMessage(msg => {
+        if (typeof msg !== 'string') return;
+        const cmd = JSON.parse(msg);
+        clientCmds.push(cmd);
+        if (cmd.cmd === 'switch_stream') {
+          ws.send(JSON.stringify({
+            type: 'meta',
+            codec: 'H.264',
+            codecString: 'avc1.64000C',
+            width: 320,
+            height: 180,
+            fps: 25,
+            stream: cmd.stream,
+            channel: 0,
+          }));
+          ws.send(tagFrame(0x01, FMP4_INIT));
+          ws.send(tagFrame(0x02, FMP4_KEY));
+        }
+      });
+    });
+
+    // cam-2 is Hikvision in shared fixtures.
+    await openApp(page, { hash: 'cameras/cam/cam-2/osd' });
+    await expect(page.getByTestId('camera-detail')).toBeVisible();
+
+    const startBtn = page.getByTestId('live-start');
+    await expect(startBtn).toBeVisible();
+    await expect(startBtn).toBeEnabled();
+
+    await startBtn.click();
+
+    const video = page.locator('#cd-live-video');
+    await expect(video).toBeVisible();
+    await expect(page.locator('#cd-live')).toBeHidden();
+    expect(wsConnectUrl).toContain('id=cam-2');
+    expect(wsConnectUrl).toContain('mode=fmp4');
+
+    const telemetry = page.locator('#cd-live-telemetry');
+    await expect(telemetry).toBeVisible();
+    await expect(telemetry).toContainText('H.264');
+    await expect(telemetry).toContainText('WS');
+    await assertNoHorizontalOverflow(page);
+
+    // Switch SD -> HD on Hikvision RTSP stream.
+    const qualityBtn = page.locator('#cd-live-quality');
+    await qualityBtn.click();
+    await expect.poll(() => clientCmds.find(c => c.cmd === 'switch_stream' && c.stream === 0)).toBeTruthy();
+    await expect(qualityBtn).toHaveText('HD');
+    await assertNoHorizontalOverflow(page);
+
+    await page.getByTestId('live-stop').click();
+    await expect(video).toBeHidden();
+    await expect(startBtn).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('non-MJPEG vendor shows graceful Vietnamese status on WS failure without requesting /api/live', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    let mjpegRequests = 0;
+    page.on('request', req => {
+      const u = new URL(req.url());
+      if (u.pathname === '/api/live') mjpegRequests++;
+    });
+
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      ws.send(JSON.stringify({
+        type: 'error',
+        code: 'upstream_error',
+        message: 'rtsp 192.168.1.11:554: dial failed',
+      }));
+      ws.close({ code: 1008, reason: 'upstream_error' });
+    });
+
+    // cam-2 is Hikvision (WS-only, NOT in MJPEG_FALLBACK_VENDORS).
+    await openApp(page, { hash: 'cameras/cam/cam-2/osd' });
+    const startBtn = page.getByTestId('live-start');
+    await expect(startBtn).toBeEnabled();
+    await startBtn.click();
+
+    // Must NOT fall back to /api/live MJPEG; must stop cleanly and show Vietnamese status message.
+    await expect(page.locator('#cd-live-status')).toContainText(/Không thể mở luồng trực tiếp|Snapshot/);
+    await expect(page.locator('#cd-live')).toBeHidden();
+    await expect(page.locator('#cd-live-video')).toBeHidden();
+    await expect(startBtn).toBeVisible();
+    await expect(page.getByTestId('live-stop')).toBeHidden();
+    expect(mjpegRequests).toBe(0);
+    await assertNoHorizontalOverflow(page);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('all 6 vendors unlock live-start in camera detail and Quick PTZ modal', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    const allSix = [
+      { id: 'v-dh', name: 'Cam DH', host: '192.168.1.10', port: 37777, vendor: 'dahua', username: 'admin', password: 'x' },
+      { id: 'v-hik', name: 'Cam HIK', host: '192.168.1.11', port: 80, vendor: 'hikvision', username: 'admin', password: 'x' },
+      { id: 'v-td', name: 'Cam TD', host: '192.168.1.12', port: 554, vendor: 'tiandy', username: 'admin', password: 'x' },
+      { id: 'v-rs', name: 'Cam RS', host: '192.168.1.13', port: 80, vendor: 'raysharp', username: 'admin', password: 'x' },
+      { id: 'v-xm', name: 'Cam XM', host: '192.168.1.14', port: 34567, vendor: 'xiongmai', username: 'admin', password: 'x' },
+      { id: 'v-tvt', name: 'Cam TVT', host: '192.168.1.15', port: 80, vendor: 'tvt', username: 'rtsp', password: 'x' },
+    ];
+
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      ws.send(JSON.stringify({
+        type: 'meta',
+        codec: 'H.264',
+        codecString: 'avc1.64000C',
+        width: 320,
+        height: 180,
+        fps: 25,
+        stream: 1,
+        channel: 0,
+      }));
+      ws.send(tagFrame(0x01, FMP4_INIT));
+      ws.send(tagFrame(0x02, FMP4_KEY));
+    });
+
+    await openApp(page, {
+      hash: 'cameras/list',
+      overrides: { '/api/cameras': allSix },
+    });
+
+    // Quick PTZ on non-Dahua (Xiongmai) unlocks #quick-ptz-live-start and plays WS live.
+    const xmRow = page.locator('[data-testid="camera-row"]').filter({ hasText: 'Cam XM' });
+    await xmRow.locator('[data-action="quick-ptz"]').click();
+    const ptzDlg = page.locator('#quick-ptz-dialog');
+    await expect(ptzDlg).toBeVisible();
+    const ptzLiveStart = page.locator('#quick-ptz-live-start');
+    await expect(ptzLiveStart).toBeEnabled();
+    await ptzLiveStart.click();
+    await expect(page.locator('#quick-ptz-live-video')).toBeVisible();
+    await page.locator('#quick-ptz-live-stop').click();
+    await expect(page.locator('#quick-ptz-live-video')).toBeHidden();
+    await page.locator('#quick-ptz-close').click();
+
+    // Every one of the 6 vendors unlocks data-testid="live-start" in camera detail.
+    for (const c of allSix) {
+      await page.evaluate(id => { location.hash = `#cameras/cam/${encodeURIComponent(id)}/osd`; }, c.id);
+      await expect(page.locator('#detail-name')).toHaveText(c.name);
+      await expect(page.getByTestId('live-start')).toBeEnabled();
+    }
+    expect(pageErrors).toEqual([]);
+  });
 });

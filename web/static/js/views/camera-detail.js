@@ -9,7 +9,7 @@ import { api } from '../core/api.js';
 import { store } from '../core/store.js';
 import { escapeHtml } from '../core/dom.js';
 import { showToast } from '../components/toast.js';
-import { createLivePreview, supportsLiveMjpeg } from '../components/live-preview.js';
+import { createLivePreview, supportsLive } from '../components/live-preview.js';
 import * as osd from './detail/osd.js';
 import * as picture from './detail/picture.js';
 import * as media from './detail/media.js';
@@ -133,9 +133,9 @@ function applyCapabilities(cam) {
     btn.classList.toggle('tab-unavailable', !ok);
   });
   const start = $('cd-live-start');
-  const liveOk = supportsLiveMjpeg(cam.vendor);
+  const liveOk = supportsLive(cam.vendor);
   start.disabled = !liveOk;
-  start.title = liveOk ? '' : `Hãng ${cam.vendor} chỉ hỗ trợ ảnh chụp (Snapshot), chưa hỗ trợ xem trực tiếp MJPEG.`;
+  start.title = liveOk ? '' : `Hãng ${cam.vendor} chỉ hỗ trợ ảnh chụp (Snapshot), chưa hỗ trợ xem trực tiếp.`;
 }
 
 // populateChannels fills the channel picker from the device (an NVR lists its

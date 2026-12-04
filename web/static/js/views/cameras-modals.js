@@ -7,7 +7,7 @@ import { buildApiUrl, resolveUrl } from '../core/url.js';
 import { store } from '../core/store.js';
 import { escapeHtml, setBusy, copyText } from '../core/dom.js';
 import { openSheetModal, closeSheetModal } from '../components/sheet-modal.js';
-import { createLivePreview } from '../components/live-preview.js';
+import { createLivePreview, supportsLive } from '../components/live-preview.js';
 import { showToast } from '../components/toast.js';
 
 let bridge = () => window.__kspCamerasBridge || {};
@@ -196,11 +196,18 @@ function sendQuickPTZ(code, start) {
 }
 
 export function openQuickPtz(c) {
+  quickPtzLive?.stop();
   quickPtzCam = c;
   const dlg = document.getElementById('quick-ptz-dialog');
   if (!dlg) return;
   const title = document.getElementById('quick-ptz-title');
   if (title) title.textContent = `Điều khiển PTZ nhanh — ${c.name || c.host}`;
+  const liveStart = document.getElementById('quick-ptz-live-start');
+  if (liveStart) {
+    const liveOk = supportsLive(c.vendor);
+    liveStart.disabled = !liveOk;
+    liveStart.title = liveOk ? '' : `Hãng ${c.vendor} chỉ hỗ trợ ảnh chụp (Snapshot), chưa hỗ trợ xem trực tiếp.`;
+  }
   const wrap = document.getElementById('quick-ptz-img-wrap');
   if (wrap) {
     const snapUrl = buildApiUrl('api/snapshot', { id: c.id, channel: 0, stream: 1, _r: Date.now() });
@@ -324,6 +331,7 @@ export function initCameraModals() {
       canvas: document.getElementById('quick-ptz-live-canvas'),
       start: document.getElementById('quick-ptz-live-start'),
       stop: document.getElementById('quick-ptz-live-stop'),
+      status: document.getElementById('quick-ptz-live-status'),
     }, () => quickPtzCam ? { id: quickPtzCam.id, channel: 0, vendor: quickPtzCam.vendor } : null);
 
     document.getElementById('quick-ptz-close')?.addEventListener('click', () => {

@@ -294,7 +294,7 @@ export function renderCameras() {
       <td class="cam-sec-cell probe-box" data-label="Thông tin luồng" id="probe-${cssEscape(c.id)}">${fmtStreamInfo(pc[c.id]) || '<span class="muted">chưa dò</span>'}</td>
       <td class="actions-cell">
         <span class="row-quick-actions">
-          <button type="button" class="btn-icon quick-btn" data-action="quick-live" data-id="${escapeHtml(c.id)}" title="Xem Live MJPEG">👁️</button>
+          <button type="button" class="btn-icon quick-btn" data-action="quick-live" data-id="${escapeHtml(c.id)}" title="Xem trực tiếp">👁️</button>
           <button type="button" class="btn-icon quick-btn" data-action="quick-snap" data-id="${escapeHtml(c.id)}" title="Chụp ảnh Snapshot">📷</button>
           <button type="button" class="btn-icon quick-btn" data-action="quick-ptz" data-id="${escapeHtml(c.id)}" title="Bàn xoay PTZ">🎮</button>
           <button type="button" class="btn-icon quick-btn" data-action="quick-reboot" data-id="${escapeHtml(c.id)}" title="Khởi động lại">🔄</button>

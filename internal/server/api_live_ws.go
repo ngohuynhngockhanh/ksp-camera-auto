@@ -4,25 +4,213 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
 
 const (
-	liveWSWriteTimeout   = 10 * time.Second
-	liveWSStatsInterval  = 2 * time.Second
-	liveWSPingInterval   = 20 * time.Second
-	liveWSSessionTimeout = 10 * time.Minute
-	liveWSMaxReadBytes   = 4096
+	liveWSWriteTimeout          = 10 * time.Second
+	liveWSStatsInterval         = 2 * time.Second
+	liveWSPingInterval          = 20 * time.Second
+	liveWSSessionTimeout        = 10 * time.Minute
+	liveWSMaxReadBytes          = 4096
+	defaultLiveRTSPPort         = 554
+	dahuaDVRIPPrimaryMaxTimeout = 5 * time.Second
 )
+
+type liveSourceOpeners struct {
+	openDahua func(ctx context.Context, dev config.Device, ch, stream int, opts dahua.DialOptions) (livehub.StreamSource, error)
+	openRTSP  func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error)
+}
+
+// buildVendorRTSPURL builds the verified RTSP live URL for all 6 supported camera
+// vendors using 0-based channel0 and 0-based stream (0=Main/HD, 1=Sub1/SD, 2=Sub2).
+// Matches the exact canonical paths used by internal/{dahua,hik,tiandy,raysharp,xiongmai,tvt}
+// and internal/shinobi/sync.go.
+func buildVendorRTSPURL(dev config.Device, channel0, stream int) (string, error) {
+	host := strings.TrimSpace(dev.Host)
+	if host == "" {
+		return "", errors.New("live: device host is empty")
+	}
+	ch1 := channel0 + 1
+	if ch1 < 1 {
+		ch1 = 1
+	}
+	if stream < 0 || stream > 2 {
+		stream = 0
+	}
+
+	var pathAndQuery string
+	switch dev.Vendor {
+	case config.VendorDahua:
+		// Verified: internal/dahua/snapshot.go & internal/shinobi/sync.go
+		pathAndQuery = fmt.Sprintf("/cam/realmonitor?channel=%d&subtype=%d", ch1, stream)
+	case config.VendorHikvision:
+		// Verified: internal/isapi/isapi.go channelID(ch1, stream) & internal/shinobi/sync.go
+		pathAndQuery = fmt.Sprintf("/Streaming/Channels/%d", ch1*100+stream+1)
+	case config.VendorTiandy:
+		// Verified: internal/tiandy/playback.go liveRTSPURL & internal/tiandy/live.go
+		pathAndQuery = fmt.Sprintf("/cam/realmonitor?channel=%d&subtype=%d", ch1, stream)
+	case config.VendorRaysharp:
+		// Verified: internal/raysharp/system.go LiveRTSPURL
+		pathAndQuery = fmt.Sprintf("/rtsp/streaming?channel=%d&subtype=%d", ch1, stream)
+	case config.VendorXiongmai:
+		// Verified: internal/xiongmai/client.go BuildRTSPPath (0=main, 1=sub)
+		xmStream := 0
+		if stream > 0 {
+			xmStream = 1
+		}
+		pathAndQuery = xiongmai.BuildRTSPPath(dev.Username, dev.Password, ch1, xmStream)
+	case config.VendorTVT:
+		// Verified: internal/tvt/client.go BuildRTSPLivePath (0=main, >0=sub)
+		pathAndQuery = tvt.BuildRTSPLivePath(ch1, stream)
+	default:
+		return "", fmt.Errorf("%w: %s", livehub.ErrUnsupportedVendor, dev.Vendor)
+	}
+
+	u := &url.URL{
+		Scheme: "rtsp",
+		Host:   net.JoinHostPort(host, strconv.Itoa(defaultLiveRTSPPort)),
+	}
+	if dev.Username != "" && dev.Password != "" {
+		u.User = url.UserPassword(dev.Username, dev.Password)
+	} else if dev.Username != "" {
+		u.User = url.User(dev.Username)
+	}
+	return u.String() + pathAndQuery, nil
+}
+
+func (s *Server) newLiveSourceFactory() livehub.SourceFactory {
+	return newMultiVendorLiveSourceFactory(s.inv, dahua.DialOptions{}, s.liveSource, liveSourceOpeners{})
+}
+
+func newMultiVendorLiveSourceFactory(
+	inv *config.Inventory,
+	dialOpts dahua.DialOptions,
+	resolve livehub.ResolveSourceFunc,
+	openers liveSourceOpeners,
+) livehub.SourceFactory {
+	if openers.openDahua == nil {
+		openers.openDahua = livehub.NewDahuaSource
+	}
+	if openers.openRTSP == nil {
+		openers.openRTSP = func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+			return livehub.NewRTSPSource(ctx, rawURL, opts)
+		}
+	}
+
+	openOne := func(ctx context.Context, dev config.Device, ch, stream int) (livehub.StreamSource, error) {
+		rtspOpts := livehub.RTSPOptions{
+			Username: dev.Username,
+			Password: dev.Password,
+		}
+		switch dev.Vendor {
+		case config.VendorDahua:
+			// Primary: pure-Go Dahua DVRIP RealPlay (37777 / 8888 fallback).
+			dvripCtx := ctx
+			var dvripCancel context.CancelFunc
+			if dl, ok := ctx.Deadline(); ok {
+				if rem := time.Until(dl); rem > 2*time.Second {
+					half := rem / 2
+					if half > dahuaDVRIPPrimaryMaxTimeout {
+						half = dahuaDVRIPPrimaryMaxTimeout
+					}
+					dvripCtx, dvripCancel = context.WithTimeout(ctx, half)
+				}
+			} else {
+				dvripCtx, dvripCancel = context.WithTimeout(ctx, dahuaDVRIPPrimaryMaxTimeout)
+			}
+			src, dvripErr := openers.openDahua(dvripCtx, dev, ch, stream, dialOpts)
+			if dvripCancel != nil {
+				dvripCancel()
+			}
+			if dvripErr == nil {
+				return src, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+
+			// Automatic fallback: Dahua TCP-interleaved RTSP on port 554.
+			rtspURL, urlErr := buildVendorRTSPURL(dev, ch, stream)
+			if urlErr != nil {
+				return nil, dvripErr
+			}
+			rtspSrc, rtspErr := openers.openRTSP(ctx, rtspURL, rtspOpts)
+			if rtspErr == nil {
+				log.Printf("live-ws %s (%s): DVRIP RealPlay failed, using RTSP fallback", dev.ID, dev.Host)
+				return rtspSrc, nil
+			}
+			return nil, fmt.Errorf("dahua live failed (dvrip: %v; rtsp: %w)", dvripErr, rtspErr)
+
+		case config.VendorHikvision, config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT:
+			rtspURL, err := buildVendorRTSPURL(dev, ch, stream)
+			if err != nil {
+				return nil, err
+			}
+			return openers.openRTSP(ctx, rtspURL, rtspOpts)
+
+		default:
+			return nil, fmt.Errorf("%w: %s", livehub.ErrUnsupportedVendor, dev.Vendor)
+		}
+	}
+
+	return func(ctx context.Context, key livehub.StreamKey) (livehub.StreamSource, error) {
+		if inv == nil {
+			return nil, livehub.ErrDeviceNotFound
+		}
+		origDev, ok := inv.Get(key.DeviceID)
+		if !ok {
+			return nil, fmt.Errorf("%w: %s", livehub.ErrDeviceNotFound, key.DeviceID)
+		}
+
+		dev, ch := origDev, key.Channel
+		if resolve != nil {
+			dev, ch = resolve(origDev, key.Channel)
+		}
+		if dev.ID == origDev.ID && dev.NVRID == "" && ch == 0 && dev.NVRChannel > 1 {
+			ch = dev.NVRChannel - 1
+		}
+		if ch < 0 {
+			ch = 0
+		}
+
+		src, err := openOne(ctx, dev, ch, key.Stream)
+		if err == nil {
+			return src, nil
+		}
+
+		// Runtime NVR fallback if direct camera failed and camera has a linked NVR.
+		if ctx.Err() == nil && origDev.NVRID != "" && dev.ID == origDev.ID {
+			if nvr, ok := inv.Get(origDev.NVRID); ok {
+				nvrCh := origDev.NVRChannel - 1
+				if nvrCh < 0 {
+					nvrCh = 0
+				}
+				if nvrSrc, nvrErr := openOne(ctx, nvr, nvrCh, key.Stream); nvrErr == nil {
+					return nvrSrc, nil
+				}
+			}
+		}
+
+		return nil, err
+	}
+}
 
 type liveWSClientCmd struct {
 	Cmd    string `json:"cmd"`

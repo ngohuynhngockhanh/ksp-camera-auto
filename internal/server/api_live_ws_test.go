@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -299,4 +300,223 @@ func TestLiveWSEndToEndFMP4AndSwitchStream(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("expected 0 active streams after WS disconnect, got %+v", srv.liveHub.Stats())
+}
+
+func TestBuildVendorRTSPURLAllSixVendors(t *testing.T) {
+	cases := []struct {
+		name    string
+		dev     config.Device
+		ch0     int
+		stream  int
+		wantURL string
+	}{
+		{
+			name:    "dahua_main",
+			dev:     config.Device{Vendor: config.VendorDahua, Host: "192.168.1.10", Port: 37777, Username: "admin", Password: "secret"},
+			ch0:     0,
+			stream:  0,
+			wantURL: "rtsp://admin:secret@192.168.1.10:554/cam/realmonitor?channel=1&subtype=0",
+		},
+		{
+			name:    "dahua_sub_ch3",
+			dev:     config.Device{Vendor: config.VendorDahua, Host: "192.168.1.10", Port: 8888, Username: "admin", Password: "p@ss"},
+			ch0:     2,
+			stream:  1,
+			wantURL: "rtsp://admin:p%40ss@192.168.1.10:554/cam/realmonitor?channel=3&subtype=1",
+		},
+		{
+			name:    "hikvision_main",
+			dev:     config.Device{Vendor: config.VendorHikvision, Host: "192.168.1.20", Port: 80, Username: "admin", Password: "hikpw"},
+			ch0:     0,
+			stream:  0,
+			wantURL: "rtsp://admin:hikpw@192.168.1.20:554/Streaming/Channels/101",
+		},
+		{
+			name:    "hikvision_sub_ch4",
+			dev:     config.Device{Vendor: config.VendorHikvision, Host: "192.168.1.20", Port: 8000, Username: "admin", Password: "hikpw"},
+			ch0:     3,
+			stream:  1,
+			wantURL: "rtsp://admin:hikpw@192.168.1.20:554/Streaming/Channels/402",
+		},
+		{
+			name:    "tiandy_main",
+			dev:     config.Device{Vendor: config.VendorTiandy, Host: "192.168.1.30", Port: 554, Username: "admin", Password: "tdpw"},
+			ch0:     0,
+			stream:  0,
+			wantURL: "rtsp://admin:tdpw@192.168.1.30:554/cam/realmonitor?channel=1&subtype=0",
+		},
+		{
+			name:    "tiandy_sub_ch2",
+			dev:     config.Device{Vendor: config.VendorTiandy, Host: "192.168.1.30", Port: 554, Username: "admin", Password: "tdpw"},
+			ch0:     1,
+			stream:  1,
+			wantURL: "rtsp://admin:tdpw@192.168.1.30:554/cam/realmonitor?channel=2&subtype=1",
+		},
+		{
+			name:    "raysharp_main",
+			dev:     config.Device{Vendor: config.VendorRaysharp, Host: "192.168.1.40", Port: 80, Username: "admin", Password: "rspw"},
+			ch0:     0,
+			stream:  0,
+			wantURL: "rtsp://admin:rspw@192.168.1.40:554/rtsp/streaming?channel=1&subtype=0",
+		},
+		{
+			name:    "raysharp_sub_ch2",
+			dev:     config.Device{Vendor: config.VendorRaysharp, Host: "192.168.1.40", Port: 80, Username: "admin", Password: "rspw"},
+			ch0:     1,
+			stream:  1,
+			wantURL: "rtsp://admin:rspw@192.168.1.40:554/rtsp/streaming?channel=2&subtype=1",
+		},
+		{
+			name:    "xiongmai_main",
+			dev:     config.Device{Vendor: config.VendorXiongmai, Host: "192.168.1.50", Port: 34567, Username: "admin", Password: "xmpw"},
+			ch0:     0,
+			stream:  0,
+			wantURL: "rtsp://admin:xmpw@192.168.1.50:554/user=admin_password=xmpw_channel=1_stream=0.sdp?real_stream",
+		},
+		{
+			name:    "xiongmai_sub_ch2",
+			dev:     config.Device{Vendor: config.VendorXiongmai, Host: "192.168.1.50", Port: 34567, Username: "admin", Password: "xmpw"},
+			ch0:     1,
+			stream:  1,
+			wantURL: "rtsp://admin:xmpw@192.168.1.50:554/user=admin_password=xmpw_channel=2_stream=1.sdp?real_stream",
+		},
+		{
+			name:    "tvt_main",
+			dev:     config.Device{Vendor: config.VendorTVT, Host: "192.168.1.60", Port: 80, Username: "rtsp", Password: "tvtpw"},
+			ch0:     0,
+			stream:  0,
+			wantURL: "rtsp://rtsp:tvtpw@192.168.1.60:554/chID=1&streamType=main&linkType=tcp",
+		},
+		{
+			name:    "tvt_sub_ch5",
+			dev:     config.Device{Vendor: config.VendorTVT, Host: "192.168.1.60", Port: 80, Username: "rtsp", Password: "tvtpw"},
+			ch0:     4,
+			stream:  1,
+			wantURL: "rtsp://rtsp:tvtpw@192.168.1.60:554/chID=5&streamType=sub&linkType=tcp",
+		},
+		{
+			name:    "no_creds_clean_url",
+			dev:     config.Device{Vendor: config.VendorTiandy, Host: "192.168.1.31", Port: 554},
+			ch0:     0,
+			stream:  1,
+			wantURL: "rtsp://192.168.1.31:554/cam/realmonitor?channel=1&subtype=1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := buildVendorRTSPURL(tc.dev, tc.ch0, tc.stream)
+			if err != nil {
+				t.Fatalf("buildVendorRTSPURL: %v", err)
+			}
+			if got != tc.wantURL {
+				t.Fatalf("got  %q\nwant %q", got, tc.wantURL)
+			}
+		})
+	}
+
+	if _, err := buildVendorRTSPURL(config.Device{Vendor: "mystery", Host: "192.168.1.99"}, 0, 0); !errors.Is(err, livehub.ErrUnsupportedVendor) {
+		t.Fatalf("unknown vendor: got %v, want ErrUnsupportedVendor", err)
+	}
+}
+
+func TestMultiVendorSourceFactoryDispatchAndDahuaRTSPFallback(t *testing.T) {
+	t.Setenv("KSPCAM_KEY", t.Name()+"-key")
+	inv, err := config.LoadInventory(filepath.Join(t.TempDir(), "cameras.yaml"))
+	if err != nil {
+		t.Fatalf("LoadInventory: %v", err)
+	}
+	devices := []config.Device{
+		{ID: "cam-dh", Host: "192.168.1.10", Port: 37777, Vendor: config.VendorDahua, Username: "admin", Password: "dh"},
+		{ID: "cam-hik", Host: "192.168.1.20", Port: 80, Vendor: config.VendorHikvision, Username: "admin", Password: "hik"},
+		{ID: "cam-td", Host: "192.168.1.30", Port: 554, Vendor: config.VendorTiandy, Username: "admin", Password: "td"},
+		{ID: "cam-rs", Host: "192.168.1.40", Port: 80, Vendor: config.VendorRaysharp, Username: "admin", Password: "rs"},
+		{ID: "cam-xm", Host: "192.168.1.50", Port: 34567, Vendor: config.VendorXiongmai, Username: "admin", Password: "xm"},
+		{ID: "cam-tvt", Host: "192.168.1.60", Port: 80, Vendor: config.VendorTVT, Username: "rtsp", Password: "tvt", NVRChannel: 4},
+	}
+	for _, d := range devices {
+		if err := inv.Upsert(d); err != nil {
+			t.Fatalf("Upsert %s: %v", d.ID, err)
+		}
+	}
+
+	// 1. Dahua primary DVRIP succeeds -> RTSP must NOT be called.
+	var dahuaCalls, rtspCalls int
+	var lastRTSPURL string
+	dvripMock := newWSMockSource()
+	rtspMock := newWSMockSource()
+
+	factoryOK := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, nil, liveSourceOpeners{
+		openDahua: func(ctx context.Context, dev config.Device, ch, stream int, opts dahua.DialOptions) (livehub.StreamSource, error) {
+			dahuaCalls++
+			return dvripMock, nil
+		},
+		openRTSP: func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+			rtspCalls++
+			lastRTSPURL = rawURL
+			return rtspMock, nil
+		},
+	})
+
+	src, err := factoryOK(context.Background(), livehub.StreamKey{DeviceID: "cam-dh", Channel: 0, Stream: 1})
+	if err != nil || src != dvripMock {
+		t.Fatalf("Dahua primary: src=%v err=%v", src, err)
+	}
+	if dahuaCalls != 1 || rtspCalls != 0 {
+		t.Fatalf("expected dahua=1 rtsp=0 when DVRIP succeeds, got dahua=%d rtsp=%d", dahuaCalls, rtspCalls)
+	}
+
+	// 2. Dahua DVRIP fails -> MUST automatically fall back to Dahua RTSP!
+	dahuaCalls, rtspCalls = 0, 0
+	lastRTSPURL = ""
+	factoryFallback := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, nil, liveSourceOpeners{
+		openDahua: func(ctx context.Context, dev config.Device, ch, stream int, opts dahua.DialOptions) (livehub.StreamSource, error) {
+			dahuaCalls++
+			return nil, dahua.ErrDialUnreachable
+		},
+		openRTSP: func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+			rtspCalls++
+			lastRTSPURL = rawURL
+			return rtspMock, nil
+		},
+	})
+
+	src, err = factoryFallback(context.Background(), livehub.StreamKey{DeviceID: "cam-dh", Channel: 0, Stream: 1})
+	if err != nil || src != rtspMock {
+		t.Fatalf("Dahua DVRIP-fail -> RTSP fallback failed: src=%v err=%v", src, err)
+	}
+	wantDahuaRTSP := "rtsp://admin:dh@192.168.1.10:554/cam/realmonitor?channel=1&subtype=1"
+	if dahuaCalls != 1 || rtspCalls != 1 || lastRTSPURL != wantDahuaRTSP {
+		t.Fatalf("fallback mismatch: dahua=%d rtsp=%d url=%q want=%q", dahuaCalls, rtspCalls, lastRTSPURL, wantDahuaRTSP)
+	}
+
+	// 3. All 5 non-Dahua vendors bypass DVRIP and dial RTSP with exact verified URLs.
+	nonDahua := []struct {
+		id      string
+		stream  int
+		wantURL string
+	}{
+		{"cam-hik", 1, "rtsp://admin:hik@192.168.1.20:554/Streaming/Channels/102"},
+		{"cam-hik", 0, "rtsp://admin:hik@192.168.1.20:554/Streaming/Channels/101"},
+		{"cam-td", 1, "rtsp://admin:td@192.168.1.30:554/cam/realmonitor?channel=1&subtype=1"},
+		{"cam-rs", 0, "rtsp://admin:rs@192.168.1.40:554/rtsp/streaming?channel=1&subtype=0"},
+		{"cam-xm", 1, "rtsp://admin:xm@192.168.1.50:554/user=admin_password=xm_channel=1_stream=1.sdp?real_stream"},
+		{"cam-tvt", 1, "rtsp://rtsp:tvt@192.168.1.60:554/chID=4&streamType=sub&linkType=tcp"}, // honors NVRChannel=4!
+	}
+	for _, tc := range nonDahua {
+		dahuaCalls, rtspCalls = 0, 0
+		lastRTSPURL = ""
+		src, err := factoryFallback(context.Background(), livehub.StreamKey{DeviceID: tc.id, Channel: 0, Stream: tc.stream})
+		if err != nil || src != rtspMock {
+			t.Fatalf("%s stream=%d failed: err=%v", tc.id, tc.stream, err)
+		}
+		if dahuaCalls != 0 || rtspCalls != 1 || lastRTSPURL != tc.wantURL {
+			t.Fatalf("%s stream=%d: dahua=%d rtsp=%d url=%q want=%q", tc.id, tc.stream, dahuaCalls, rtspCalls, lastRTSPURL, tc.wantURL)
+		}
+	}
+
+	// 4. Missing device returns ErrDeviceNotFound.
+	if _, err := factoryFallback(context.Background(), livehub.StreamKey{DeviceID: "nope"}); !errors.Is(err, livehub.ErrDeviceNotFound) {
+		t.Fatalf("missing device: got %v, want ErrDeviceNotFound", err)
+	}
 }

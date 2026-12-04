@@ -10,15 +10,20 @@ import { buildApiUrl } from '../core/url.js';
 import { createLivePlayer, supportsWebCodecs } from './live-player.js';
 
 const TRANSPARENT_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-export const LIVE_VENDORS = new Set(['dahua', 'tiandy']);
-export const WS_LIVE_VENDORS = new Set(['dahua']);
+export const MJPEG_FALLBACK_VENDORS = new Set(['dahua', 'tiandy']);
+export const LIVE_VENDORS = MJPEG_FALLBACK_VENDORS;
+export const WS_LIVE_VENDORS = new Set(['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt']);
 
 export function supportsLiveMjpeg(vendor) {
-  return LIVE_VENDORS.has(String(vendor || '').toLowerCase());
+  return MJPEG_FALLBACK_VENDORS.has(String(vendor || '').toLowerCase());
 }
 
 export function supportsLiveWs(vendor) {
   return WS_LIVE_VENDORS.has(String(vendor || '').toLowerCase());
+}
+
+export function supportsLive(vendor) {
+  return supportsLiveWs(vendor) || supportsLiveMjpeg(vendor);
 }
 
 export function createLivePreview(els, source) {
@@ -131,8 +136,29 @@ export function createLivePreview(els, source) {
       showWsToolbar(true);
       tick();
     },
-    onFallback() {
-      startMjpegFallback();
+    onFallback(reason) {
+      const src = source();
+      if (src && (!src.vendor || supportsLiveMjpeg(src.vendor))) {
+        startMjpegFallback();
+        return;
+      }
+      // Non-MJPEG vendors (hikvision, raysharp, xiongmai, tvt): never hit /api/live;
+      // stop cleanly and display an actionable Vietnamese status message.
+      ctrl.stop();
+      if (els.status) {
+        const msgMap = {
+          no_mse: 'Trình duyệt không hỗ trợ phát trực tiếp WebSocket (MSE) — vui lòng dùng ảnh chụp Snapshot.',
+          no_mse_or_webcodecs: 'Trình duyệt không hỗ trợ phát trực tiếp WebSocket (MSE/WebCodecs) — vui lòng dùng ảnh chụp Snapshot.',
+          unsupported_codec: 'Trình duyệt không hỗ trợ giải mã định dạng video của camera này — thử chuyển sang H.264 hoặc dùng ảnh chụp Snapshot.',
+          unsupported_webcodecs: 'Trình duyệt không hỗ trợ WebCodecs cho luồng này — hãy tắt chế độ Siêu nhanh và thử lại.',
+          connect_timeout: 'Hết thời gian chờ kết nối trực tiếp RTSP/WebSocket — kiểm tra camera và cổng RTSP 554.',
+          channel_offline: 'Kênh camera đang ngoại tuyến.',
+          no_permission: 'Tài khoản camera không có quyền xem trực tiếp RTSP.',
+          too_many_streams: 'Máy chủ đang đạt giới hạn số luồng trực tiếp đồng thời — vui lòng đóng bớt luồng khác.',
+          too_many_viewers: 'Đã đạt giới hạn số người xem trực tiếp đồng thời.',
+        };
+        els.status.textContent = msgMap[reason] || 'Không thể mở luồng trực tiếp WebSocket/RTSP — vui lòng kiểm tra kết nối camera hoặc dùng ảnh chụp Snapshot.';
+      }
     },
     onEnded(reason) {
       ctrl.stop();
@@ -186,7 +212,7 @@ export function createLivePreview(els, source) {
     start() {
       const src = source();
       if (!src) return;
-      if (src.vendor && !supportsLiveMjpeg(src.vendor) && !supportsLiveWs(src.vendor)) {
+      if (src.vendor && !supportsLive(src.vendor)) {
         if (els.status) els.status.textContent = `Hãng ${src.vendor} chỉ hỗ trợ Snapshot (không hỗ trợ xem trực tiếp).`;
         return;
       }
