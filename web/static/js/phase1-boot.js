@@ -36,6 +36,7 @@ import {
 import { initResultsView, renderResults } from './views/cameras-results.js';
 import { initFirmwareView } from './views/firmware.js';
 import { initNvrView, renderNvrList } from './views/nvr.js';
+import { reviewOnShow } from './views/review.js';
 
 const SIDEBAR_COLLAPSED_KEY = 'kspcam_sidebar_collapsed';
 
@@ -80,6 +81,7 @@ window.__kspBulk = {
 window.__kspNvr = {
   render: renderNvrList,
 };
+window.reviewOnShow = reviewOnShow;
 
 function syncFromBootState() {
   const b = window.__kspBootState;
@@ -101,6 +103,10 @@ function boot() {
   initFirmwareView();
   initNvrView();
   syncFromBootState();
+  const h = (location.hash || '').replace(/^#/, '');
+  if (h === 'review' || h.startsWith('review/') || document.getElementById('view-review')?.classList.contains('active')) {
+    reviewOnShow();
+  }
 
   const savedCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
   syncSidebarCollapse(savedCollapsed);

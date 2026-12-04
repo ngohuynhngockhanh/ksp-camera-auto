@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="css/components.css">
 <link rel="stylesheet" href="css/views/cameras.css">
 <link rel="stylesheet" href="css/views/camera-detail.css">
-<link rel="stylesheet" href="vis-timeline-graph2d.min.css">
+<link rel="stylesheet" href="css/views/review.css">
 <link rel="stylesheet" href="style.css">
 <link rel="modulepreload" href="js/core/url.js">
 <link rel="modulepreload" href="js/core/api.js">
@@ -862,41 +862,52 @@
 
         <!-- Xem lại video (timeline review) -->
         <section class="view" id="view-review" data-view="review">
-          <!-- Hai nhóm có nhãn thay cho ba thanh công cụ phẳng: chọn nguồn
-               trước, rồi mới tới điều khiển phát/cắt bên dưới khung hình. -->
+          <!-- Nguồn camera + chọn khung giờ nhanh luôn hiện trên cả desktop và mobile;
+               trên mobile video stage được đảo lên đầu bằng CSS flex order: -1. -->
           <fieldset class="review-group" data-testid="review-source">
             <legend>Nguồn</legend>
-            <div class="review-toolbar">
-              <div class="field field-sm"><label for="rv-cam">Camera</label><select id="rv-cam" data-testid="review-camera"></select></div>
-              <div class="field field-sm rv-channel-field"><label for="rv-channel">Kênh</label><input id="rv-channel" type="number" min="0" value="0"></div>
-              <div class="field field-sm"><label for="rv-date">Ngày</label><input type="date" id="rv-date"></div>
-              <button class="btn btn-sm btn-secondary" type="button" id="rv-load-day">Xem cả ngày</button>
-              <span class="rv-days muted" id="rv-days"></span>
+            <div class="rv-source-primary">
+              <div class="field field-sm rv-cam-field"><label for="rv-cam">Camera</label><select id="rv-cam" data-testid="review-camera"></select></div>
+              <div class="rv-source-actions">
+                <button class="btn btn-sm btn-ghost" type="button" id="rv-reload">Tải clip mới</button>
+                <button class="btn btn-sm btn-ghost" type="button" id="rv-split5-btn">Chia 5 phút</button>
+                <button class="btn btn-sm btn-ghost" type="button" id="rv-copy-link">Sao chép link</button>
+              </div>
             </div>
-            <div class="review-toolbar rv-picker">
-              <div class="field field-sm"><label for="rv-from">Từ</label><input type="datetime-local" id="rv-from"></div>
-              <div class="field field-sm"><label for="rv-to">đến</label><input type="datetime-local" id="rv-to"></div>
-              <button class="btn btn-sm" type="button" id="rv-load-range">Xem khoảng này</button>
-              <button class="btn btn-sm btn-secondary" type="button" id="rv-split5-btn">Chia 5 phút</button>
-              <button class="btn btn-sm btn-secondary" type="button" id="rv-reload">Tải clip mới</button>
-              <button class="btn btn-sm btn-secondary" type="button" id="rv-copy-link">Sao chép link camera</button>
-            </div>
-            <div class="rv-quick" id="rv-quick"></div>
+            <div class="rv-quick pill-tabs" id="rv-quick"></div>
+            <details class="rv-advanced" id="rv-advanced">
+              <summary class="rv-advanced-toggle">📅 Chọn ngày, khoảng giờ &amp; kênh</summary>
+              <div class="rv-advanced-body">
+                <div class="rv-advanced-row">
+                  <div class="field field-sm rv-channel-field"><label for="rv-channel">Kênh</label><input id="rv-channel" type="number" min="0" value="0"></div>
+                  <div class="field field-sm"><label for="rv-date">Ngày</label><input type="date" id="rv-date"></div>
+                  <button class="btn btn-sm btn-ghost" type="button" id="rv-load-day">Xem cả ngày</button>
+                </div>
+                <div class="rv-days muted" id="rv-days"></div>
+                <div class="rv-advanced-row rv-picker">
+                  <div class="field field-sm"><label for="rv-from">Từ</label><input type="datetime-local" id="rv-from"></div>
+                  <div class="field field-sm"><label for="rv-to">đến</label><input type="datetime-local" id="rv-to"></div>
+                  <button class="btn btn-sm" type="button" id="rv-load-range">Xem khoảng này</button>
+                </div>
+              </div>
+            </details>
           </fieldset>
-          <div class="rv-quick" id="rv-split5-list" hidden></div>
+
           <div class="review-stage">
             <div class="review-video-wrap">
-              <video id="rv-video" controls playsinline preload="metadata" poster="/logo.png"></video>
+              <video id="rv-video" controls playsinline preload="metadata" poster="logo.png"></video>
               <p id="rv-hevc-hint" class="msg err" hidden>Không phát được video trong trình duyệt. Có thể codec H.265 không được hỗ trợ hoặc cổng RTSP của đầu ghi đang đóng. Timeline vẫn đọc được; hãy dùng nút tải file gốc và mở bằng VLC.</p>
             </div>
             <div id="rv-timeline"></div>
-            <div class="review-markers-hint muted">Kéo <b class="marker-start">▮ xanh</b> và <b class="marker-end">▮ vàng</b> trên timeline để chọn đoạn cắt · <b class="marker-play">▮ đỏ</b> = vị trí phát</div>
+            <div class="review-markers-hint muted">Kéo <b class="marker-start">◧ Đầu (xanh)</b> và <b class="marker-end">Cuối ◨ (vàng)</b> để chọn đoạn cắt · <b class="marker-play">▶ Đỏ</b> = vị trí phát · Chụm 2 ngón hoặc bấm +/− để thu phóng</div>
             <div class="review-controls">
               <button class="btn" type="button" id="rv-play" data-testid="review-play">▶ Phát</button>
-              <button class="btn btn-secondary" type="button" data-seek="-10" aria-label="Lùi 10 giây">-10s</button>
-              <button class="btn btn-secondary" type="button" data-seek="-5" aria-label="Lùi 5 giây">-5s</button>
-              <button class="btn btn-secondary" type="button" data-seek="5" aria-label="Tiến 5 giây">+5s</button>
-              <button class="btn btn-secondary" type="button" data-seek="10" aria-label="Tiến 10 giây">+10s</button>
+              <div class="rv-seek-group">
+                <button class="btn btn-ghost" type="button" data-seek="-10" aria-label="Lùi 10 giây">-10s</button>
+                <button class="btn btn-ghost" type="button" data-seek="-5" aria-label="Lùi 5 giây">-5s</button>
+                <button class="btn btn-ghost" type="button" data-seek="5" aria-label="Tiến 5 giây">+5s</button>
+                <button class="btn btn-ghost" type="button" data-seek="10" aria-label="Tiến 10 giây">+10s</button>
+              </div>
               <div class="field field-sm rv-speed-field">
                 <label for="rv-speed">Tốc độ</label>
                 <select id="rv-speed" data-testid="review-speed">
@@ -910,13 +921,38 @@
               </div>
               <label class="checkbox-row rv-auto-row"><input type="checkbox" id="rv-auto" checked> Tự phát đoạn kế</label>
             </div>
+            <div class="rv-quick" id="rv-split5-list" hidden></div>
             <div class="review-cut">
-              <span class="muted">Đoạn đã chọn: <b id="rv-range">—</b></span>
-              <div class="field field-sm"><label for="rv-cut-from">Cắt từ</label><input type="datetime-local" id="rv-cut-from" step="1"></div>
-              <div class="field field-sm"><label for="rv-cut-to">đến</label><input type="datetime-local" id="rv-cut-to" step="1"></div>
-              <button class="btn btn-primary" type="button" id="rv-download">⬇ Tải MP4 (nhanh)</button>
-              <button class="btn btn-secondary" type="button" id="rv-download-dav">Tải gốc</button>
-              <button class="btn btn-secondary" type="button" id="rv-qr">QR tải về ĐT</button>
+              <div class="rv-cut-summary muted">Đoạn đã chọn: <b id="rv-range" class="tabular-nums">—</b></div>
+              <div class="rv-cut-grid">
+                <div class="rv-cut-card" data-cut="start" data-testid="cut-start-group">
+                  <div class="field field-sm"><label for="rv-cut-from">◧ Cắt từ (Đầu)</label><input type="datetime-local" id="rv-cut-from" step="1"></div>
+                  <div class="rv-nudge-row">
+                    <button class="btn btn-sm btn-ghost rv-nudge-btn" type="button" data-nudge-target="cutStart" data-nudge-sec="-30" aria-label="Điểm đầu -30s">-30s</button>
+                    <button class="btn btn-sm btn-ghost rv-nudge-btn" type="button" data-nudge-target="cutStart" data-nudge-sec="-5" aria-label="Điểm đầu -5s">-5s</button>
+                    <button class="btn btn-sm btn-ghost rv-nudge-btn" type="button" data-nudge-target="cutStart" data-nudge-sec="-1" aria-label="Điểm đầu -1s">-1s</button>
+                    <button class="btn btn-sm btn-ghost rv-nudge-btn" type="button" data-nudge-target="cutStart" data-nudge-sec="1" aria-label="Điểm đầu +1s">+1s</button>
+                    <button class="btn btn-sm btn-ghost rv-nudge-btn" type="button" data-nudge-target="cutStart" data-nudge-sec="5" aria-label="Điểm đầu +5s">+5s</button>
+                    <button class="btn btn-sm btn-ghost rv-nudge-btn" type="button" data-nudge-target="cutStart" data-nudge-sec="30" aria-label="Điểm đầu +30s">+30s</button>
+                  </div>
+                </div>
+                <div class="rv-cut-card" data-cut="end" data-testid="cut-end-group">
+                  <div class="field field-sm"><label for="rv-cut-to">Cắt đến (Cuối) ◨</label><input type="datetime-local" id="rv-cut-to" step="1"></div>
+                  <div class="rv-nudge-row">
+                    <button class="btn btn-sm btn-ghost rv-nudge-btn" type="button" data-nudge-target="cutEnd" data-nudge-sec="-30" aria-label="Điểm cuối -30s">-30s</button>
+                    <button class="btn btn-sm btn-ghost rv-nudge-btn" type="button" data-nudge-target="cutEnd" data-nudge-sec="-5" aria-label="Điểm cuối -5s">-5s</button>
+                    <button class="btn btn-sm btn-ghost rv-nudge-btn" type="button" data-nudge-target="cutEnd" data-nudge-sec="-1" aria-label="Điểm cuối -1s">-1s</button>
+                    <button class="btn btn-sm btn-ghost rv-nudge-btn" type="button" data-nudge-target="cutEnd" data-nudge-sec="1" aria-label="Điểm cuối +1s">+1s</button>
+                    <button class="btn btn-sm btn-ghost rv-nudge-btn" type="button" data-nudge-target="cutEnd" data-nudge-sec="5" aria-label="Điểm cuối +5s">+5s</button>
+                    <button class="btn btn-sm btn-ghost rv-nudge-btn" type="button" data-nudge-target="cutEnd" data-nudge-sec="30" aria-label="Điểm cuối +30s">+30s</button>
+                  </div>
+                </div>
+              </div>
+              <div class="rv-export-actions">
+                <button class="btn btn-primary" type="button" id="rv-download">⬇ Tải MP4 (nhanh)</button>
+                <button class="btn btn-ghost" type="button" id="rv-download-dav">Tải gốc</button>
+                <button class="btn btn-ghost" type="button" id="rv-qr">QR tải về ĐT</button>
+              </div>
             </div>
             <div class="rv-prog" id="rv-prog" hidden>
               <div class="rv-prog-track"><div class="rv-prog-bar" id="rv-prog-bar"></div></div>
@@ -924,8 +960,22 @@
             </div>
             <div class="msg" id="rv-msg"></div>
           </div>
-          <dialog id="rv-qr-modal" class="rv-qr-modal" data-testid="review-qr">
-            <div class="rv-qr-box"><div id="rv-qr-canvas"></div><p class="muted">Quét QR bằng điện thoại để tải đoạn đã chọn</p><a id="rv-qr-link" href="#" target="_blank" rel="noopener" class="rv-qr-link"></a><button class="btn btn-secondary" type="button" id="rv-qr-close">Đóng</button></div>
+          <dialog id="rv-qr-modal" class="sheet-dialog rv-qr-modal" data-size="sm" data-mobile-sheet="true" data-testid="review-qr">
+            <div class="sheet-shell">
+              <div class="sheet-handle"></div>
+              <div class="sheet-header">
+                <h3>QR tải về điện thoại</h3>
+                <button class="btn-icon btn-ghost" type="button" onclick="this.closest('dialog').close()" aria-label="Đóng">✕</button>
+              </div>
+              <div class="sheet-body rv-qr-sheet-body">
+                <div class="rv-qr-canvas-wrap"><div id="rv-qr-canvas"></div></div>
+                <p class="muted">Quét QR bằng điện thoại để tải đoạn MP4 đã chọn (tối đa 20 phút)</p>
+                <a id="rv-qr-link" href="#" target="_blank" rel="noopener" class="rv-qr-link"></a>
+              </div>
+              <div class="sheet-footer">
+                <button class="btn btn-ghost" type="button" id="rv-qr-close">Đóng</button>
+              </div>
+            </div>
           </dialog>
         </section>
 
@@ -1960,8 +2010,6 @@
   <script src="scheduler.js"></script>
   <script src="redbida.js"></script>
   <script src="help.js"></script>
-  <script src="vis-timeline-graph2d.min.js"></script>
   <script src="qrcode.min.js"></script>
-  <script src="review.js"></script>
 </body>
 </html>

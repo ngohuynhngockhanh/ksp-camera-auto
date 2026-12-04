@@ -153,11 +153,11 @@ func TestAllStaticAssetsLoadable(t *testing.T) {
 		"redbida.js",
 		"app.js",
 		"ui-core.js",
-		"review.js",
+		"js/components/timeline-scrubber.js",
+		"js/views/review.js",
+		"css/views/review.css",
 		"help.js",
 		"qrcode.min.js",
-		"vis-timeline-graph2d.min.js",
-		"vis-timeline-graph2d.min.css",
 	}
 
 	for _, file := range requiredFiles {
