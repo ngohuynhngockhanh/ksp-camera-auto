@@ -98,6 +98,7 @@
     const colorSelect = document.getElementById('sched-form-daynight-color');
     const lightSelect = document.getElementById('sched-form-daynight-light');
     const chanInput = document.getElementById('sched-form-channel');
+    const enabledInput = document.getElementById('sched-form-enabled');
     const msgEl = document.getElementById('sched-form-msg');
     const dayCheckboxes = document.querySelectorAll('#sched-form-days input[type="checkbox"]');
 
@@ -181,6 +182,7 @@
     const colorSelect = document.getElementById('sched-form-daynight-color');
     const lightSelect = document.getElementById('sched-form-daynight-light');
     const chanInput = document.getElementById('sched-form-channel');
+    const enabledInput = document.getElementById('sched-form-enabled');
     const submitBtn = document.getElementById('sched-modal-submit');
     const msgEl = document.getElementById('sched-form-msg');
 
@@ -244,7 +246,7 @@
       payload.id = idInput.value.trim();
     }
 
-    btnBusy(submitBtn, true, 'Đang lưu...');
+    setBusy(submitBtn, true, 'Đang lưu...');
     if (msgEl) { msgEl.className = 'msg'; msgEl.textContent = ''; }
 
     try {
@@ -263,7 +265,7 @@
       }
       showToast('Lỗi lưu lịch trình: ' + err.message, 'err');
     } finally {
-      btnBusy(submitBtn, false);
+      setBusy(submitBtn, false);
     }
   }
 
@@ -284,9 +286,9 @@
     const refreshBtn = document.getElementById('scheduler-refresh-btn');
     if (refreshBtn) {
       refreshBtn.addEventListener('click', async () => {
-        btnBusy(refreshBtn, true, 'Đang tải...');
+        setBusy(refreshBtn, true, 'Đang tải...');
         await renderSchedulerPanel(true);
-        btnBusy(refreshBtn, false);
+        setBusy(refreshBtn, false);
         showToast('Đã làm mới dữ liệu lịch trình.', 'ok');
       });
     }
@@ -295,7 +297,8 @@
     const clearHistBtn = document.getElementById('scheduler-clear-history-btn');
     if (clearHistBtn) {
       clearHistBtn.addEventListener('click', async () => {
-        if (!confirm('Bạn có chắc muốn xóa toàn bộ nhật ký lịch sử thực thi?')) return;
+        const ok = await showConfirm('Xóa lịch sử', 'Bạn có chắc muốn xóa toàn bộ nhật ký lịch sử thực thi?', { okLabel: 'Xóa', danger: true });
+        if (!ok) return;
         try {
           await api('/api/scheduler/history', { method: 'DELETE' });
           showToast('Đã xóa nhật ký lịch sử.', 'ok');
@@ -501,7 +504,7 @@
           jobsTbody.querySelectorAll('.sched-btn-run').forEach(btn => {
             btn.addEventListener('click', async () => {
               const id = btn.dataset.id;
-              btnBusy(btn, true, 'Đang chạy...');
+              setBusy(btn, true, 'Đang chạy...');
               try {
                 const res = await api('/api/scheduler/jobs/run', {
                   method: 'POST',
@@ -516,7 +519,7 @@
                 await renderSchedulerPanel(true);
               } catch (err) {
                 showToast('Lỗi khi chạy tác vụ: ' + err.message, 'err');
-                btnBusy(btn, false);
+                setBusy(btn, false);
               }
             });
           });
@@ -534,7 +537,8 @@
               const id = btn.dataset.id;
               const job = cachedJobs.find(j => j.id === id);
               const jobName = job ? (job.name || job.id) : id;
-              if (!confirm(`Bạn có chắc muốn xóa lịch trình "${jobName}"?`)) return;
+              const ok = await showConfirm('Xóa lịch trình', `Bạn có chắc muốn xóa lịch trình "${jobName}"?`, { okLabel: 'Xóa', danger: true });
+              if (!ok) return;
 
               btn.disabled = true;
               try {

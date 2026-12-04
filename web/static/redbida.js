@@ -333,8 +333,8 @@ const GOLDEN_STANDARD_RULES = [
     label: 'Logo Header (logo_header)',
     desc: 'URL hoặc data URL hình ảnh hợp lệ',
     group: 'Branding / Logo',
-    check: (val) => typeof val === 'string' && (val.startsWith('http://') || val.startsWith('https://') || val.startsWith('data:image/') || val.startsWith('/')),
-    fix: () => 'https://vnmap-backend.inut.vn/uploads/bidalive_efd101c4e6.png',
+    check: (val) => typeof val === 'string' && (val.startsWith('http://') || val.startsWith('https://') || val.startsWith('data:image/') || val.startsWith('/') || val === 'logo.png'),
+    fix: () => '/logo.png',
   },
   {
     key: 'logo_header_text',
@@ -958,7 +958,7 @@ function redbidaUpdateLiveCanvas(title, bg, logoUrl, slogan, hashtagsStr) {
   const subEl = document.getElementById('redbida-canvas-sub') || preview.querySelector('.redbida-preview-sub');
   if (subEl) subEl.textContent = effSlogan;
 
-  const effLogo = logoUrl || getEffectiveValue('logo_header') || 'https://vnmap-backend.inut.vn/uploads/bidalive_efd101c4e6.png';
+  const effLogo = logoUrl || getEffectiveValue('logo_header') || 'logo.png';
   const logoEl = document.getElementById('redbida-canvas-logo') || preview.querySelector('.redbida-canvas-logo-img');
   if (logoEl && effLogo) logoEl.src = effLogo;
 
@@ -1086,7 +1086,7 @@ function redbidaGeneratePreset() {
     hls_using_go2rtc_livestream: true,
     hls_using_go2rtc_tiktok: true,
     ui_scoreboard: true,
-    logo_header: 'https://vnmap-backend.inut.vn/uploads/bidalive_efd101c4e6.png',
+    logo_header: '/logo.png',
     logo_header_text: 'Billiard Live - Tải clip bàn bida và livestream',
     button_generate_go2rtc_stream: true,
     api_count: 0,
@@ -1626,11 +1626,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  redbidaInitSwatches();
-  redbidaInitPresetInputs();
-  redbidaInitPillarButtons();
-  redbidaInitToggles();
-  redbidaInit20TabEditor();
-  redbidaAuditGoldenStandard();
-  redbidaUpdateLiveCanvas();
+  // Guard heavy 20-tab / audit DOM work when running as viewer or when RedBida is disabled
+  const checkEnabledAndInit = () => {
+    if (document.body.classList.contains('role-viewer')) return;
+    redbidaInitSwatches();
+    redbidaInitPresetInputs();
+    redbidaInitPillarButtons();
+    redbidaInitToggles();
+    redbidaInit20TabEditor();
+    redbidaAuditGoldenStandard();
+    redbidaUpdateLiveCanvas();
+  };
+  checkEnabledAndInit();
 });

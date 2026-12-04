@@ -256,6 +256,7 @@ function renderCameraTask() {
     else el.removeAttribute('aria-current');
   });
   if (detail) { openCameraDetail(detail); return; }
+  closeCameraDetail();
   if (task === 'bulk') renderBulkSelection();
   if (task === 'nvr') renderNvrList();
   if (task === 'anti-a') renderAntiAPanel();
@@ -267,7 +268,10 @@ function renderCameraTask() {
 function setRoute() {
   if (resolveLegacyHash()) return;
   let hash = currentHash();
-  if (hash !== 'cameras' && typeof stopTrafficStream === 'function') stopTrafficStream();
+  if (hash !== 'cameras') {
+    closeCameraDetail();
+    if (typeof stopTrafficStream === 'function') stopTrafficStream();
+  }
   // A viewer is locked to the review view — bounce any other route back.
   if (appRole === 'viewer' && hash !== 'review') { location.hash = '#review'; return; }
   if (!appRedbidaEnabled && hash === 'redbida') { location.hash = '#dashboard'; return; }
@@ -961,7 +965,8 @@ async function handleCameraAction(action, id, btn) {
     return;
   }
   if (action === 'quick-snap') {
-    const snapUrl = `/api/snapshot?id=${encodeURIComponent(id)}&channel=0&stream=0&timeoutSeconds=${timeoutSec()}&_r=${Date.now()}`;
+    lightboxIdx = null;
+    const snapUrl = `api/snapshot?id=${encodeURIComponent(id)}&channel=0&stream=0&timeoutSeconds=${timeoutSec()}&_r=${Date.now()}`;
     const lb = document.getElementById('lightbox-dialog');
     const img = document.getElementById('lightbox-img');
     const lbl = document.getElementById('lightbox-label');
@@ -1553,7 +1558,7 @@ function startInlineRename(cell, id) {
         method: 'POST',
         body: JSON.stringify({
           id: c.id, name: newName, host: c.host, port: c.port,
-          vendor: c.vendor, username: c.username, password: '',
+          vendor: c.vendor, username: c.username, password: '', isNvr: !!c.isNvr,
         }),
       });
       showToast('Đã đổi tên.', 'ok');
@@ -2485,7 +2490,7 @@ async function openCameraDetail(sel) {
     document.getElementById('detail-name').textContent = cam.name || cam.host;
     document.getElementById('detail-meta').textContent =
       `${cam.host}:${cam.port} · ${cam.vendor}${cam.isNvr ? ' · đầu ghi' : ''}`;
-    ['ce-msg', 'ce-picture-msg', 'ce-vid-msg', 'ce-aud-msg', 'ce-net-msg', 'ce-ptz-msg']
+    ['ce-msg', 'ce-picture-msg', 'ce-vid-msg', 'ce-aud-msg', 'net-msg', 'ce-ptz-msg', 'ce-ai-msg']
       .forEach(id => { const el = document.getElementById(id); if (el) { el.textContent = ''; el.className = 'msg'; } });
     ['ce-picture-body', 'ce-picture-lite-body', 'ce-vid-body', 'ce-aud-body', 'ce-osd-fields']
       .forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
@@ -2501,6 +2506,8 @@ async function openCameraDetail(sel) {
 }
 
 function closeCameraDetail() {
+  clearTimeout(deviceTimeRefreshTimer);
+  deviceTimeRefreshTimer = null;
   if (!channelEditTile) return;
   detailLive.stop();
   channelEditTile = null;
@@ -3147,7 +3154,7 @@ async function checkPasswordBackup() {
   const hint = document.getElementById('pw-backup-hint');
   if (!restoreBtn) return;
   try {
-    const res = await apiGet('/api/password/backup');
+    const res = await api('/api/password/backup');
     if (res && res.hasBackup) {
       restoreBtn.style.display = 'inline-flex';
       if (hint) hint.textContent = `Bản sao lưu gần nhất: ${res.timestamp} (${res.count} camera).`;
@@ -4406,7 +4413,7 @@ function wireTrafficInspector() {
     const detail = currentDetail();
     let searchIP = '';
     if (detail && detail.id) {
-      const dev = findCamera(detail.id);
+      const dev = cameras.find(c => c.id === detail.id);
       if (dev && dev.host) searchIP = dev.host;
     }
     location.hash = '#cameras/traffic';
