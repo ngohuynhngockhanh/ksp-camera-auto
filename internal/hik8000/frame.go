@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -67,6 +68,19 @@ const (
 	CmdGetHDCfg uint32 = 0x00111050
 	CmdSetHDCfg uint32 = 0x00111051
 
+	CmdGetNetCfgV30 uint32 = 0x00110000
+	CmdSetNetCfgV30 uint32 = 0x00110001
+	CmdGetNetCfgV50 uint32 = 0x00110002
+	CmdSetNetCfgV50 uint32 = 0x00110003
+
+	CmdGetAPInfoList uint32 = 0x00020140
+	CmdGetWiFiCfg    uint32 = 0x00020141
+	CmdSetWiFiCfg    uint32 = 0x00020142
+	CmdGetWiFiStatus uint32 = 0x00020145
+
+	CmdGetRTSPCfg uint32 = 0x00020C02
+	CmdSetRTSPCfg uint32 = 0x00020C03
+
 	CmdMakeKeyFrameMain uint32 = 0x00090100
 	CmdMakeKeyFrameSub  uint32 = 0x00090101
 
@@ -79,17 +93,18 @@ const (
 
 // Sentinel errors returned by Client operations.
 var (
-	ErrDialUnreachable = errors.New("hik8000: connection unreachable")
-	ErrAuthFailed      = errors.New("hik8000: authentication failed")
-	ErrUserLocked      = errors.New("hik8000: user account locked")
-	ErrNoPermission    = errors.New("hik8000: insufficient privilege or operation not permitted")
-	ErrUnsupported     = errors.New("hik8000: command or feature unsupported")
-	ErrSessionExpired  = errors.New("hik8000: session expired or user does not exist")
-	ErrChannelError    = errors.New("hik8000: invalid channel number")
-	ErrNoDisk          = errors.New("hik8000: no disk or SD card")
-	ErrOverMaxLink     = errors.New("hik8000: max client links exceeded")
-	ErrClientClosed    = errors.New("hik8000: client is closed")
-	ErrEncryptedStream = errors.New("hik8000: stream is AES encrypted and no decryption key was provided")
+	ErrDialUnreachable             = errors.New("hik8000: connection unreachable")
+	ErrAuthFailed                  = errors.New("hik8000: authentication failed")
+	ErrUserLocked                  = errors.New("hik8000: user account locked")
+	ErrNoPermission                = errors.New("hik8000: insufficient privilege or operation not permitted")
+	ErrUnsupported                 = errors.New("hik8000: command or feature unsupported")
+	ErrSessionExpired              = errors.New("hik8000: session expired or user does not exist")
+	ErrChannelError                = errors.New("hik8000: invalid channel number")
+	ErrNoDisk                      = errors.New("hik8000: no disk or SD card")
+	ErrOverMaxLink                 = errors.New("hik8000: max client links exceeded")
+	ErrClientClosed                = errors.New("hik8000: client is closed")
+	ErrEncryptedStream             = errors.New("hik8000: stream is AES encrypted and no decryption key was provided")
+	ErrConnectionDroppedAfterWrite = errors.New("hik8000: connection dropped after write")
 )
 
 // StatusError captures a non-OK device response status code from Port 8000/8443.
@@ -602,6 +617,9 @@ func (c *Client) doCommand(ctx context.Context, cmd uint32, payload []byte, opts
 
 	rf, err := readRespFrame(ctx, conn, dl, opts.maxPayload)
 	if err != nil {
+		if ctx.Err() == nil && isSocketDropErr(err) {
+			return respFrame{}, fmt.Errorf("hik8000: read cmd 0x%x: %w: %w", cmd, ErrConnectionDroppedAfterWrite, err)
+		}
 		return respFrame{}, fmt.Errorf("hik8000: read cmd 0x%x: %w", cmd, err)
 	}
 
@@ -613,4 +631,12 @@ func (c *Client) doCommand(ctx context.Context, cmd uint32, payload []byte, opts
 		return rf, newStatusError(cmd, rf)
 	}
 	return rf, nil
+}
+
+func isSocketDropErr(err error) bool {
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE)
 }

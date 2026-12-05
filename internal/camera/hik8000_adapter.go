@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -805,4 +807,383 @@ func (h *hikCamera) binaryGetStorageInfo(ctx context.Context) ([]dahua.StorageDe
 
 func isValidJPEG(b []byte) bool {
 	return len(b) >= 2 && b[0] == 0xFF && b[1] == 0xD8
+}
+
+// GetNetworkConfig reads device network interface settings over ISAPI (HTTP or
+// Port 8000 STDXMLConfig) with automatic fallback to binary GET_NETCFG_V30
+// (0x110000) when connected via pure-Go Port 8000/8443 and STDXMLConfig is
+// unsupported (e.g. EZVIZ CS-H6c) or returns NET_DVR_NOSUPPORT.
+func (h *hikCamera) GetNetworkConfig(ctx context.Context) (dahua.NetworkConfig, error) {
+	if h.sdk != nil {
+		if h.supportsSTDXML(ctx) {
+			cfg, err := h.isapiGetNetworkConfig(ctx)
+			if err == nil {
+				return cfg, nil
+			}
+			if !errors.Is(err, hik8000.ErrUnsupported) {
+				return dahua.NetworkConfig{}, err
+			}
+		}
+		return h.binaryGetNetworkConfig(ctx)
+	}
+	return h.isapiGetNetworkConfig(ctx)
+}
+
+func (h *hikCamera) binaryGetNetworkConfig(ctx context.Context) (dahua.NetworkConfig, error) {
+	nc, err := h.sdk.GetNetCfgV30(ctx)
+	if err != nil {
+		return dahua.NetworkConfig{}, err
+	}
+	buildEntry := func(nic hik8000.EthernetV30) map[string]any {
+		dns := make([]any, 0, 2)
+		if nc.DNS1 != "" {
+			dns = append(dns, nc.DNS1)
+		}
+		if nc.DNS2 != "" {
+			dns = append(dns, nc.DNS2)
+		}
+		return map[string]any{
+			"DhcpEnable":      nc.UseDHCP == hik8000.DHCPEnabled,
+			"IPAddress":       nic.IP,
+			"SubnetMask":      nic.Mask,
+			"DefaultGateway":  nc.Gateway,
+			"DnsServers":      dns,
+			"PhysicalAddress": hik8000.FormatMAC(nic.MAC),
+			"MTU":             int(nic.MTU),
+		}
+	}
+	cfg := dahua.NetworkConfig{
+		DefaultInterface: "1",
+		Interfaces: map[string]map[string]any{
+			"1": buildEntry(nc.NICs[0]),
+		},
+	}
+	if nc.NICs[1].IP != "" || nc.NICs[1].MAC != ([6]byte{}) {
+		cfg.Interfaces["2"] = buildEntry(nc.NICs[1])
+	}
+	return cfg, nil
+}
+
+func validateBinaryStaticIP(dhcpEnable bool, ip, mask, gateway string, dns []string) error {
+	if dhcpEnable {
+		return nil
+	}
+	trimmedIP := strings.TrimSpace(ip)
+	if err := hik8000.ValidateIPv4(trimmedIP); err != nil {
+		return fmt.Errorf("hik8000: invalid IP address %q", ip)
+	}
+	if v4 := net.ParseIP(trimmedIP).To4(); v4 == nil || v4.Equal(net.IPv4zero) {
+		return fmt.Errorf("hik8000: invalid IP address %q", ip)
+	}
+	if err := hik8000.ValidateIPv4Mask(mask); err != nil {
+		return fmt.Errorf("hik8000: invalid subnet mask %q", mask)
+	}
+	if strings.TrimSpace(gateway) != "" {
+		if err := hik8000.ValidateIPv4(gateway); err != nil {
+			return fmt.Errorf("hik8000: invalid gateway %q", gateway)
+		}
+	}
+	for _, d := range dns {
+		if strings.TrimSpace(d) != "" {
+			if err := hik8000.ValidateIPv4(d); err != nil {
+				return fmt.Errorf("hik8000: invalid DNS server %q", d)
+			}
+		}
+	}
+	return nil
+}
+
+func resolveBinaryNICIndex(iface string) (int, error) {
+	switch strings.ToLower(strings.TrimSpace(iface)) {
+	case "1", "eth0":
+		return 0, nil
+	case "2", "eth1":
+		return 1, nil
+	default:
+		return 0, fmt.Errorf("hik8000: unknown network interface %q", iface)
+	}
+}
+
+// SetStaticIP writes IPv4/DHCP settings via ISAPI or binary SET_NETCFG_V30
+// (0x110001) using strict pre-validation and full 492-byte RMW preservation.
+func (h *hikCamera) SetStaticIP(ctx context.Context, iface string, dhcpEnable bool, ip, mask, gateway string, dns []string) error {
+	if h.sdk != nil {
+		if err := validateBinaryStaticIP(dhcpEnable, ip, mask, gateway, dns); err != nil {
+			return err
+		}
+		if h.supportsSTDXML(ctx) {
+			err := h.client.SetStaticIP(ctx, iface, dhcpEnable, ip, mask, gateway, dns)
+			if err == nil {
+				return nil
+			}
+			if !errors.Is(err, hik8000.ErrUnsupported) {
+				return err
+			}
+		}
+		return h.binarySetStaticIP(ctx, iface, dhcpEnable, ip, mask, gateway, dns)
+	}
+	return h.client.SetStaticIP(ctx, iface, dhcpEnable, ip, mask, gateway, dns)
+}
+
+func (h *hikCamera) binarySetStaticIP(ctx context.Context, iface string, dhcpEnable bool, ip, mask, gateway string, dns []string) error {
+	nicIdx, err := resolveBinaryNICIndex(iface)
+	if err != nil {
+		return err
+	}
+	if err := validateBinaryStaticIP(dhcpEnable, ip, mask, gateway, dns); err != nil {
+		return err
+	}
+	nc, err := h.sdk.GetNetCfgV30(ctx)
+	if err != nil {
+		return err
+	}
+	if dhcpEnable && nc.PPPoEEnable != 0 {
+		return fmt.Errorf("hik8000: cannot enable DHCP while PPPoE is active")
+	}
+	if dhcpEnable {
+		nc.UseDHCP = hik8000.DHCPEnabled
+	} else {
+		nc.UseDHCP = hik8000.DHCPDisabled
+		nc.NICs[nicIdx].IP = strings.TrimSpace(ip)
+		nc.NICs[nicIdx].Mask = strings.TrimSpace(mask)
+		if gw := strings.TrimSpace(gateway); gw != "" {
+			nc.Gateway = gw
+		}
+		if len(dns) > 0 {
+			clean := make([]string, 0, 2)
+			for _, d := range dns {
+				if td := strings.TrimSpace(d); td != "" {
+					clean = append(clean, td)
+				}
+			}
+			if len(clean) >= 1 {
+				nc.DNS1 = clean[0]
+				if len(clean) >= 2 {
+					nc.DNS2 = clean[1]
+				} else {
+					nc.DNS2 = ""
+				}
+			}
+		}
+	}
+	if err := h.sdk.SetNetCfgV30(ctx, nc); err != nil {
+		if errors.Is(err, hik8000.ErrConnectionDroppedAfterWrite) {
+			// Camera immediately bounced its NIC to apply the new IP/DHCP config.
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func wifiSecurityName(sec uint32) string {
+	switch sec {
+	case hik8000.WiFiSecurityOpen:
+		return "Open"
+	case hik8000.WiFiSecurityWEP:
+		return "WEP"
+	case hik8000.WiFiSecurityWPAPSK:
+		return "WPA-PSK"
+	case hik8000.WiFiSecurityWPAEnterprise:
+		return "WPA-Enterprise"
+	case hik8000.WiFiSecurityWPA2PSK:
+		return "WPA2-PSK"
+	case hik8000.WiFiSecurityWPA2Enterprise:
+		return "WPA2-Enterprise"
+	default:
+		return fmt.Sprintf("Unknown(%d)", sec)
+	}
+}
+
+func wifiEncryptTypeName(enc uint8) string {
+	switch enc {
+	case hik8000.WiFiEncryptAES:
+		return "AES"
+	case hik8000.WiFiEncryptTKIP:
+		return "TKIP"
+	default:
+		return fmt.Sprintf("Unknown(%d)", enc)
+	}
+}
+
+func parseWiFiEncryption(raw string) (sec uint32, encType uint8, setEncType bool, specified bool, err error) {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if s == "" {
+		return 0, 0, false, false, nil
+	}
+	switch s {
+	case "OFF", "NONE", "OPEN":
+		return hik8000.WiFiSecurityOpen, 0, false, true, nil
+	case "WEP":
+		return hik8000.WiFiSecurityWEP, 0, false, true, nil
+	case "WPA", "WPA-PSK", "WPAPSK", "WPA-AES", "WPA-PSK-AES":
+		return hik8000.WiFiSecurityWPAPSK, hik8000.WiFiEncryptAES, true, true, nil
+	case "WPA-TKIP", "WPA-PSK-TKIP":
+		return hik8000.WiFiSecurityWPAPSK, hik8000.WiFiEncryptTKIP, true, true, nil
+	case "WPA2", "WPA2-PSK", "WPA2PSK", "WPA/WPA2-PSK", "WPA2-AES", "WPA2-PSK-AES":
+		return hik8000.WiFiSecurityWPA2PSK, hik8000.WiFiEncryptAES, true, true, nil
+	case "WPA2-TKIP", "WPA2-PSK-TKIP":
+		return hik8000.WiFiSecurityWPA2PSK, hik8000.WiFiEncryptTKIP, true, true, nil
+	default:
+		return 0, 0, false, false, fmt.Errorf("hik8000: unsupported Wi-Fi encryption %q", raw)
+	}
+}
+
+// GetWiFiConfig reads Wi-Fi configuration (0x20141) and best-effort connection
+// status (0x20145) over Port 8000/8443. Never returns raw PSK/password fields.
+// HTTP-only Hikvision sessions return errHikWiFiUnsupported.
+func (h *hikCamera) GetWiFiConfig(ctx context.Context) (map[string]map[string]any, error) {
+	if h.sdk == nil {
+		return nil, errHikWiFiUnsupported
+	}
+	wc, err := h.sdk.GetWiFiCfg(ctx)
+	if err != nil {
+		if errors.Is(err, hik8000.ErrUnsupported) {
+			return nil, fmt.Errorf("hik8000: device does not support Wi-Fi: %w", ErrUnsupported)
+		}
+		return nil, err
+	}
+
+	st, stErr := h.sdk.GetWiFiStatus(ctx, 1)
+	if stErr != nil {
+		st, stErr = h.sdk.GetWiFiStatus(ctx, 0)
+	}
+
+	secName := wifiSecurityName(wc.Security)
+	entry := map[string]any{
+		"SSID":            wc.SSID,
+		"Enable":          !wc.CloseWiFi,
+		"Encryption":      secName,
+		"EncryptionType":  secName,
+		"EncryptType":     wifiEncryptTypeName(wc.EncryptType),
+		"IPAddress":       wc.IP,
+		"SubnetMask":      wc.Mask,
+		"DefaultGateway":  wc.Gateway,
+		"DhcpEnable":      wc.EnableDHCP,
+		"PhysicalAddress": hik8000.FormatMAC(wc.MAC),
+	}
+	if stErr == nil && st != nil {
+		entry["Connected"] = st.CurStatus == hik8000.WiFiStatusConnected
+		entry["Status"] = int(st.CurStatus)
+		if st.CurStatus == hik8000.WiFiStatusUnconnected && st.ErrorCode != 0 {
+			entry["ErrorCode"] = int(st.ErrorCode)
+		}
+	}
+	return map[string]map[string]any{"wlan0": entry}, nil
+}
+
+// SetWiFiConfig updates SSID, security, and optional passphrase over Port
+// 8000/8443 using full 236-byte RMW (0x20141 -> 0x20142). Leaving password
+// empty preserves the existing PSK bytes from Raw (or clears key for Open).
+// HTTP-only Hikvision sessions return errHikWiFiUnsupported.
+func (h *hikCamera) SetWiFiConfig(ctx context.Context, iface, ssid, password, encryption string) error {
+	if h.sdk == nil {
+		return errHikWiFiUnsupported
+	}
+	ssid = strings.TrimSpace(ssid)
+	if ssid == "" {
+		return fmt.Errorf("hik8000: Wi-Fi SSID is required")
+	}
+	if len(ssid) > 32 {
+		return fmt.Errorf("hik8000: Wi-Fi SSID length %d exceeds 32 bytes", len(ssid))
+	}
+	if iface != "" {
+		switch strings.ToLower(strings.TrimSpace(iface)) {
+		case "wlan0", "1", "2", "wifi":
+		default:
+			return fmt.Errorf("hik8000: unknown Wi-Fi interface %q", iface)
+		}
+	}
+	sec, encType, setEncType, specified, err := parseWiFiEncryption(encryption)
+	if err != nil {
+		return err
+	}
+	if specified && (sec == hik8000.WiFiSecurityWPAPSK || sec == hik8000.WiFiSecurityWPA2PSK) && password != "" {
+		if len(password) < 8 || len(password) > 63 {
+			return fmt.Errorf("hik8000: WPA/WPA2-PSK passphrase length %d out of range [8, 63]", len(password))
+		}
+	}
+
+	wc, err := h.sdk.GetWiFiCfg(ctx)
+	if err != nil {
+		if errors.Is(err, hik8000.ErrUnsupported) {
+			return fmt.Errorf("hik8000: device does not support Wi-Fi: %w", ErrUnsupported)
+		}
+		return err
+	}
+	wc.SSID = ssid
+	wc.CloseWiFi = false
+	wc.Mode = hik8000.WiFiModeManaged
+	if specified {
+		wc.Security = sec
+		if setEncType {
+			wc.EncryptType = encType
+		}
+	} else if password != "" {
+		if wc.Security != hik8000.WiFiSecurityWPAPSK && wc.Security != hik8000.WiFiSecurityWPA2PSK {
+			wc.Security = hik8000.WiFiSecurityWPA2PSK
+			wc.EncryptType = hik8000.WiFiEncryptAES
+		}
+	}
+	if password != "" && (wc.Security == hik8000.WiFiSecurityWPAPSK || wc.Security == hik8000.WiFiSecurityWPA2PSK) {
+		wc.KeyType = hik8000.WiFiKeyASCII
+	}
+	wc.Key = password
+
+	if err := h.sdk.SetWiFiCfg(ctx, wc); err != nil {
+		if errors.Is(err, hik8000.ErrConnectionDroppedAfterWrite) {
+			// Camera immediately dropped Wi-Fi link while switching to new AP.
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// ScanWiFi scans nearby access points via 0x20140 (GET_AP_INFO_LIST) over Port
+// 8000/8443, deduplicating by SSID (keeping strongest signal) and sorting
+// descending by LinkQuality (0..100).
+// HTTP-only Hikvision sessions return errHikWiFiUnsupported.
+func (h *hikCamera) ScanWiFi(ctx context.Context) ([]dahua.WiFiAP, error) {
+	if h.sdk == nil {
+		return nil, errHikWiFiUnsupported
+	}
+	aps, err := h.sdk.GetAPInfoList(ctx)
+	if err != nil {
+		if errors.Is(err, hik8000.ErrUnsupported) {
+			return nil, fmt.Errorf("hik8000: Wi-Fi scan unsupported: %w", ErrUnsupported)
+		}
+		return nil, err
+	}
+	bySSID := make(map[string]dahua.WiFiAP, len(aps))
+	for _, ap := range aps {
+		if strings.TrimSpace(ap.SSID) == "" {
+			continue
+		}
+		sig := ap.SignalStrength
+		if sig > 100 {
+			sig = 100
+		}
+		q := int(sig)
+		cand := dahua.WiFiAP{
+			SSID:        ap.SSID,
+			BSSID:       "",
+			AuthMode:    wifiSecurityName(ap.Security),
+			LinkQuality: q,
+		}
+		if prev, ok := bySSID[ap.SSID]; !ok || cand.LinkQuality > prev.LinkQuality {
+			bySSID[ap.SSID] = cand
+		}
+	}
+	out := make([]dahua.WiFiAP, 0, len(bySSID))
+	for _, ap := range bySSID {
+		out = append(out, ap)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LinkQuality != out[j].LinkQuality {
+			return out[i].LinkQuality > out[j].LinkQuality
+		}
+		return out[i].SSID < out[j].SSID
+	})
+	return out, nil
 }

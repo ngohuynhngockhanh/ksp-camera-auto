@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -42,13 +43,22 @@ type fakeHik8000Server struct {
 
 	stdXMLSupported bool
 	stdXMLSnapFail  bool
+	stdXMLNetFail   bool
 	noDisk          bool
+	noWiFi          bool
+	dropOnNetSet    bool
+	dropOnWiFiSet   bool
+	wifiStatusCh0   bool
 
 	mu          sync.Mutex
 	conns       atomic.Int32
 	stdXMLCalls atomic.Int32
+	netSetCalls atomic.Int32
 	compress    [0x74]byte
 	picBuf      [hik8000.PicCfgV30Size]byte
+	netBuf      [hik8000.NetCfgV30Size]byte
+	wifiBuf     [hik8000.WiFiCfgSize]byte
+	apListBuf   [hik8000.APInfoListSize]byte
 	effect      hik8000.VideoEffect
 	devTime     hik8000.DeviceTime
 	ntpBuf      [0x50]byte
@@ -126,6 +136,59 @@ func startFakeHik8000Server(t *testing.T, stdXML bool, serial, model string) *fa
 	s.ntpBuf[0x43] = 7 // +07:00
 	s.ntpBuf[0x44] = 0
 	binary.BigEndian.PutUint16(s.ntpBuf[0x46:0x48], 123)
+
+	// Seed NetCfgV30 (synthetic 192.168.1.230/24, GW 192.168.1.1, DNS 8.8.8.8 / 8.8.4.4, DHCP ON)
+	binary.BigEndian.PutUint32(s.netBuf[0x000:0x004], hik8000.NetCfgV30Size)
+	copy(s.netBuf[0x004:0x008], []byte{230, 1, 168, 192}) // reversed IPv4
+	copy(s.netBuf[0x01C:0x020], []byte{0, 255, 255, 255}) // reversed mask
+	binary.BigEndian.PutUint32(s.netBuf[0x034:0x038], 5)
+	binary.BigEndian.PutUint16(s.netBuf[0x038:0x03A], 8000) // wDVRPort
+	binary.BigEndian.PutUint16(s.netBuf[0x03A:0x03C], 1500) // wMTU
+	copy(s.netBuf[0x03C:0x042], []byte{0x02, 0x00, 0x5e, 0xaa, 0xbb, 0xcc})
+	s.netBuf[0x0D2] = hik8000.DHCPEnabled
+	copy(s.netBuf[0x0DC:0x0E0], []byte{8, 8, 8, 8})
+	copy(s.netBuf[0x0F4:0x0F8], []byte{4, 4, 8, 8})
+	binary.BigEndian.PutUint16(s.netBuf[0x14E:0x150], 80) // wHttpPortNo
+	copy(s.netBuf[0x16C:0x170], []byte{1, 1, 168, 192})
+	for i := 0x1D4; i < hik8000.NetCfgV30Size; i++ {
+		s.netBuf[i] = byte(0x50 + (i - 0x1D4))
+	}
+
+	// Seed WiFiCfg (synthetic Lab-WiFi-5G, WPA2-PSK AES)
+	const seedPSK = "SyntheticWifiPass#1"
+	binary.BigEndian.PutUint32(s.wifiBuf[0x00:0x04], hik8000.WiFiCfgSize)
+	copy(s.wifiBuf[0x04:0x08], []byte{230, 1, 168, 192})
+	copy(s.wifiBuf[0x08:0x0C], []byte{0, 255, 255, 255})
+	copy(s.wifiBuf[0x0C:0x12], []byte{0x02, 0x00, 0x5e, 0xaa, 0xbb, 0xcc})
+	s.wifiBuf[0x12] = 0 // Wi-Fi enabled
+	binary.BigEndian.PutUint32(s.wifiBuf[0x14:0x18], 1)
+	binary.BigEndian.PutUint32(s.wifiBuf[0x18:0x1C], 1)
+	copy(s.wifiBuf[0x1C:0x20], []byte{8, 8, 8, 8})
+	copy(s.wifiBuf[0x20:0x24], []byte{4, 4, 8, 8})
+	copy(s.wifiBuf[0x24:0x28], []byte{1, 1, 168, 192})
+	copy(s.wifiBuf[0x28:0x30], []byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88})
+	copy(s.wifiBuf[0x30:0x50], "Lab-WiFi-5G")
+	binary.BigEndian.PutUint32(s.wifiBuf[0x50:0x54], hik8000.WiFiModeManaged)
+	binary.BigEndian.PutUint32(s.wifiBuf[0x54:0x58], hik8000.WiFiSecurityWPA2PSK)
+	binary.BigEndian.PutUint32(s.wifiBuf[0x58:0x5C], uint32(len(seedPSK)))
+	copy(s.wifiBuf[0x5C:0x9B], seedPSK)
+	s.wifiBuf[0x9B] = hik8000.WiFiEncryptAES
+
+	// Seed APInfoList (4 entries including duplicate SSID + empty hidden SSID to verify dedupe/sort)
+	binary.BigEndian.PutUint32(s.apListBuf[0x00:0x04], hik8000.APInfoListSize)
+	binary.BigEndian.PutUint32(s.apListBuf[0x04:0x08], 4)
+	writeFakeAP := func(idx int, ssid string, sec, ch, sig, spd uint32) {
+		e := s.apListBuf[8+idx*hik8000.APInfoEntrySize : 8+(idx+1)*hik8000.APInfoEntrySize]
+		copy(e[0x00:0x20], ssid)
+		binary.BigEndian.PutUint32(e[0x24:0x28], sec)
+		binary.BigEndian.PutUint32(e[0x28:0x2C], ch)
+		binary.BigEndian.PutUint32(e[0x2C:0x30], sig)
+		binary.BigEndian.PutUint32(e[0x30:0x34], spd)
+	}
+	writeFakeAP(0, "Lab-WiFi-2G", hik8000.WiFiSecurityWPAPSK, 6, 42, 72)
+	writeFakeAP(1, "Lab-WiFi-5G", hik8000.WiFiSecurityWPA2PSK, 149, 94, 150)
+	writeFakeAP(2, "Lab-WiFi-5G", hik8000.WiFiSecurityWPA2PSK, 36, 70, 150) // weaker duplicate
+	writeFakeAP(3, "", hik8000.WiFiSecurityOpen, 1, 80, 54)                 // hidden empty SSID
 
 	go s.serve()
 	t.Cleanup(func() { _ = ln.Close() })
@@ -247,6 +310,12 @@ func (s *fakeHik8000Server) handleConn(conn net.Conn) {
 				return
 			}
 			xmlResp = []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0xFF, 0xD9}
+		case strings.Contains(reqLine, "/ISAPI/System/Network/interfaces"):
+			if s.stdXMLNetFail {
+				writeFakeResp(conn, 0, 13, 0, nil)
+				return
+			}
+			xmlResp = []byte(`<NetworkInterfaceList><NetworkInterface><id>1</id><IPAddress><addressingType>static</addressingType><ipAddress>192.168.50.10</ipAddress><subnetMask>255.255.255.0</subnetMask><DefaultGateway><ipAddress>192.168.50.1</ipAddress></DefaultGateway><PrimaryDNS><ipAddress>8.8.8.8</ipAddress></PrimaryDNS></IPAddress><Link><MACAddress>02:00:5e:50:50:10</MACAddress><MTU>1500</MTU></Link></NetworkInterface></NetworkInterfaceList>`)
 		case strings.Contains(reqLine, "/ISAPI/Streaming/channels"):
 			xmlResp = []byte(`<StreamingChannelList><StreamingChannel><id>101</id><channelName>STDXML-Cam</channelName><enabled>true</enabled><Video><enabled>true</enabled><videoCodecType>H.264</videoCodecType><videoResolutionWidth>1920</videoResolutionWidth><videoResolutionHeight>1080</videoResolutionHeight><maxFrameRate>2500</maxFrameRate><videoQualityControlType>CBR</videoQualityControlType><constantBitRate>2048</constantBitRate><GovLength>50</GovLength></Video></StreamingChannel></StreamingChannelList>`)
 		default:
@@ -418,6 +487,83 @@ func (s *fakeHik8000Server) handleConn(conn net.Conn) {
 		s.rebootCount++
 		s.mu.Unlock()
 		writeFakeResp(conn, 0, 1, 0, nil)
+
+	case hik8000.CmdGetNetCfgV30:
+		s.mu.Lock()
+		out := append([]byte(nil), s.netBuf[:]...)
+		s.mu.Unlock()
+		writeFakeResp(conn, 0, 1, 0, out)
+
+	case hik8000.CmdSetNetCfgV30:
+		if len(payload) < hik8000.NetCfgV30Size {
+			writeFakeResp(conn, 0, 14, 0, nil)
+			return
+		}
+		s.netSetCalls.Add(1)
+		s.mu.Lock()
+		copy(s.netBuf[:], payload[:hik8000.NetCfgV30Size])
+		drop := s.dropOnNetSet
+		s.mu.Unlock()
+		if drop {
+			_ = conn.Close()
+			return
+		}
+		writeFakeResp(conn, 0, 1, 0, nil)
+
+	case hik8000.CmdGetWiFiCfg:
+		if s.noWiFi {
+			writeFakeResp(conn, 0, 13, 0, nil)
+			return
+		}
+		s.mu.Lock()
+		out := append([]byte(nil), s.wifiBuf[:]...)
+		s.mu.Unlock()
+		writeFakeResp(conn, 0, 1, 0, out)
+
+	case hik8000.CmdSetWiFiCfg:
+		if s.noWiFi {
+			writeFakeResp(conn, 0, 13, 0, nil)
+			return
+		}
+		if len(payload) < hik8000.WiFiCfgSize {
+			writeFakeResp(conn, 0, 14, 0, nil)
+			return
+		}
+		s.mu.Lock()
+		copy(s.wifiBuf[:], payload[:hik8000.WiFiCfgSize])
+		drop := s.dropOnWiFiSet
+		s.mu.Unlock()
+		if drop {
+			_ = conn.Close()
+			return
+		}
+		writeFakeResp(conn, 0, 1, 0, nil)
+
+	case hik8000.CmdGetAPInfoList:
+		if s.noWiFi {
+			writeFakeResp(conn, 0, 13, 0, nil)
+			return
+		}
+		s.mu.Lock()
+		out := append([]byte(nil), s.apListBuf[:]...)
+		s.mu.Unlock()
+		writeFakeResp(conn, 0, 1, 0, out)
+
+	case hik8000.CmdGetWiFiStatus:
+		if s.noWiFi {
+			writeFakeResp(conn, 0, 13, 0, nil)
+			return
+		}
+		ch := binary.BigEndian.Uint32(payload[0:4])
+		if s.wifiStatusCh0 && ch == 1 {
+			writeFakeResp(conn, 0, 7, 0, nil) // channel error -> force ch=0 fallback
+			return
+		}
+		buf := make([]byte, hik8000.WiFiStatusSize)
+		// EZVIZ BE16(256)+pad header quirk
+		buf[0], buf[1], buf[2], buf[3] = 0x01, 0x00, 0x00, 0x00
+		buf[0x04] = hik8000.WiFiStatusConnected
+		writeFakeResp(conn, 0, 1, 0, buf)
 
 	default:
 		writeFakeResp(conn, 0, 13, 0, nil)
@@ -862,5 +1008,235 @@ func TestHikHTTPOnlyReturnsCleanErrUnsupported(t *testing.T) {
 	}
 	if err := cam.(DeviceTimeConfig).SetTimeConfig(ctx, dahua.TimeConfig{}); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("HTTP SetTimeConfig err = %v, want ErrUnsupported", err)
+	}
+	if _, err := cam.(NetworkSettings).GetWiFiConfig(ctx); !errors.Is(err, errHikWiFiUnsupported) || !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("HTTP GetWiFiConfig err = %v, want errHikWiFiUnsupported/ErrUnsupported", err)
+	}
+	if err := cam.(NetworkSettings).SetWiFiConfig(ctx, "wlan0", "Lab", "Secret1234", ""); !errors.Is(err, errHikWiFiUnsupported) || !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("HTTP SetWiFiConfig err = %v, want errHikWiFiUnsupported/ErrUnsupported", err)
+	}
+	if _, err := cam.(NetworkSettings).ScanWiFi(ctx); !errors.Is(err, errHikWiFiUnsupported) || !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("HTTP ScanWiFi err = %v, want errHikWiFiUnsupported/ErrUnsupported", err)
+	}
+}
+
+func TestHik8000BinaryNetworkAndWiFiSuite(t *testing.T) {
+	sdkSrv := startFakeHik8000Server(t, false, "CS-H6c-TEST-NET-0001", "CS-H6c-R105-1J5WF")
+	sdkSrv.wifiStatusCh0 = true // verify ch=1 -> ch=0 fallback on GetWiFiStatus
+	withHik8000FallbackPort(t, sdkSrv.port, sdkSrv.port)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	cam, err := Open(ctx, config.Device{
+		Host: "127.0.0.1", Port: 8000, Vendor: config.VendorHikvision, Username: "admin", Password: sdkSrv.password,
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatalf("Open port 8000: %v", err)
+	}
+	defer cam.Close()
+
+	ns, ok := cam.(NetworkSettings)
+	if !ok {
+		t.Fatal("hikCamera must implement NetworkSettings")
+	}
+
+	// 1. GetNetworkConfig (binary GET_NETCFG_V30)
+	netCfg, err := ns.GetNetworkConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetNetworkConfig: %v", err)
+	}
+	if netCfg.DefaultInterface != "1" {
+		t.Fatalf("DefaultInterface = %q, want \"1\"", netCfg.DefaultInterface)
+	}
+	nic := netCfg.Interfaces["1"]
+	if nic == nil || nic["IPAddress"] != "192.168.1.230" || nic["SubnetMask"] != "255.255.255.0" ||
+		nic["DefaultGateway"] != "192.168.1.1" || nic["DhcpEnable"] != true ||
+		nic["PhysicalAddress"] != "02:00:5e:aa:bb:cc" || nic["MTU"] != 1500 {
+		t.Fatalf("GetNetworkConfig nic1 = %+v", nic)
+	}
+
+	// 2. Invalid IPv4 / non-contiguous subnet mask / unknown iface MUST fail before touching network!
+	badCases := []struct {
+		name, iface, ip, mask, gw string
+		dns                       []string
+	}{
+		{"bad iface", "eth9", "192.168.1.50", "255.255.255.0", "192.168.1.1", nil},
+		{"bad ip", "1", "192.168.1.999", "255.255.255.0", "192.168.1.1", nil},
+		{"zero ip", "1", "0.0.0.0", "255.255.255.0", "192.168.1.1", nil},
+		{"non-contiguous mask", "1", "192.168.1.50", "255.0.255.0", "192.168.1.1", nil},
+		{"bad gw", "1", "192.168.1.50", "255.255.255.0", "bad-gw", nil},
+		{"bad dns", "1", "192.168.1.50", "255.255.255.0", "192.168.1.1", []string{"1.1.1.bad"}},
+	}
+	for _, tc := range badCases {
+		if err := ns.SetStaticIP(ctx, tc.iface, false, tc.ip, tc.mask, tc.gw, tc.dns); err == nil {
+			t.Errorf("SetStaticIP(%s) = nil, want validation error", tc.name)
+		}
+	}
+	if got := sdkSrv.netSetCalls.Load(); got != 0 {
+		t.Fatalf("invalid SetStaticIP inputs MUST NOT reach device, got %d SET calls", got)
+	}
+
+	// 3. Static IP write + RMW preservation (wDVRPort=8000, wHttpPortNo=80, wMTU=1500, MAC, tail)
+	origTail := append([]byte(nil), sdkSrv.netBuf[0x1D4:hik8000.NetCfgV30Size]...)
+	if err := ns.SetStaticIP(ctx, "1", false, "192.168.1.88", "255.255.255.0", "192.168.1.1", []string{"1.1.1.1", "8.8.8.8"}); err != nil {
+		t.Fatalf("SetStaticIP static: %v", err)
+	}
+	afterStatic, err := ns.GetNetworkConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetNetworkConfig after static: %v", err)
+	}
+	nicAfter := afterStatic.Interfaces["1"]
+	if nicAfter["DhcpEnable"] != false || nicAfter["IPAddress"] != "192.168.1.88" || nicAfter["SubnetMask"] != "255.255.255.0" || nicAfter["DefaultGateway"] != "192.168.1.1" {
+		t.Fatalf("GetNetworkConfig after static = %+v", nicAfter)
+	}
+	sdkSrv.mu.Lock()
+	if binary.BigEndian.Uint16(sdkSrv.netBuf[0x038:0x03A]) != 8000 ||
+		binary.BigEndian.Uint16(sdkSrv.netBuf[0x03A:0x03C]) != 1500 ||
+		binary.BigEndian.Uint16(sdkSrv.netBuf[0x14E:0x150]) != 80 ||
+		!bytes.Equal(sdkSrv.netBuf[0x1D4:hik8000.NetCfgV30Size], origTail) {
+		sdkSrv.mu.Unlock()
+		t.Fatal("SetStaticIP RMW clobbered DVRPort/HTTPPort/MTU/tail bytes!")
+	}
+	sdkSrv.mu.Unlock()
+
+	// 4. DHCP toggle + graceful socket drop handling on IP change
+	sdkSrv.mu.Lock()
+	sdkSrv.dropOnNetSet = true
+	sdkSrv.mu.Unlock()
+	if err := ns.SetStaticIP(ctx, "eth0", true, "", "", "", nil); err != nil {
+		t.Fatalf("SetStaticIP DHCP with post-write socket drop should succeed gracefully, got: %v", err)
+	}
+	sdkSrv.mu.Lock()
+	sdkSrv.dropOnNetSet = false
+	if sdkSrv.netBuf[0x0D2] != hik8000.DHCPEnabled {
+		sdkSrv.mu.Unlock()
+		t.Fatalf("expected DHCP enabled on wire, got %d", sdkSrv.netBuf[0x0D2])
+	}
+	sdkSrv.mu.Unlock()
+
+	// 5. GetWiFiConfig (must NOT expose PSK in JSON!)
+	wifiMap, err := ns.GetWiFiConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetWiFiConfig: %v", err)
+	}
+	rawJSON, _ := json.Marshal(wifiMap)
+	if strings.Contains(string(rawJSON), "SyntheticWifiPass#1") {
+		t.Fatal("GetWiFiConfig JSON leaked Wi-Fi PSK!")
+	}
+	wlan := wifiMap["wlan0"]
+	if wlan == nil || wlan["SSID"] != "Lab-WiFi-5G" || wlan["Enable"] != true ||
+		wlan["Encryption"] != "WPA2-PSK" || wlan["Connected"] != true || wlan["Status"] != 1 ||
+		wlan["IPAddress"] != "192.168.1.230" || wlan["PhysicalAddress"] != "02:00:5e:aa:bb:cc" {
+		t.Fatalf("GetWiFiConfig wlan0 = %+v", wlan)
+	}
+
+	// 6. SetWiFiConfig preserving existing PSK when password == ""
+	if err := ns.SetWiFiConfig(ctx, "wlan0", "Lab-WiFi-5G", "", ""); err != nil {
+		t.Fatalf("SetWiFiConfig keep PSK: %v", err)
+	}
+	sdkSrv.mu.Lock()
+	if !bytes.Contains(sdkSrv.wifiBuf[0x5C:0x9B], []byte("SyntheticWifiPass#1")) {
+		sdkSrv.mu.Unlock()
+		t.Fatal("SetWiFiConfig with empty password clobbered existing PSK!")
+	}
+	sdkSrv.mu.Unlock()
+
+	// 7. SetWiFiConfig with new SSID + password + post-write socket drop
+	sdkSrv.mu.Lock()
+	sdkSrv.dropOnWiFiSet = true
+	sdkSrv.mu.Unlock()
+	if err := ns.SetWiFiConfig(ctx, "wlan0", "Lab-New-AP", "NewLabPass2026!", "WPA2-PSK"); err != nil {
+		t.Fatalf("SetWiFiConfig with post-write drop: %v", err)
+	}
+	sdkSrv.mu.Lock()
+	sdkSrv.dropOnWiFiSet = false
+	if !bytes.HasPrefix(sdkSrv.wifiBuf[0x30:0x50], []byte("Lab-New-AP\x00")) ||
+		!bytes.HasPrefix(sdkSrv.wifiBuf[0x5C:0x9B], []byte("NewLabPass2026!\x00")) {
+		sdkSrv.mu.Unlock()
+		t.Fatal("SetWiFiConfig did not write new SSID/PSK cleanly")
+	}
+	// Regression: existing Hex PSK (byKeyType=1) must reset to WiFiKeyASCII(0) when saving an ASCII passphrase.
+	clear(sdkSrv.wifiBuf[0x58:0xEC])
+	binary.BigEndian.PutUint32(sdkSrv.wifiBuf[0x54:0x58], hik8000.WiFiSecurityWPA2PSK)
+	binary.BigEndian.PutUint32(sdkSrv.wifiBuf[0x58:0x5C], 64)
+	copy(sdkSrv.wifiBuf[0x9C:0xE0], strings.Repeat("a1b2c3d4", 8))
+	sdkSrv.wifiBuf[0x9B] = hik8000.WiFiEncryptAES
+	sdkSrv.wifiBuf[0xE0] = hik8000.WiFiKeyHex
+	sdkSrv.mu.Unlock()
+
+	if err := ns.SetWiFiConfig(ctx, "wlan0", "Lab-ASCII-AP", "AsciiPass2026!", ""); err != nil {
+		t.Fatalf("SetWiFiConfig Hex->ASCII transition failed: %v", err)
+	}
+	sdkSrv.mu.Lock()
+	if sdkSrv.wifiBuf[0xE0] != hik8000.WiFiKeyASCII ||
+		binary.BigEndian.Uint32(sdkSrv.wifiBuf[0x58:0x5C]) != uint32(len("AsciiPass2026!")) ||
+		!bytes.HasPrefix(sdkSrv.wifiBuf[0x5C:0x9B], []byte("AsciiPass2026!\x00")) ||
+		!bytes.Equal(sdkSrv.wifiBuf[0x9C:0xE0], make([]byte, 0x44)) {
+		sdkSrv.mu.Unlock()
+		t.Fatal("SetWiFiConfig Hex->ASCII did not reset byKeyType=0 and write ASCII passphrase cleanly")
+	}
+	sdkSrv.mu.Unlock()
+
+	// 8. ScanWiFi: deduped by SSID (keeping strongest signal), sorted descending, empty SSID skipped
+	aps, err := ns.ScanWiFi(ctx)
+	if err != nil {
+		t.Fatalf("ScanWiFi: %v", err)
+	}
+	if len(aps) != 2 {
+		t.Fatalf("ScanWiFi len = %d, want 2 (deduped + hidden skipped): %+v", len(aps), aps)
+	}
+	if aps[0].SSID != "Lab-WiFi-5G" || aps[0].LinkQuality != 94 || aps[0].AuthMode != "WPA2-PSK" {
+		t.Errorf("ScanWiFi[0] = %+v, want Lab-WiFi-5G 94%% WPA2-PSK", aps[0])
+	}
+	if aps[1].SSID != "Lab-WiFi-2G" || aps[1].LinkQuality != 42 || aps[1].AuthMode != "WPA-PSK" {
+		t.Errorf("ScanWiFi[1] = %+v, want Lab-WiFi-2G 42%% WPA-PSK", aps[1])
+	}
+
+	// 9. Wired-only Port 8000 camera returning status=13 on Wi-Fi maps cleanly to ErrUnsupported
+	sdkSrv.noWiFi = true
+	if _, err := ns.GetWiFiConfig(ctx); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("wired-only GetWiFiConfig err = %v, want ErrUnsupported", err)
+	}
+	if _, err := ns.ScanWiFi(ctx); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("wired-only ScanWiFi err = %v, want ErrUnsupported", err)
+	}
+}
+
+func TestHik8000STDXMLNetworkFallbackToBinary(t *testing.T) {
+	sdkSrv := startFakeHik8000Server(t, true, "DS-7108NI-Q1-TEST-01", "DS-7108NI-Q1/M")
+	withHik8000FallbackPort(t, sdkSrv.port, sdkSrv.port)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cam, err := Open(ctx, config.Device{
+		Host: "127.0.0.1", Port: 8000, Vendor: config.VendorHikvision, Username: "admin", Password: sdkSrv.password,
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatalf("Open STDXML: %v", err)
+	}
+	defer cam.Close()
+
+	ns := cam.(NetworkSettings)
+
+	// 1. When STDXML /ISAPI/System/Network/interfaces succeeds, use XML path (192.168.50.10).
+	xmlCfg, err := ns.GetNetworkConfig(ctx)
+	if err != nil || xmlCfg.Interfaces["1"]["IPAddress"] != "192.168.50.10" {
+		t.Fatalf("STDXML GetNetworkConfig = (%+v, %v), want 192.168.50.10", xmlCfg, err)
+	}
+
+	// 2. When STDXML returns status=13 NOSUPPORT for network, automatically fall back to binary GET_NETCFG_V30 (192.168.1.230)!
+	sdkSrv.stdXMLNetFail = true
+	binCfg, err := ns.GetNetworkConfig(ctx)
+	if err != nil || binCfg.Interfaces["1"]["IPAddress"] != "192.168.1.230" {
+		t.Fatalf("STDXML->binary fallback GetNetworkConfig = (%+v, %v), want 192.168.1.230", binCfg, err)
+	}
+	if err := ns.SetStaticIP(ctx, "1", false, "192.168.1.77", "255.255.255.0", "192.168.1.1", []string{"8.8.8.8"}); err != nil {
+		t.Fatalf("STDXML->binary fallback SetStaticIP: %v", err)
+	}
+	binCfg2, err := ns.GetNetworkConfig(ctx)
+	if err != nil || binCfg2.Interfaces["1"]["IPAddress"] != "192.168.1.77" {
+		t.Fatalf("after fallback SetStaticIP = (%+v, %v), want 192.168.1.77", binCfg2, err)
 	}
 }

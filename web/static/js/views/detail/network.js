@@ -120,15 +120,16 @@ async function saveWiFi() {
   setBusy(btn, true, 'Đang lưu...');
   setMsg('');
   try {
-    await api.post('api/wifi', {
+    const res = await api.post('api/wifi', {
       id: device.id,
       interface: $('net-wifi-iface').value,
       ssid,
       password: $('net-wifi-pass').value,
       timeoutSeconds: store.timeoutSec(),
     });
-    setMsg('Đã lưu Wi-Fi.', 'ok');
-    showToast('Đã lưu Wi-Fi.', 'ok');
+    const note = (res && res.note) || 'Đã lưu Wi-Fi.';
+    setMsg(note, 'ok');
+    showToast(note, 'ok');
   } catch (e) {
     setMsg('Lỗi: ' + e.message, 'err');
     showToast('Lỗi lưu Wi-Fi: ' + e.message, 'err');
@@ -169,11 +170,22 @@ function renderBody(net, wifi) {
 
   const wifiNames = wifi ? Object.keys(wifi) : [];
   if (!wifiNames.length) {
-    html += '<p class="muted">Thiết bị không có/không đọc được cấu hình Wi-Fi (có thể không có ăng-ten Wi-Fi).</p>';
+    html += '<p class="muted" id="net-wifi-unsupported">Thiết bị không có/không đọc được cấu hình Wi-Fi (có thể không có ăng-ten Wi-Fi hoặc chỉ đang kết nối HTTP cổng 80).</p>';
   } else {
     const wifiIfaceName = wifiNames[0];
     const wifiIface = wifi[wifiIfaceName] || {};
+    const wifiMetaParts = [];
+    if (wifiIface.Status === 1 || wifiIface.Connected === true) wifiMetaParts.push('Trạng thái: Đã kết nối');
+    else if (wifiIface.Status === 3) wifiMetaParts.push('Trạng thái: Đang kết nối...');
+    else if (wifiIface.Status === 2 || wifiIface.Connected === false) wifiMetaParts.push('Trạng thái: Chưa kết nối');
+    const secLabel = wifiIface.Encryption || wifiIface.EncryptionType || '';
+    if (secLabel) wifiMetaParts.push(`Bảo mật: ${secLabel}`);
+    if (wifiIface.IPAddress) wifiMetaParts.push(`IP Wi-Fi: ${wifiIface.IPAddress}`);
+    const wifiMetaHtml = wifiMetaParts.length
+      ? `<p class="muted" id="net-wifi-meta">${escapeHtml(wifiMetaParts.join(' · '))}</p>`
+      : '';
     html += `<input type="hidden" id="net-wifi-iface" value="${escapeHtml(wifiIfaceName)}">
+      ${wifiMetaHtml}
       <div class="field field-sm"><label for="net-wifi-ssid">SSID</label><input id="net-wifi-ssid" value="${escapeHtml(wifiIface.SSID || '')}"></div>
       <div class="field field-sm"><label for="net-wifi-pass">Mật khẩu Wi-Fi (để trống = giữ nguyên)</label><input id="net-wifi-pass" type="text" placeholder="nhập mật khẩu Wi-Fi mới"></div>
       <div class="row"><button class="btn btn-secondary" type="button" id="net-wifi-scan-btn">Quét Wi-Fi</button></div>

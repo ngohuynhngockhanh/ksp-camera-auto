@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -1761,11 +1762,11 @@ func (s *Server) handlePictureSet(w http.ResponseWriter, r *http.Request) {
 
 // handleNetwork handles GET /api/network?id=&timeoutSeconds= (read the
 // device's static IP / DHCP config for every interface) and POST
-// /api/network (write one interface's static IP). Dahua-only. This is a
-// high-risk write (a bad IP/mask/gateway can make the device unreachable) —
-// dahua.Client.SetStaticIP validates every address before sending anything,
-// and the UI is expected to require an explicit user confirmation before
-// calling the POST at all.
+// /api/network (write one interface's static IP) for cameras implementing
+// camera.NetworkSettings (Dahua, Hikvision/EZVIZ, Tiandy, Raysharp, Xiongmai).
+// This is a high-risk write (a bad IP/mask/gateway can make the device
+// unreachable) — implementations validate every address before sending
+// anything, and the UI requires explicit user confirmation before POSTing.
 func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -1796,7 +1797,7 @@ func (s *Server) handleNetworkGet(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, err := ns.GetNetworkConfig(ctx)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, cfg)
@@ -1837,7 +1838,7 @@ func (s *Server) handleNetworkSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := ns.SetStaticIP(ctx, req.Interface, req.DhcpEnable, req.IPAddress, req.SubnetMask, req.Gateway, req.DNS); err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeCameraErr(w, err)
 		return
 	}
 	// Reading the config back confirms it applied — but changing a static IP
@@ -1859,9 +1860,10 @@ func (s *Server) handleNetworkSet(w http.ResponseWriter, r *http.Request) {
 
 // handleWiFi handles GET /api/wifi?id=&timeoutSeconds= (read the currently
 // configured SSID/security per Wi-Fi interface) and POST /api/wifi (write
-// SSID/password). Dahua-only. Reading is cheap/safe (rides the existing
-// DVRIP session); writing carries the same "could disconnect the device"
-// risk as /api/network, so the UI should require confirmation before POSTing.
+// SSID/password) for cameras implementing camera.NetworkSettings (Dahua/KBVision
+// and Hikvision/EZVIZ Port 8000/8443). Writing carries the same "could
+// disconnect the device" risk as /api/network, so the UI requires confirmation
+// before POSTing.
 func (s *Server) handleWiFi(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -1892,7 +1894,7 @@ func (s *Server) handleWiFiGet(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, err := ns.GetWiFiConfig(ctx)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, cfg)
@@ -1931,7 +1933,7 @@ func (s *Server) handleWiFiSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := ns.SetWiFiConfig(ctx, req.Interface, req.SSID, req.Password, req.Encryption); err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -1970,10 +1972,18 @@ func (s *Server) handleWiFiScan(w http.ResponseWriter, r *http.Request) {
 	}
 	aps, err := ns.ScanWiFi(ctx)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": aps})
+}
+
+func writeCameraErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, camera.ErrUnsupported) {
+		writeErr(w, http.StatusNotImplemented, err.Error())
+		return
+	}
+	writeErr(w, http.StatusBadGateway, err.Error())
 }
 
 // handlePTZ handles POST /api/ptz: issue one PTZ start/stop command for a

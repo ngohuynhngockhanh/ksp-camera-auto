@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { openApp } = require('./fixtures');
+const { openApp, assertNoHorizontalOverflow } = require('./fixtures');
 
 const CAM = 'cameras/cam/cam-1';
 
@@ -269,4 +269,174 @@ test('Raysharp AI tab configures sensitivity, alarm linkage, event push, and liv
   await page.locator('#ai-push-host').fill('192.168.1.2');
   await page.locator('#ai-push-save').click();
   await expect.poll(() => pushBody && pushBody.targetHost).toBe('192.168.1.2');
+});
+
+test('Hikvision/EZVIZ Network tab reads & saves IPv4/DHCP/Gateway/DNS and Wi-Fi + AP scan', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+
+  let netPost = null;
+  let wifiPost = null;
+
+  await openApp(page, {
+    hash: 'cameras/cam/ezviz-1/network',
+    overrides: {
+      '/api/cameras': [
+        { id: 'ezviz-1', name: 'EZVIZ Phòng khách', host: '192.168.1.230', port: 8000, vendor: 'hikvision', username: 'admin', password: 'secret' },
+      ],
+      '/api/network': route => {
+        if (route.request().method() === 'POST') {
+          netPost = JSON.parse(route.request().postData());
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, note: 'Đã lưu cấu hình mạng.' }),
+          });
+        }
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            defaultInterface: '1',
+            interfaces: {
+              1: {
+                DhcpEnable: true,
+                IPAddress: '192.168.1.230',
+                SubnetMask: '255.255.255.0',
+                DefaultGateway: '192.168.1.1',
+                DnsServers: ['8.8.8.8', '8.8.4.4'],
+                PhysicalAddress: '02:00:5e:aa:bb:cc',
+                MTU: 1500,
+              },
+            },
+          }),
+        });
+      },
+      '/api/wifi': route => {
+        if (route.request().method() === 'POST') {
+          wifiPost = JSON.parse(route.request().postData());
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+        }
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            wlan0: {
+              SSID: 'Lab-WiFi-5G',
+              Enable: true,
+              Encryption: 'WPA2-PSK',
+              EncryptType: 'AES',
+              Connected: true,
+              Status: 1,
+              IPAddress: '192.168.1.230',
+              PhysicalAddress: '02:00:5e:aa:bb:cc',
+            },
+          }),
+        });
+      },
+      '/api/wifi-scan': {
+        devices: [
+          { ssid: 'Lab-WiFi-5G', bssid: '', authMode: 'WPA2-PSK', linkQuality: 94 },
+          { ssid: 'Lab-WiFi-2G', bssid: '', authMode: 'WPA-PSK', linkQuality: 42 },
+        ],
+      },
+    },
+  });
+
+  await expect(page.getByTestId('detail-network-body')).toBeVisible();
+  await expect(page.locator('#net-dhcp')).toBeChecked();
+  await expect(page.locator('#net-static-fields')).toBeHidden();
+  await expect(page.locator('#net-macmtu')).toContainText('02:00:5e:aa:bb:cc');
+  await expect(page.locator('#net-macmtu')).toContainText('1500');
+
+  // Switch DHCP off -> fill static IPv4/Mask/GW/DNS -> confirm & save.
+  await page.locator('#net-dhcp').uncheck();
+  await expect(page.locator('#net-static-fields')).toBeVisible();
+  await expect(page.locator('#net-ip')).toHaveValue('192.168.1.230');
+  await page.locator('#net-ip').fill('192.168.1.99');
+  await page.locator('#net-dns1').fill('1.1.1.1');
+  await page.locator('#net-dns2').fill('8.8.8.8');
+  await page.locator('#net-confirm-risk').check();
+  await page.locator('#net-save-btn').click();
+  await page.locator('#confirm-ok').click();
+
+  await expect.poll(() => netPost && netPost.ipAddress).toBe('192.168.1.99');
+  expect(netPost).toMatchObject({
+    id: 'ezviz-1',
+    interface: '1',
+    dhcpEnable: false,
+    ipAddress: '192.168.1.99',
+    subnetMask: '255.255.255.0',
+    gateway: '192.168.1.1',
+    dns: ['1.1.1.1', '8.8.8.8'],
+  });
+
+  // Wi-Fi metadata, AP scan with RSSI bars, chip click, and save.
+  await expect(page.locator('#net-wifi-meta')).toContainText('Đã kết nối');
+  await expect(page.locator('#net-wifi-meta')).toContainText('WPA2-PSK');
+  await expect(page.locator('#net-wifi-ssid')).toHaveValue('Lab-WiFi-5G');
+
+  await page.locator('#net-wifi-scan-btn').click();
+  const chips = page.locator('#net-wifi-scan-results .wifi-rssi-meter');
+  await expect(chips).toHaveCount(2);
+  await expect(chips.nth(0)).toContainText('Lab-WiFi-5G');
+  await expect(chips.nth(0)).toContainText('(94%)');
+  await expect(chips.nth(0).locator('.wifi-signal-bar.active-high')).toHaveCount(4);
+  await expect(chips.nth(1)).toContainText('Lab-WiFi-2G');
+  await expect(chips.nth(1)).toContainText('(42%)');
+  await expect(chips.nth(1).locator('.wifi-signal-bar.active-med')).toHaveCount(1);
+
+  await chips.nth(1).click();
+  await expect(page.locator('#net-wifi-ssid')).toHaveValue('Lab-WiFi-2G');
+  const fixtureKey = 'lab-wifi-fixture-01';
+  await page.locator('#net-wifi-pass').fill(fixtureKey);
+  await page.locator('#net-wifi-confirm-risk').check();
+  await page.locator('#net-wifi-save-btn').click();
+  await page.locator('#confirm-ok').click();
+
+  await expect.poll(() => wifiPost && wifiPost.ssid).toBe('Lab-WiFi-2G');
+  expect(wifiPost).toMatchObject({
+    id: 'ezviz-1',
+    interface: 'wlan0',
+    ssid: 'Lab-WiFi-2G',
+  });
+  expect(wifiPost.password).toBe(fixtureKey);
+
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
+});
+
+test('Hikvision HTTP-only wired camera handles 501 /api/wifi gracefully on Network tab', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+
+  await openApp(page, {
+    hash: 'cameras/cam/cam-2/network',
+    overrides: {
+      '/api/network': {
+        defaultInterface: '1',
+        interfaces: {
+          1: {
+            DhcpEnable: false,
+            IPAddress: '192.168.1.11',
+            SubnetMask: '255.255.255.0',
+            DefaultGateway: '192.168.1.1',
+            DnsServers: ['8.8.8.8'],
+            PhysicalAddress: '02:00:5e:00:00:11',
+            MTU: 1500,
+          },
+        },
+      },
+      '/api/wifi': route => route.fulfill({
+        status: 501,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'cấu hình SSID/mật khẩu Wi-Fi chỉ hỗ trợ qua cổng 8000/8443 cho Hikvision/EZVIZ' }),
+      }),
+    },
+  });
+
+  await expect(page.getByTestId('detail-network-body')).toBeVisible();
+  await expect(page.locator('#net-ip')).toHaveValue('192.168.1.11');
+  await expect(page.locator('#net-gw')).toHaveValue('192.168.1.1');
+  await expect(page.locator('#net-wifi-unsupported')).toBeVisible();
+  await expect(page.locator('#net-wifi-save-btn')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
 });

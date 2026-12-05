@@ -73,6 +73,7 @@ type mockHikServer struct {
 	logoutCount   int
 	xmlHandler    func(cmd uint32, reqLine string, body []byte) (status uint32, resp []byte)
 	realPlayFn    func(conn net.Conn, cmd uint32, ch int)
+	cmdHandler    func(conn net.Conn, cmd uint32, encrypted bool, payload []byte) (handled bool, status uint32, resp []byte)
 }
 
 func startMockHikServer(t *testing.T, cfg mockHikConfig) *mockHikServer {
@@ -613,6 +614,14 @@ func (s *mockHikServer) handleCommand(conn net.Conn, peek [16]byte, totalLen uin
 		}
 
 	default:
+		if s.cmdHandler != nil {
+			if handled, st, body := s.cmdHandler(conn, cmd, encrypted, payload); handled {
+				if st != 0 {
+					sendResp(st, body)
+				}
+				return
+			}
+		}
 		sendResp(13, nil)
 	}
 }

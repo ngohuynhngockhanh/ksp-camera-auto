@@ -1,8 +1,14 @@
 package server
 
 import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
 )
 
 func TestLoginLimiterBlocksAfterMaxAttempts(t *testing.T) {
@@ -68,5 +74,19 @@ func TestLoginLimiterIndependentIPs(t *testing.T) {
 	l.fail1("1.1.1.1")
 	if l.blocked("2.2.2.2") {
 		t.Error("failure on one IP must not block a different IP")
+	}
+}
+
+func TestWriteCameraErrStatusMapping(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeCameraErr(rec, fmt.Errorf("wifi unsupported: %w", camera.ErrUnsupported))
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("ErrUnsupported status = %d, want 501", rec.Code)
+	}
+
+	rec2 := httptest.NewRecorder()
+	writeCameraErr(rec2, errors.New("connection refused"))
+	if rec2.Code != http.StatusBadGateway {
+		t.Fatalf("generic error status = %d, want 502", rec2.Code)
 	}
 }

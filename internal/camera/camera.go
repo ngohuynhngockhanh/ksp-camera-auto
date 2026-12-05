@@ -222,22 +222,20 @@ type PictureSettings interface {
 }
 
 // NetworkSettings is implemented by cameras that support reading/writing
-// device-level network config (static IP, Wi-Fi). Only dahuaCamera
-// implements it. This is a genuinely high-risk surface — a bad IP/mask or
-// wrong Wi-Fi credential can make the device unreachable — so callers must
+// device-level network config (static IP, DHCP, Wi-Fi, AP scan), including
+// Dahua/KBVision, Hikvision/EZVIZ (ISAPI & pure-Go Port 8000/8443), Tiandy,
+// Raysharp, and Xiongmai. This is a genuinely high-risk surface — a bad IP/mask
+// or wrong Wi-Fi credential can make the device unreachable — so callers must
 // type-assert (`ns, ok := cam.(camera.NetworkSettings)`) and should always
 // read current config back after a write to confirm it applied as expected.
 type NetworkSettings interface {
 	GetNetworkConfig(ctx context.Context) (dahua.NetworkConfig, error)
-	// SetStaticIP writes one interface's IP config. See
-	// dahua.Client.SetStaticIP for validation (ip/mask/gateway/dns must be
-	// well-formed IPv4 or the call fails before touching the device).
+	// SetStaticIP writes one interface's IP config. Implementations validate
+	// ip/mask/gateway/dns as strict IPv4 before touching the device.
 	SetStaticIP(ctx context.Context, iface string, dhcpEnable bool, ip, mask, gateway string, dns []string) error
 	GetWiFiConfig(ctx context.Context) (map[string]map[string]any, error)
 	SetWiFiConfig(ctx context.Context, iface, ssid, password, encryption string) error
-	// ScanWiFi triggers a live access-point scan. Requires the device's HTTP
-	// CGI port (80) to be reachable, unlike the rest of this interface which
-	// rides the existing DVRIP session.
+	// ScanWiFi triggers a live access-point scan.
 	ScanWiFi(ctx context.Context) ([]dahua.WiFiAP, error)
 }
 
@@ -1232,22 +1230,15 @@ func (h *hikCamera) GetRemoteDevices(ctx context.Context) ([]dahua.RemoteChannel
 	return h.client.GetRemoteDevices(ctx)
 }
 
-// errHikWiFiUnsupported is returned by hikCamera's Wi-Fi methods: this
-// milestone implements static-IP config for Hikvision (LAN and Wi-Fi
-// interfaces alike) but not SSID/password provisioning or live AP scanning.
-// GetWiFiConfig returning an error makes the web UI hide the Wi-Fi SSID
-// section, exactly as it does for a Dahua device with no radio.
-var errHikWiFiUnsupported = errors.New("cấu hình SSID/mật khẩu Wi-Fi chưa hỗ trợ cho Hikvision (chỉ đặt IP tĩnh)")
+// errHikWiFiUnsupported is returned by hikCamera's Wi-Fi methods when
+// connected over HTTP ISAPI only (sdk == nil, including Tiandy's ISAPI config
+// plane). Pure-Go Port 8000/8443 sessions support full Wi-Fi config & AP scan
+// via 0x20140/0x20141/0x20142/0x20145.
+var errHikWiFiUnsupported = fmt.Errorf("cấu hình SSID/mật khẩu Wi-Fi chỉ hỗ trợ qua cổng 8000/8443 cho Hikvision/EZVIZ (HTTP ISAPI chỉ hỗ trợ đặt IP tĩnh): %w", ErrUnsupported)
 
-// GetNetworkConfig reads every interface's static IP / DHCP config over ISAPI
-// and maps it into the same NetworkConfig shape the Dahua path produces, so
-// the web API and UI render Hikvision network settings with no vendor-specific
-// branch. Interfaces are keyed by the device's own id ("1" = LAN, "2" = Wi-Fi
-// on wireless models); the first is reported as the default.
-func (h *hikCamera) GetNetworkConfig(ctx context.Context) (dahua.NetworkConfig, error) {
-	if h.useBinary(ctx) {
-		return dahua.NetworkConfig{}, fmt.Errorf("hik8000: network config requires ISAPI/STDXMLConfig: %w", ErrUnsupported)
-	}
+// isapiGetNetworkConfig reads every interface's static IP / DHCP config over
+// ISAPI and maps it into the shared NetworkConfig shape.
+func (h *hikCamera) isapiGetNetworkConfig(ctx context.Context) (dahua.NetworkConfig, error) {
 	ifaces, err := h.client.GetNetworkInterfaces(ctx)
 	if err != nil {
 		return dahua.NetworkConfig{}, err
@@ -1272,29 +1263,6 @@ func (h *hikCamera) GetNetworkConfig(ctx context.Context) (dahua.NetworkConfig, 
 		}
 	}
 	return cfg, nil
-}
-
-// SetStaticIP writes one interface's IP configuration over ISAPI. iface is the
-// device's own interface id ("1"/"2"), matching a key from GetNetworkConfig.
-func (h *hikCamera) SetStaticIP(ctx context.Context, iface string, dhcpEnable bool, ip, mask, gateway string, dns []string) error {
-	if h.useBinary(ctx) {
-		return fmt.Errorf("hik8000: static IP config requires ISAPI/STDXMLConfig: %w", ErrUnsupported)
-	}
-	return h.client.SetStaticIP(ctx, iface, dhcpEnable, ip, mask, gateway, dns)
-}
-
-// GetWiFiConfig / SetWiFiConfig / ScanWiFi satisfy NetworkSettings but are not
-// implemented for Hikvision in this milestone (static IP only).
-func (h *hikCamera) GetWiFiConfig(ctx context.Context) (map[string]map[string]any, error) {
-	return nil, errHikWiFiUnsupported
-}
-
-func (h *hikCamera) SetWiFiConfig(ctx context.Context, iface, ssid, password, encryption string) error {
-	return errHikWiFiUnsupported
-}
-
-func (h *hikCamera) ScanWiFi(ctx context.Context) ([]dahua.WiFiAP, error) {
-	return nil, errHikWiFiUnsupported
 }
 
 // Reboot restarts the device via ISAPI /System/reboot or Port 8000 0x30900.
