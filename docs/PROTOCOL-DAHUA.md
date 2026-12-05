@@ -39,6 +39,13 @@ All frames: a 32-byte header + payload.
    `0x050200080000a1aa`, payload = the hash string.
 5. Response header: `ErrorCode` at `[8:12]` (`0x0008` = OK; `0x01 0x00` = wrong password, `0x01 0x01` = invalid username, `0x01 0x04` = account locked with optional `LockLeftTime:<seconds>\r\n` in response body), `SessionID` at `[16:20]`.
 
+### Post-2024 DVRIP STARTTLS & Auth Forensics
+
+- **STARTTLS upgrade on DVRIP**: Sending `hdr[1] = 0x07` (`a0 07 00 60 ... 05 02 <client> 01 00 00 a1 aa`) triggers a `0xb0` acknowledgement with `err = 0x01 0x0f`. The client then upgrades the **same** TCP socket to `TLSv1.2` and runs Step 1 (`0xa0 ... 01`) + Step 2 (`0xa0 ... 08`) inside the TLS session.
+- **Remaining attempts counter (`hdr[29]` / `byLeftLogTimes`)**: On `0x01 0x00` auth-failure responses, `hdr[29]` reports the remaining login attempts before lockout (`0` once locked).
+- **Anti-username-enumeration**: Post-2024 NVR firmwares return `0x01 0x00` for **both** wrong password and nonexistent/wrong-case usernames rather than distinguishing `0x01 0x01`.
+- **Per-username lockout across IPs (`0x01 0x04`)**: Lockout is enforced per account username across source IPs and includes `LockLeftTime:<seconds>\r\n` (typically `LockLeftTime:1800`, 30 minutes) in the `0xb0` body. Clients must never trigger blind fallback retries after `0x01 0x00` or `0x01 0x04`.
+
 Then all calls are JSON-RPC `{"method","params","id","session"}` over `\xf6` frames.
 
 ## Config get/set (`configManager`)
