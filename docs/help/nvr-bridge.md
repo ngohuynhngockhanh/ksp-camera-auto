@@ -10,12 +10,18 @@ keywords:
   - không thẻ nhớ
   - /dev/shm/kspcam-clips
   - faststart
+  - mpegts
+  - dvrip live
+  - bridge stream
+  - bridge channels
 ui: "#nvr"
 covers:
   - /api/v1/bridge/status
   - /api/v1/bridge/recordings
   - /api/v1/bridge/clip.mp4
   - /api/v1/bridge/flush-cache
+  - /api/v1/bridge/stream
+  - /api/v1/bridge/channels
 related:
   - xem-lai
   - shinobi-nvr
@@ -35,6 +41,19 @@ Khi Edge Box không gắn thẻ nhớ `/media/usb1` hoặc thẻ nhớ gặp s�
 - Clip trả về vẫn là MP4 chuẩn `+faststart` (`moov` trước `mdat`, thẻ `hvc1`), phục vụ `HTTP 206 Partial Content` như mọi nguồn khác — `go-shinobi-ksp` và `redbida-go` dùng được ngay, không cần cấu hình thêm.
 - Camera Hikvision chỉ mở HTTP (cổng 80) vẫn dùng đường RTSP như trước; đầu ghi Dahua và đầu ghi Hikvision HTTP không thay đổi.
 
+## Luồng trực tiếp 24/7 qua giao thức gốc (`MPEG-TS` / `fMP4` — không dùng RTSP)
+
+Bên cạnh chức năng xem lại VOD, cầu nối hỗ trợ cấp luồng video trực tiếp 24/7 cho `go-shinobi-ksp` ghi hình và phát HLS trực tiếp bằng **`-c:v copy`** (không mã hóa lại video trên CPU):
+
+- **`GET /api/v1/bridge/stream`**:
+  - Tham số truy vấn: `id=<deviceId>` hoặc `mid=<monitorId>`, `channel=<0-based>` (hoặc bí danh `ch=<0-based>`, mặc định `0`), `stream=<0..3>` (`0` luồng chính HD, `1` luồng phụ SD), `format=mpegts|fmp4` (mặc định `mpegts`), `audio=0|1` (mặc định `1`).
+  - Đối với đầu ghi / camera **Dahua & KBVision**, cầu nối kéo luồng trực tiếp qua giao thức nhị phân **DVRIP** (tự dùng chung phiên điều khiển cho nhiều kênh trên cùng một đầu ghi và tự động chuyển cổng dự phòng `8888`), đóng gói thuần Go sang `MPEG-TS` (`video/mp2t`, H.264/H.265 + ADTS AAC; tự loại bỏ âm thanh G.711 không tương thích) và chỉ trả `HTTP 200` (kèm header `X-Kspcam-Video-Codec: h264|h265`) khi đã nhận đủ khung hình khóa IDR đầu tiên.
+  - Nếu kênh bị giới hạn quyền tài khoản đầu ghi, endpoint trả về `HTTP 403`; kênh mất kết nối trả `HTTP 503`; hết thời gian chờ khung hình khóa đầu tiên trả `HTTP 504`.
+  - Hỗ trợ chia sẻ 1 kết nối gốc cho nhiều tiến trình đọc cùng lúc (fan-out) và đóng ngay phiên đầu ghi khi không còn bên đọc nào, giới hạn tối đa `max_live_streams` (mặc định `64` luồng đồng thời, chạy liên tục 24/7 không giới hạn phiên 10 phút).
+- **`GET /api/v1/bridge/channels`**:
+  - Tham số truy vấn: `id=<deviceId>`, `probe_live=0|1` (mặc định `1`), `stream=<0..3>` (mặc định `0`).
+  - Đọc tên kênh gốc (`ChannelTitle` / danh sách kênh từ đầu ghi) và tùy chọn dò luồng trực tiếp ngắn từng kênh để phân loại chính xác kênh được cấp quyền (`permitted: true`, `online: true`, chuẩn nén `h264`/`h265`, độ phân giải, âm thanh), kênh không có quyền (`permitted: false`) hoặc kênh ngoại tuyến (`online: false`).
+
 ## Cấu hình xác thực `X-Kspcam-Key`
 
 Cấu hình trong `/opt/ksp-cam/config.yaml`:
@@ -47,6 +66,7 @@ bridge:
   max_spool_mb: 0
   clip_ttl_seconds: 600
   max_per_nvr: 2
+  max_live_streams: 64
 ```
 
-Các dịch vụ nội bộ trên cùng thiết bị (`127.0.0.1`) truyền khóa qua header `X-Kspcam-Key` khi gọi nhóm endpoint `/api/v1/bridge/status`, `/api/v1/bridge/recordings`, `/api/v1/bridge/clip.mp4` và `/api/v1/bridge/flush-cache`.
+Các dịch vụ nội bộ trên cùng thiết bị (`127.0.0.1`) truyền khóa qua header `X-Kspcam-Key` khi gọi nhóm endpoint `/api/v1/bridge/status`, `/api/v1/bridge/recordings`, `/api/v1/bridge/clip.mp4`, `/api/v1/bridge/flush-cache`, `/api/v1/bridge/stream` và `/api/v1/bridge/channels`.

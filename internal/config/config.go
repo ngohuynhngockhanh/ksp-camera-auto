@@ -191,6 +191,7 @@ type BridgeConfig struct {
 	MaxSpoolMB     int    `yaml:"max_spool_mb" json:"maxSpoolMb"`
 	ClipTTLSeconds int    `yaml:"clip_ttl_seconds" json:"clipTtlSeconds"`
 	MaxPerNVR      int    `yaml:"max_per_nvr" json:"maxPerNvr"`
+	MaxLiveStreams int    `yaml:"max_live_streams" json:"maxLiveStreams"`
 }
 
 func (b *BridgeConfig) UnmarshalYAML(value *yaml.Node) error {
@@ -307,6 +308,7 @@ func Default() Config {
 			MaxSpoolMB:     0, // 0 = auto-detect by system RAM (120 MB on <=1.3GB, 240 MB on >=2GB)
 			ClipTTLSeconds: 600,
 			MaxPerNVR:      2,
+			MaxLiveStreams: 64,
 		},
 		Scheduler: SchedulerConfig{
 			Enabled:       true,
@@ -466,6 +468,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Bridge.MaxPerNVR <= 0 {
 		c.Bridge.MaxPerNVR = d.Bridge.MaxPerNVR
+	}
+	if c.Bridge.MaxLiveStreams <= 0 {
+		c.Bridge.MaxLiveStreams = d.Bridge.MaxLiveStreams
 	}
 	if c.Scheduler.SchedulesFile == "" {
 		c.Scheduler.SchedulesFile = d.Scheduler.SchedulesFile

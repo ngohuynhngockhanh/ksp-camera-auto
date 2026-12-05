@@ -58,9 +58,11 @@ type Server struct {
 	events      *eventbus.Bus
 	uploadsDir  string
 	uploadsStop chan struct{}
-	bridge      *nvrBridge
-	scheduler   *scheduler.Scheduler
-	liveHub     *livehub.Hub
+	bridge                    *nvrBridge
+	bridgeStream              *bridgeStreamHub
+	bridgeChannelProbeTimeout time.Duration
+	scheduler                 *scheduler.Scheduler
+	liveHub                   *livehub.Hub
 }
 
 // New builds a Server with routes registered.
@@ -124,6 +126,7 @@ func New(cfg config.Config, inv *config.Inventory) (*Server, error) {
 	s.uploadsStop = make(chan struct{})
 	s.startUploadsCleaner(24 * time.Hour)
 	s.bridge = newNVRBridge(s)
+	s.bridgeStream = newBridgeStreamHub(s, cfg.Bridge.MaxLiveStreams)
 	s.liveHub = livehub.New(
 		s.newLiveSourceFactory(),
 		livehub.Config{},
@@ -168,6 +171,9 @@ func (s *Server) Close() {
 	if s.bridge != nil {
 		s.bridge.Close()
 	}
+	if s.bridgeStream != nil {
+		s.bridgeStream.Close()
+	}
 	if s.scheduler != nil {
 		s.scheduler.Stop()
 	}
@@ -196,11 +202,13 @@ func (s *Server) routes() {
 	s.mux.Handle("/mcp/", mcpHandler)
 	s.mux.Handle("/mcp/messages", mcpHandler)
 
-	// Internal Loopback / X-Kspcam-Key NVR & Cam-SD Playback Bridge (:2028 <-> :8080 / :2023).
+	// Internal Loopback / X-Kspcam-Key NVR & Cam-SD Playback/Live Bridge (:2028 <-> :8080 / :2023).
 	s.mux.HandleFunc("/api/v1/bridge/status", s.handleBridgeStatus)
 	s.mux.HandleFunc("/api/v1/bridge/recordings", s.handleBridgeRecordings)
 	s.mux.HandleFunc("/api/v1/bridge/clip.mp4", s.handleBridgeClipMP4)
 	s.mux.HandleFunc("/api/v1/bridge/flush-cache", s.handleBridgeFlushCache)
+	s.mux.HandleFunc("/api/v1/bridge/stream", s.handleBridgeStream)
+	s.mux.HandleFunc("/api/v1/bridge/channels", s.handleBridgeChannels)
 
 	// Authenticated JSON API. api() gates on the session and caps the request
 	// body (DoS guard on constrained boxes).

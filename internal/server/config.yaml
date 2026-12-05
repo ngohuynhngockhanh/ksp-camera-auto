@@ -64,6 +64,7 @@ bridge:
     max_spool_mb: 0
     clip_ttl_seconds: 600
     max_per_nvr: 2
+    max_live_streams: 64
 scheduler:
     enabled: true
     schedules_file: schedules.json

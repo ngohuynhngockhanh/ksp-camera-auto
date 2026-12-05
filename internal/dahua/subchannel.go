@@ -311,10 +311,10 @@ func (c *Client) callF4ContextLocked(ctx context.Context, payload string, timeou
 	})
 	hdr, resp, err := c.callF4Locked(payload, timeout)
 	stopCancel()
+	_ = c.conn.SetDeadline(time.Time{})
 	if err != nil && ctx.Err() != nil {
 		return [headerLen]byte{}, nil, ctx.Err()
 	}
-	_ = c.conn.SetDeadline(time.Time{})
 	return hdr, resp, err
 }
 
@@ -396,27 +396,66 @@ func paramValue(payload []byte, key string) string {
 }
 
 // f4ResponseError inspects a 0xf4 text response for explicit device-side error
-// markers (Result:false, Error:<msg>, or non-zero ErrorCode).
+// markers (Result:false, Error:<msg>, or non-zero ErrorCode) and wraps typed
+// permission/offline sentinels when the device reports them explicitly.
 func f4ResponseError(payload []byte) error {
 	if strings.EqualFold(paramValue(payload, "Result"), "false") {
 		if msg := paramValue(payload, "Error"); msg != "" {
-			return fmt.Errorf("rejected: %s", msg)
+			return wrapF4Error(msg, fmt.Errorf("rejected: %s", msg))
 		}
 		if ec := paramValue(payload, "ErrorCode"); ec != "" && ec != "0" {
-			return fmt.Errorf("rejected (ErrorCode=%s)", ec)
+			return wrapF4ErrorCode(ec, fmt.Errorf("rejected (ErrorCode=%s)", ec))
 		}
 		return fmt.Errorf("rejected (Result:false)")
 	}
 	if ec := paramValue(payload, "ErrorCode"); ec != "" && ec != "0" {
-		return fmt.Errorf("ErrorCode=%s", ec)
+		return wrapF4ErrorCode(ec, fmt.Errorf("ErrorCode=%s", ec))
 	}
 	if msg := paramValue(payload, "Error"); msg != "" &&
 		msg != "0" &&
 		!strings.EqualFold(msg, "ok") &&
 		!strings.EqualFold(msg, "success") {
-		return fmt.Errorf("error: %s", msg)
+		return wrapF4Error(msg, fmt.Errorf("error: %s", msg))
 	}
 	return nil
+}
+
+func wrapF4Error(msg string, fallback error) error {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	switch {
+	case strings.Contains(low, "forbidden"):
+		return fmt.Errorf("%w (%s)", ErrNetForbidden, msg)
+	case strings.Contains(low, "permission"),
+		strings.Contains(low, "authority"),
+		strings.Contains(low, "unauthoriz"),
+		strings.Contains(low, "denied"):
+		return fmt.Errorf("%w (%s)", ErrNoPermission, msg)
+	case strings.Contains(low, "offline"),
+		strings.Contains(low, "no video"),
+		strings.Contains(low, "disconnect"):
+		return fmt.Errorf("%w (%s)", ErrChannelOffline, msg)
+	default:
+		return fallback
+	}
+}
+
+func wrapF4ErrorCode(code string, fallback error) error {
+	switch strings.TrimSpace(code) {
+	case "1":
+		return fmt.Errorf("%w (ErrorCode=%s)", ErrNoPermission, code)
+	case "2":
+		return fmt.Errorf("%w (ErrorCode=%s)", ErrUnsupportedStream, code)
+	case "3":
+		return fmt.Errorf("%w (ErrorCode=%s)", ErrInsufficientRes, code)
+	case "11":
+		return fmt.Errorf("%w (ErrorCode=%s)", ErrPreempted, code)
+	case "12":
+		return fmt.Errorf("%w (ErrorCode=%s)", ErrNetForbidden, code)
+	case "16":
+		return fmt.Errorf("%w (ErrorCode=%s)", ErrChannelOffline, code)
+	default:
+		return fallback
+	}
 }
 
 func isTimeoutErr(err error) bool {

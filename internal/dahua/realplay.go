@@ -38,12 +38,13 @@ const (
 )
 
 const (
-	realPlayPathATimeout    = 3 * time.Second
-	realPlayAckWaitTimeout  = 250 * time.Millisecond
-	realPlayMonReplyTimeout = 100 * time.Millisecond
-	realPlayKeepalivePeriod = 1500 * time.Millisecond
-	realPlayReadIdleTimeout = 10 * time.Second
-	realPlayCloseTimeout    = 1500 * time.Millisecond
+	realPlayPathATimeout       = 3 * time.Second
+	realPlayAckWaitTimeout     = 250 * time.Millisecond
+	realPlayMonReplyTimeout    = 100 * time.Millisecond
+	realPlayKeepalivePeriod    = 1500 * time.Millisecond
+	realPlayCtrlKeepaliveDelay = 20 * time.Second
+	realPlayReadIdleTimeout    = 10 * time.Second
+	realPlayCloseTimeout       = 1500 * time.Millisecond
 )
 
 // RealPlayOptions tunes RealPlay negotiation behavior. Zero value uses the
@@ -59,6 +60,9 @@ type RealPlayOptions struct {
 	// KeepaliveInterval overrides the 0xa1 media keepalive interval.
 	// Defaults to 1.5s when <= 0.
 	KeepaliveInterval time.Duration
+	// ControlKeepaliveInterval overrides the 0xa1 control-socket heartbeat
+	// interval on owned Path A sessions. Defaults to 20s when <= 0.
+	ControlKeepaliveInterval time.Duration
 	// UseF1SubSocket opens a 2nd TCP socket with a 32-byte 0xf1 attach frame
 	// (1-based ch+1) when falling back to Path B (DVRIP protoVer == 5).
 	UseF1SubSocket bool
@@ -80,10 +84,15 @@ type RealPlaySession struct {
 	pending   []MediaFrame
 	stickyErr error
 
-	// Path B keepalive lifecycle (Path A uses sub.startKeepalive/stopKeepalive).
+	// Path B keepalive lifecycle (Path A media uses sub.startKeepalive/stopKeepalive).
 	pathBKaStop    chan struct{}
 	pathBKaDone    chan struct{}
 	pathBKaRunning bool
+
+	// Control-socket keepalive for standalone owned Path A sessions.
+	ctrlKaStop    chan struct{}
+	ctrlKaDone    chan struct{}
+	ctrlKaRunning bool
 
 	bytesReceived atomic.Uint64
 	closed        atomic.Bool
@@ -114,6 +123,9 @@ func OpenRealPlay(ctx context.Context, host string, port int, user, pass string,
 		_ = c.Close()
 	}
 	s.ownsClient = true
+	if s.path == RealPlayPathA {
+		s.startControlKeepalive(realPlayCtrlKeepaliveDelay)
+	}
 	return s, nil
 }
 
@@ -127,6 +139,38 @@ func OpenRealPlay(ctx context.Context, host string, port int, user, pass string,
 // request is sent so cameras with long SmartCodec GOPs emit an IDR promptly.
 func (c *Client) RealPlay(ctx context.Context, channel int, stream int) (*RealPlaySession, error) {
 	return c.RealPlayWithOptions(ctx, channel, stream, RealPlayOptions{})
+}
+
+// RealPlayPathA starts a Path A (0xf4 ControlConnection.Passive + 2nd TCP media
+// sub-socket + Monitor.General) live stream without falling back to Path B.
+// Safe to invoke concurrently for multiple channels sharing one logged-in *Client.
+func (c *Client) RealPlayPathA(ctx context.Context, channel int, stream int, opts ...RealPlayOptions) (*RealPlaySession, error) {
+	var opt RealPlayOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if channel < 0 {
+		return nil, fmt.Errorf("dahua: realplay: invalid channel %d (must be >= 0)", channel)
+	}
+	if stream < 0 || stream > 255 {
+		return nil, fmt.Errorf("dahua: realplay: invalid stream %d (must be 0..255)", stream)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if opt.PathATimeout <= 0 {
+		opt.PathATimeout = realPlayPathATimeout
+	}
+	if opt.AckWaitTimeout <= 0 {
+		opt.AckWaitTimeout = realPlayAckWaitTimeout
+	}
+	if opt.KeepaliveInterval <= 0 {
+		opt.KeepaliveInterval = realPlayKeepalivePeriod
+	}
+	return c.startRealPlayPathA(ctx, channel, stream, opt)
 }
 
 // RealPlayWithOptions is like RealPlay with explicit RealPlayOptions.
@@ -162,11 +206,14 @@ func (c *Client) RealPlayWithOptions(ctx context.Context, channel int, stream in
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if isChannelLevelRealPlayErr(pathAErr) {
+		return nil, pathAErr
+	}
 
 	// --- Path B: Fallback (Legacy binary 0x11 live monitor) ---
 	sessionB, pathBErr := c.startRealPlayPathB(ctx, channel, stream, pathAErr, opts)
 	if pathBErr != nil {
-		return nil, fmt.Errorf("dahua: realplay ch=%d stream=%d failed (path A: %v; path B: %w)", channel, stream, pathAErr, pathBErr)
+		return nil, fmt.Errorf("dahua: realplay ch=%d stream=%d failed (path A: %w; path B: %w)", channel, stream, pathAErr, pathBErr)
 	}
 	return sessionB, nil
 }
@@ -417,6 +464,46 @@ func (s *RealPlaySession) stopPathBKeepalive() {
 	<-s.pathBKaDone
 }
 
+func (s *RealPlaySession) startControlKeepalive(interval time.Duration) {
+	if interval <= 0 {
+		interval = realPlayCtrlKeepaliveDelay
+	}
+	if s.ctrlKaRunning || s.client == nil {
+		return
+	}
+	s.ctrlKaStop = make(chan struct{})
+	s.ctrlKaDone = make(chan struct{})
+	s.ctrlKaRunning = true
+	stopCh := s.ctrlKaStop
+	doneCh := s.ctrlKaDone
+	client := s.client
+
+	go func() {
+		defer close(doneCh)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-t.C:
+				if err := client.PingControl(3 * time.Second); err != nil {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (s *RealPlaySession) stopControlKeepalive() {
+	if !s.ctrlKaRunning {
+		return
+	}
+	s.ctrlKaRunning = false
+	close(s.ctrlKaStop)
+	<-s.ctrlKaDone
+}
+
 // Path returns whether this session is running on Path A (0xf4 Passive + 2nd TCP)
 // or Path B (legacy binary 0x11).
 func (s *RealPlaySession) Path() RealPlayPath {
@@ -573,6 +660,7 @@ func (s *RealPlaySession) Close() error {
 
 		switch s.path {
 		case RealPlayPathA:
+			s.stopControlKeepalive()
 			if s.sub != nil {
 				// 1. Control TCP: Monitor.General state:0 (fire-and-forget write per
 				// NetSDK sendMonitor_dvr2 so cameras that do not reply to

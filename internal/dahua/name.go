@@ -2,6 +2,22 @@ package dahua
 
 import "fmt"
 
+// GetChannelTitles reads every channel's configured title from the device's
+// ChannelTitle table in a single JSON-RPC call (0-based index order).
+func (c *Client) GetChannelTitles() ([]string, error) {
+	table, err := c.getTable("ChannelTitle")
+	if err != nil {
+		return nil, err
+	}
+	titles := make([]string, len(table))
+	for i, item := range table {
+		if chObj, ok := item.(map[string]any); ok {
+			titles[i], _ = chObj["Name"].(string)
+		}
+	}
+	return titles, nil
+}
+
 // GetChannelTitle reads the device's own channel name (ChannelTitle table).
 // Confirmed against Dahua's official HTTP API spec
 // (docs-sdk/dahua/dahua_http_api_for_ipcsd-v1.40.pdf, section 4.7):

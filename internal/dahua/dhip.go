@@ -33,6 +33,13 @@ const headerLen = 32
 // risking masking a real login failure as "unreachable".
 var ErrDialUnreachable = errors.New("dahua: connection unreachable")
 
+// Typed login errors returned by DVRIP authentication (\xa0/\xb0 handshake).
+var (
+	ErrAuthFailed          = errors.New("dahua: authentication failed")
+	ErrAccountLocked       = errors.New("dahua: account locked")
+	ErrUserAlreadyLoggedIn = errors.New("dahua: user already logged in")
+)
+
 // Client is a connected, authenticated DVRIP session. Not safe for concurrent
 // JSON-RPC calls; RealPlay coordinates control-channel access via ctrlMu.
 type Client struct {
@@ -161,7 +168,7 @@ func (c *Client) login(username, password string) error {
 	// 0x080800 on some Dahua NVRs) indicates login success. SessionID in header[16:20].
 	errCode := hdr[8:12]
 	if errCode[1] != 0x08 {
-		return fmt.Errorf("login failed: %s", dvripErrString(errCode))
+		return fmt.Errorf("login failed: %w", dvripLoginErr(errCode))
 	}
 	c.sessionID = binary.LittleEndian.Uint32(hdr[16:20])
 	return nil
@@ -195,21 +202,68 @@ func parseRealm(body string) (realm, random string, err error) {
 	return realm, random, nil
 }
 
-func dvripErrString(code []byte) string {
+func dvripLoginErr(code []byte) error {
 	switch {
 	case code[0] == 0x01 && code[1] == 0x00:
-		return "authentication failed (wrong password)"
+		return fmt.Errorf("%w (wrong password)", ErrAuthFailed)
 	case code[0] == 0x01 && code[1] == 0x01:
-		return "username invalid"
+		return fmt.Errorf("%w (username invalid)", ErrAuthFailed)
 	case code[0] == 0x01 && code[1] == 0x04:
-		return "account locked"
+		return ErrAccountLocked
 	case code[0] == 0x01 && code[1] == 0x11:
-		return "device not initialised"
+		return errors.New("device not initialised")
 	case code[0] == 0x03 && code[1] == 0x03:
-		return "user already logged in"
+		return ErrUserAlreadyLoggedIn
 	default:
-		return fmt.Sprintf("error code % x", code)
+		return fmt.Errorf("error code % x", code)
 	}
+}
+
+// PingControl sends a 32-byte DVRIP 0xa1 keepalive frame on the control TCP
+// socket (serialized via ctrlMu) and drains any immediate 0xb1 keepalive echo
+// or 0x80 ack so long-lived 24/7 Path A control sessions neither time out on
+// the NVR nor accumulate unread echo frames in the kernel receive buffer.
+func (c *Client) PingControl(timeout time.Duration) error {
+	if c == nil || c.conn == nil {
+		return net.ErrClosed
+	}
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	var ka [headerLen]byte
+	ka[0] = 0xa1
+
+	c.ctrlMu.Lock()
+	defer c.ctrlMu.Unlock()
+
+	_ = c.conn.SetWriteDeadline(time.Now().Add(timeout))
+	if _, err := c.conn.Write(ka[:]); err != nil {
+		return fmt.Errorf("dahua: control keepalive write: %w", err)
+	}
+	_ = c.conn.SetWriteDeadline(time.Time{})
+
+	// Drain any immediate 0xb1/0x80 echo without stalling if firmware stays silent.
+	drainWait := 250 * time.Millisecond
+	if timeout < drainWait {
+		drainWait = timeout
+	}
+	for i := 0; i < 4; i++ {
+		hdr, _, err := readDVRIPFrame(c.conn, time.Now().Add(drainWait))
+		if err != nil {
+			_ = c.conn.SetReadDeadline(time.Time{})
+			if isTimeoutErr(err) {
+				return nil
+			}
+			return fmt.Errorf("dahua: control keepalive read: %w", err)
+		}
+		if hdr[0] != 0xb1 && hdr[0] != 0x80 {
+			break
+		}
+		// After draining one echo, only peek briefly for any queued duplicates.
+		drainWait = 15 * time.Millisecond
+	}
+	_ = c.conn.SetReadDeadline(time.Time{})
+	return nil
 }
 
 // Call issues a JSON-RPC method with params over the DVRIP JSON (\xf6) frame.

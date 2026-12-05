@@ -1312,15 +1312,21 @@ func (s *Server) handleBridgeStatus(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	activeLive, maxLive := 0, s.cfg.Bridge.MaxLiveStreams
+	if s.bridgeStream != nil {
+		activeLive, maxLive = s.bridgeStream.Stats()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"enabled":        s.cfg.Bridge.Enabled,
-		"spoolDir":       s.bridge.spoolDir,
-		"spoolUsedBytes": used,
-		"spoolMaxBytes":  s.bridge.maxSpoolB,
-		"lowRamMode":     s.bridge.lowRAMBox,
-		"maxPerNvr":      s.bridge.maxPerNVR,
-		"mappings":       mappings,
+		"ok":                true,
+		"enabled":           s.cfg.Bridge.Enabled,
+		"spoolDir":          s.bridge.spoolDir,
+		"spoolUsedBytes":    used,
+		"spoolMaxBytes":     s.bridge.maxSpoolB,
+		"lowRamMode":        s.bridge.lowRAMBox,
+		"maxPerNvr":         s.bridge.maxPerNVR,
+		"activeLiveStreams": activeLive,
+		"maxLiveStreams":    maxLive,
+		"mappings":          mappings,
 	})
 }
 

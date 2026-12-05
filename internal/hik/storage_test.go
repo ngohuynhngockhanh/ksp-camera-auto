@@ -72,11 +72,13 @@ func TestGetStorageInfoMapsHealthyHDDToUsableStorage(t *testing.T) {
 		t.Fatalf("unexpected devices: %+v", devs)
 	}
 	d := devs[0].Details[0]
-	if d.TotalBytes != 3815447*(1<<20) {
-		t.Fatalf("TotalBytes = %d, want %d (MB->bytes)", d.TotalBytes, 3815447*(1<<20))
+	wantTotal := int64(3815447) * (1 << 20)
+	if d.TotalBytes != wantTotal {
+		t.Fatalf("TotalBytes = %d, want %d (MB->bytes)", d.TotalBytes, wantTotal)
 	}
-	if d.UsedBytes != (3815447-1000000)*(1<<20) {
-		t.Fatalf("UsedBytes = %d, want %d", d.UsedBytes, (3815447-1000000)*(1<<20))
+	wantUsed := int64(3815447-1000000) * (1 << 20)
+	if d.UsedBytes != wantUsed {
+		t.Fatalf("UsedBytes = %d, want %d", d.UsedBytes, wantUsed)
 	}
 	if d.IsError || d.IsNeedFormat {
 		t.Fatalf("healthy hdd should not be IsError/IsNeedFormat: %+v", d)
