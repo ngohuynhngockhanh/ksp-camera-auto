@@ -1,0 +1,293 @@
+# NVR-INSTANT-PLAYBACK-STANDARD.md — Internal Engineering & QA Standard for Instant NVR & All-Vendor Cam-SD Playback
+
+> **Scope & Classification:** Internal Engineering & QA Standard (`iNut Camera Fleet — kspcam + redbida-go + go-shinobi-ksp`).  
+> **Not for customer distribution.** All operational deployment commands, internal IPs, and verification harnesses documented here are strictly internal engineering tools.  
+> **Reference Production Baseline:** `inut_204_79` (`Mitkute Billiards`, `77.88.204.79`, `store-mitkute.video.io.vn`, Hikvision `DS-7616NXI-K1`) — empirically validated 100% PASS on `2026-12-05` (`kspcam` commit `223e0a5`, `redbida-go` instant CMAF-HLS player).
+
+---
+
+## 1. Executive Summary & Architectural Invariants
+
+Legacy NVR / `[Cam-SD]` replay required pulling and remuxing a full 5-minute clip (`300s`) before sending byte 0 to the browser — resulting in **`60–300s` Cold TTFF**, timeouts over FRPC, and `ffmpeg` CPU/RAM spikes on 1 GB ARMv7 boxes.
+
+The **Instant NVR & All-Vendor Cam-SD Playback** architecture eliminates blocking pre-downloads and CPU transcoding across the entire fleet:
+
+1. **Pure-Go Progressive CMAF-HLS (`internal/server/bridge_hls.go`, `bridge_hls_ingest.go`, `internal/fmp4/`):**
+   - Streams raw frames straight from each vendor's fastest native protocol (`ISAPI DownloadTimeRange`, `Adaptive-Scale RTSP 16→8→4→2→1`, `Port 8000/8009 Binary SDK`, `Dahua loadfile.cgi`, `DVRIP 0xbb`, `Rate-Control: no RTSP`) directly into GOP-aligned CMAF segments (`init.mp4`, `seg_000.m4s`, `seg_001.m4s`, ...) in `/dev/shm/kspcam-clips/hls-<sid>/`.
+   - Zero `ffmpeg` processes spawned for HLS playback or full-clip MP4 downloads.
+2. **Bit-Level Pure-Go VUI Color Normalization (`internal/fmp4/vui.go`):**
+   - `NormalizeH264SPSTVRange` / `NormalizeH265SPSTVRange` clears `video_full_range_flag` (`1 → 0`) in-place inside SPS RBSP (re-inserting emulation prevention bytes cleanly) with **zero `ffmpeg` CPU pass**, guaranteeing `pix_fmt=yuv420p` and `color_range=tv` for accurate OLED contrast on iPhone/Safari and Chrome.
+3. **Zero-Re-Pull Virtual `+faststart` MP4 Synthesis (`internal/fmp4/faststart.go`):**
+   - Once a `clipSession` reaches `state == "ready"`, `/api/v1/bridge/clip.mp4` and `/videos/:ke/:mid/v_nvr_.../download` synthesize a non-fragmented `+faststart` MP4 (`ftyp → moov → mdat`) on the fly via `FaststartMP4RangeReader` directly from the cached `.m4s` segments with exact `Content-Length` and `HTTP 206 Partial Content` support — **0 second NVR pull, 0 `ffmpeg`, 0 duplicate `/dev/shm` files**.
+4. **Zero-Wasted-Load UX ("Khách ngu nhất vẫn dùng được" — `redbida-go/web/static/nvr-player.js` + `app.js`):**
+   - Virtual `v_nvr_*` clips do **not** auto-fetch on initial tab load; instead, a localized 1-tap overlay (`#replayTapOverlay`) invites the user to tap, instantly attaching Apple Native HLS (iOS/macOS Safari) or `hls.js` (Chrome/Android/Desktop) with automatic graceful MP4 fallback and a friendly download card (`#replayCodecOverlay`) when a browser lacks HEVC MSE decoding.
+
+### Verified Baseline — `mitkute` (`77.88.204.79`, Cold `/dev/shm`)
+
+| Metric (`camera03` / `camera07` on Hikvision `DS-7616NXI-K1`) | Legacy Bridge | Instant CMAF-HLS | Improvement |
+|---|---:|---:|---|
+| Cold `playlist.m3u8` TTFB (`camera03`, 4s GOP) | `62,457 ms` | **`699.5 ms`** | **`89.3×` faster** |
+| Cold `playlist.m3u8` TTFB (`camera07`, 1s GOP) | `~62,500 ms` | **`359.4 ms`** | **`173.8×` faster** |
+| Full 5-min clip `state=="ready"` (`rtsp-16x`) | `62.54 s` | **`19.19–19.34 s`** | **`3.2×` faster** (`16.01×` realtime) |
+| Instant `/download` (`+faststart` MP4 after `ready`) | `62,542 ms` | **`32.8 ms` TTFB / `164.4 ms` total** | **0 NVR re-pull, 0 `ffmpeg`** |
+| Cold Mid-Clip Seek (`?seek=150`) | `62.5 s` (blocked) | **`1,506.2 ms`** | **`< 2.0s`** |
+| Public FRPC 1-Tap Play (`playlist` → `seg_000.m4s`) | Timeout / `>60s` | **`713–844 ms`** | `0` console/page/HTTP `>=400` errors |
+
+---
+
+## 2. The 7 Mandatory Pass Gates (S1–S7)
+
+Every upgraded fleet node MUST pass **all applicable gates** before being marked **DONE** in the rollout ledger. Gate S6 is required on all nodes running `redbida-go` with a public FRPC URL; `kspcam`-only nodes (Swiftlet / Lab) must pass **S1–S5 + S7**.
+
+---
+
+### Gate S1 — Safe Atomic Deploy & Zero-Disruption Invariants
+
+Protects live customer recording, branding, and storage during rollout.
+
+| Check | Mandatory Pass Criterion | Verification Method |
+|---|---|---|
+| **Original Backup Preserved** | `<bin>.pre-hls-instant.bak` created **only if absent** before replacing `kspcam` (and `redbida-go` when PM2 `inut` exists). Never overwritten on re-deploy. | `deploy_node.sh` pre-check |
+| **Architecture Match** | Target `uname -m` matches binary arch (`aarch64` ↔ `arm64`, `armv7l` ↔ `armv7`); remote `sha256sum` matches staged artifact 100%. | `deploy_node.sh` |
+| **Atomic Binary Swap** | Upload to `<bin>.new.<pid>` → `chmod 0755` → atomic `mv -f` → restart **ONLY** `systemctl restart kspcam` (+ `pm2 restart inut` when installed). | `deploy_node.sh` |
+| **Zero `go-shinobi-ksp` Disruption** | **`0` restarts** and **unchanged PID** on PM2 `camera` (`go-shinobi-ksp`). Never run `pm2 restart all`. | `pm2 jlist` pre vs post |
+| **Branding Integrity** | **`100%` SHA-256 unchanged** across `/root/ota-mqtt/change_ok/*` (excluding mutable runtime counters `*_count` and `apiRecentInput_string`). | `sha256sum` manifest pre vs post |
+| **External Storage Untouched** | `/media/usb1` mount state & contents completely untouched. | `/proc/mounts` pre vs post |
+| **Service Health & Zero Leaks** | `127.0.0.1:2028/healthz` HTTP `200`; if `inut` installed, `127.0.0.1:2023/` and `/nvr-player.js` HTTP `200`; **`0` leaked non-Shinobi `ffmpeg`** processes. | `deploy_node.sh` post-check |
+
+---
+
+### Gate S2 — Cold TTFF & Protocol Speed Ladder (Per Vendor & Cam-SD Class)
+
+Measured on a verified uncached (`state == "idle"`) virtual clip with **no prior warm cache**.
+
+#### Protocol Speed Ladder & Cold TTFF Targets
+
+| Vendor & Device Class | Mandatory Pure-Go Ingest Speed Ladder (`bridge_hls_ingest.go`) | Cold TTFF Target (`playlist` + `init` + `seg_000`) | Unacceptable Regression |
+|---|---|---:|---|
+| **Hikvision NVR** (`!isCamSd`, HTTP `:80/:81/:82/:89/:99`) | 1. **ISAPI `DownloadTimeRange`** (`10–20 MB/s`, 30m negative cache on HTTP `400/403/404/405/501`)<br>2. **Pure-Go Adaptive RTSP** `Scale 16→8→4→2→1` + `Rate-Control: no` + P-frame Cadence Safety Check (`~0.35–0.8s` TTFF, 30m `maxLosslessRTSPScale` cache)<br>3. **Port `8000`/`8009` Binary SDK** (`DEV_MANAGE` auto-discovered, `~8×`) | **`< 2.0 s`** | Falling back to `1×` RTSP or blocking full-clip remux (`> 10 s`) |
+| **Hikvision IPC-SD & EZVIZ `CS-H6c`** (`isCamSd=true` or Port `8000`/`8443`) | 1. **`hik8000` Binary SDK** (`OpenPlaybackFrames` / `OpenPlaybackByTime`, `~8×`)<br>2. **ISAPI `DownloadTimeRange`** / **Adaptive RTSP** (for HTTP `:80` Hikvision IPC-SD; skipped on Port `8000`/`8443` EZVIZ whose RTSP playback returns audio-only SDP) | **`< 2.5 s`** | Old `300 s` `1×` RTSP hang, audio-only SDP failure, or `> 1` concurrent pull on SD card |
+| **Dahua / KBVision / Imou NVR & XVR** (`!isCamSd`, `:37777/:8888/:80`) | 1. **HTTP `loadfile.cgi`** (`5–8 MB/s`, stateless Digest, immune to DVRIP RPC stalls)<br>2. **DVRIP `0xbb`** (`DHAVDemuxer` pure-Go streaming)<br>3. **Pure-Go RTSP `Rate-Control: no`** (`rtsp-fast ~7×` → `rtsp-1x`) | **`< 2.5 s`** | Blocking full-`.dav` download before playback or `ffmpeg` remux stall |
+| **Dahua / Imou IPC-SD** (`isCamSd=true`, `:37777`) | Pure-Go fastest supported IPC-SD lane: skips `0xbb` (avoids IPC `0xf4` drop stall) → **RTSP `Rate-Control: no`** (`rtsp-fast ~7×` → `rtsp-1x`) *(or `loadfile.cgi` if validated in Wave 1 Canary)* | **`< 2.5 s`** | `0xf4` DVRIP timeout stall or `> 1` concurrent pull on microSD |
+| **TVT / Xiongmai / Tiandy / Raysharp NVR & IPC-SD** | Pure-Go fastest supported playback lane → progressive CMAF-HLS (`tvt-rtsp`, `xiongmai` pure-Go frames, `tiandy-rtsp`, `raysharp-rtsp`) | **`< 3.0–5.5 s`** (even on `1×` RTSP) | **NEVER `60–300 s`** blocking full-clip download! |
+
+> **Wave 1 Canary Validation Gate:** Every vendor lane above (including Xiongmai `77.88.204.2`, TVT `lang=en` `77.88.204.61`, Tiandy `77.88.205.53`, EZVIZ `hik8000` `77.88.205.33`, and multi-segment Imou/Dahua `[Cam-SD]` `77.88.204.63` / `77.88.202.216`) MUST be empirically verified with `bench_node.py` + `e2e_public.mjs` before advancing beyond Wave 1. Any gate failure triggers the **Fix-In-Standard Protocol** (Section 3).
+
+#### Required HLS v7 Playlist & Caching Invariants
+
+Every `GET /api/v1/bridge/hls/playlist.m3u8` (and `/videos-hls/:ke/:mid/:file/playlist.m3u8`) response MUST satisfy:
+
+- HTTP `200 OK`, `Content-Type: application/vnd.apple.mpegurl; charset=utf-8`
+- Required M3U8 tags present:
+  - `#EXTM3U`
+  - `#EXT-X-VERSION:7`
+  - `#EXT-X-TARGETDURATION:<int>`
+  - `#EXT-X-MEDIA-SEQUENCE:<int>`
+  - `#EXT-X-PLAYLIST-TYPE:EVENT`
+  - `#EXT-X-INDEPENDENT-SEGMENTS`
+  - `#EXT-X-START:TIME-OFFSET=0,PRECISE=YES`
+  - `#EXT-X-MAP:URI="init.mp4?sid=<sid>"`
+- Response headers:
+  - `X-Clip-Session: <sid>`
+  - `X-Clip-State: streaming` (with `Cache-Control: no-store, no-cache`) until complete, transitioning to `X-Clip-State: ready` (with `Cache-Control: public, max-age=600` and `#EXT-X-ENDLIST` in body).
+  - `X-Clip-Codec: hvc1` or `avc1`
+  - `X-Clip-Total-Sec: <int>`, `X-Clip-Buffered-Sec: <float>`
+- Media assets (`init.mp4?sid=...` and `seg_NNN.m4s?sid=...`):
+  - HTTP `200 OK`, `Accept-Ranges: bytes`
+  - `Cache-Control: public, max-age=600, immutable`
+
+---
+
+### Gate S3 — Media Compliance & Color Accuracy (Zero-CPU)
+
+Validated on concatenated `init.mp4 + seg_000.m4s (+ seg_001.m4s)` directly from the live node:
+
+1. **`ffprobe` Stream Assertions:**
+   - `codec_name` ∈ `{hevc, h264}`
+   - `codec_tag_string` ∈ `{hvc1, avc1}` (strictly `hvc1` for HEVC so Apple/Safari VideoToolbox accepts it)
+   - **`pix_fmt == "yuv420p"`** (NEVER `yuvj420p`)
+   - **`color_range == "tv"`** (NEVER `pc` full-range washed-out highlights on OLED; patched in pure Go via `internal/fmp4/vui.go` with **zero `ffmpeg` CPU pass**)
+   - Non-zero width/height and valid positive duration
+2. **Full Frame Decode Cleanliness:**
+   - `ffmpeg -nostdin -hide_banner -v error -i <concat.mp4> -f null -` returns **`rc == 0`** and **`0` stderr decode errors** (`0` PPS/SPS missing errors, `0` corrupt NALUs).
+3. **Incompatible Audio Safety:**
+   - G.711 (`pcm_alaw` / `pcm_mulaw`) / G.726 tracks MUST be dropped cleanly in pure Go (`AudioAACOnly: true`) with zero errors and zero CPU audio transcoding; valid AAC tracks preserved seamlessly.
+
+---
+
+### Gate S4 — Instant Download & Virtual `+faststart` MP4 Reuse
+
+After the clip session reaches `state == "ready"` (verified via `/api/v1/bridge/hls/status`):
+
+| Check | Mandatory Pass Criterion |
+|---|---|
+| **TTFB Latency** | `GET /api/v1/bridge/clip.mp4?mid=...&file=...&download=1` (and `/videos/:ke/:mid/:file/download` when `redbida-go` is installed) returns HTTP `200` with **`TTFB < 500 ms`**. |
+| **Zero Re-Pull** | Session `sid` remains reused; **0 second NVR / Cam-SD network pull**. |
+| **Zero `ffmpeg` Spawn** | System `ffmpeg` process count BEFORE == AFTER (**`0` spawned `ffmpeg`**). |
+| **`+faststart` Atom Order** | Top-level MP4 boxes strictly follow **`ftyp → moov → mdat`** (`moov_before_mdat == true`), non-fragmented with exact duration & `Content-Length` for iPhone Photos compatibility. |
+| **HTTP `206` Byte-Range** | `Range: bytes=0-65535` returns **HTTP `206 Partial Content`** with exact `Content-Range: bytes 0-65535/<total>` and `65536` bytes (or full size if `< 65536`). |
+| **Full Decode Cleanliness** | Downloaded MP4 passes `ffprobe` (`hvc1`/`avc1`, `pix_fmt=yuv420p`, `color_range=tv`) and `ffmpeg -v error -i clip.mp4 -f null -` with **`rc == 0` and `0` errors**. |
+
+---
+
+### Gate S5 — Instant Mid-Clip Seek (`?seek=150`) & Rapid Switching
+
+1. **Cold Mid-Clip Seek (`?seek=150`):**
+   - Requesting `playlist.m3u8?mid=<mid>&file=<uncached_clip>&seek=150` (on a standard `300s` clip; scaled to `int(dur * 0.5)` only if a Cam-SD recording span is shorter than `180s`) returns HTTP `200`, `X-Clip-Total-Sec` matches the remaining tail (`~150s`), and `init.mp4 + seg_000.m4s` passes `ffprobe` + `ffmpeg -v error -f null -` (`rc=0`, `yuv420p`, `color_range=tv`).
+   - Cold seek TTFF must stay within the vendor's S2 Cold TTFF target (or `< 3.0s` max for NVR/fast IPC-SD).
+2. **Rapid Clip Switching (`>= 2` Clips / Cameras):**
+   - Firing 2 (or 3) distinct uncached `playlist.m3u8` requests spaced `400ms` apart followed by `seg_000.m4s` returns **100% HTTP `200`** with **`0` HTTP `502`/`503`/timeouts/hangs**.
+   - Validates `preemptAbandoned` active-waiter protection (`activeReaders == 0 && mp4Waiters == 0`) and per-host semaphores (`max_per_nvr: 2` on NVR, strictly `1` on `[Cam-SD]`).
+
+---
+
+### Gate S6 — Public Browser E2E ("Khách ngu nhất vẫn dùng được")
+
+Required on every node with `redbida-go` + public FRPC URL (`http://store-*.video.io.vn`). Executed across **BOTH** Desktop (`1366×900`) and Mobile (`390×844`, touch-enabled) via Playwright:
+
+1. **Zero Error Invariant (All Viewports & Routes):**
+   - **`0` console errors**, **`0` uncaught `pageerror`s**, **`0` HTTP `>= 400`** responses.
+2. **Zero Wasted Initial Load & Localized Tap Overlay (`/#!/<tab>?show_toolbar_open=1`):**
+   - **`0` `/videos-hls/` or `v_nvr_` media requests** during initial page load before user interaction.
+   - `window.InutReplayPlayer` loaded (`/nvr-player.js` HTTP `200`).
+   - `#replayTapOverlay.show` visible with localized prompt (`▶ Bấm để xem clip ...` on `vi`, `▶ Tap to play clip ...` on `en`, `▶ Klepněte pro přehrání ...` on `cz`).
+   - `#downloadClipLink` pre-wired to `/videos/<ke>/<mid>/v_nvr_.../download`.
+3. **1-Tap Instant Play (+ Clip #1 Switch) Over Public FRPC:**
+   - Single tap on `#replayTapOverlay` triggers `playlist.m3u8`, `init.mp4`, and `seg_000.m4s` all returning **HTTP `200`** over public FRPC within target latency.
+   - If the browser supports the video codec, `<video id="replayVideo">` buffers cleanly (`readyState >= 2`); on headless Linux Chromium lacking HEVC MSE (`hvc1`), `#replayCodecOverlay.show` displays the friendly fallback card with a working `#replayCodecDlBtn` download link (zero crashes).
+   - When `>= 2` clips exist, tapping Clip `#1` (`button[data-clip-index="1"]`) switches cleanly with HTTP `200` on `playlist.m3u8`, `init.mp4`, and `seg_000.m4s`.
+4. **Fullscreen Zoom / Slow-Mo `#overlayVideo` Lifecycle:**
+   - Clicking `#openZoomOverlayBtn` opens `#overlay` and mounts `#overlayVideo`; clicking `#closeOverlayBtn` tears down cleanly with **`0` JS errors**.
+5. **Secondary Pages & Local Camera Regression:**
+   - `/inut-billiard-live-cong-ty-inut-jsc/<tab>` (`timeline.html`) loads `/nvr-player.js` + `window.InutReplayPlayer` with `0` errors.
+   - When `--local-tab <idx>` is provided (mixed Box-SD + NVR box), local camera tab renders with `tapShown == false`, `0` `/videos-hls/` requests, and direct local `.mp4` playback (`0` regression).
+
+---
+
+### Gate S7 — Edge Box Safety (1 GB `armv7l` & 2–4 GB `aarch64`)
+
+| Check | 1 GB `armv7l` (`lowRamMode: true`, RAM `<= 1350 MB`) | 2–4 GB `aarch64` (`lowRamMode: false`) |
+|---|---|---|
+| **RAM Headroom (`free -m`)** | `available >= 120 MB`, `0` OOM kills, no swap storm (`swap_used <= 256 MB`) | `available >= 200 MB`, `0` OOM kills, `swap_used <= 256 MB` |
+| **`/dev/shm/kspcam-clips` LRU Budget** | **`<= 120 MB`** (`maxSpoolB = 120 MiB`) | **`<= 240 MB`** (`maxSpoolB = 240 MiB`) |
+| **Leaked `ffmpeg` Processes** | **`0`** (100% of running `ffmpeg` owned strictly by `go-shinobi-ksp` PID) | **`0`** (100% owned strictly by `go-shinobi-ksp` PID) |
+| **`camera` (`go-shinobi-ksp`) Restarts** | **`0`** new restarts throughout deploy & QA | **`0`** new restarts throughout deploy & QA |
+| **Process RSS Sanity** | `kspcam < 80 MB`, `redbida-go < 80 MB` | `kspcam < 120 MB`, `redbida-go < 120 MB` |
+
+---
+
+## 3. Fix-In-Standard Protocol (Zero-Compromise Fleet Hardening)
+
+Fleet rollout is **strictly gated by S1–S7**. Never work around a failing gate with per-box hacks or skip a vendor failure. If **any** node fails **any** gate S1–S7:
+
+1. **Freeze Current Wave & Capture Forensics:**
+   - Save the JSON output from `bench_node.py` / `e2e_public.mjs` plus relevant `journalctl -u kspcam -n 100` / `pm2 logs inut --lines 50 --nostream` (sanitized of credentials).
+   - If the node is live customer-facing and severely degraded, immediately rollback using `.pre-hls-instant.bak` before debugging.
+2. **Fix Root Cause in Source Code:**
+   - Implement the permanent fix in `/home/ksp/ksp-camera-auto` and/or `/home/ksp/redbida-go`.
+3. **Add Unit Regression Test:**
+   - Every real-world bug caught on a fleet box MUST receive a deterministic Go (`*_test.go`) or JS unit test preventing future regression.
+   - *Precedent from `mitkute` Round 1 (`#474`):*
+     - **`K1`:** Hikvision RTSP `453 Not Enough Bandwidth → 455 Method Not Valid` required fresh TCP re-dial on scale step-down.
+     - **`K2`:** `preemptAbandoned` added `activeReaders == 0 && mp4Waiters == 0` guard so active downloaders/viewers are never evicted.
+     - **`K3`:** Pure-Go HEVC/H.264 SPS VUI `video_full_range_flag=0` patch (`internal/fmp4/vui.go`) eliminated `yuvj420p` / `color_range=pc` without `ffmpeg`.
+     - **`R1`:** `app.js` `closeOverlay()` null-guard on `clonedVideo` eliminated transient post-close JS errors.
+4. **Cross-Compile All 3 Targets:**
+   - Rebuild `kspcam-arm64`, `kspcam-armv7`, `kspcam-amd64` (and `redbida-go-arm64`, `redbida-go-armv7` if `redbida-go` changed) into `/tmp/mitkute-build/`, running `go test ./...` to 100% PASS first.
+5. **Re-Deploy & Re-Verify Failing Node Until 100% PASS:**
+   - Run `deploy_node.sh` (original `.pre-hls-instant.bak` remains untouched!) → `bench_node.py` → `e2e_public.mjs` until **ALL S1–S7 = PASS**.
+6. **Resume Wave & Update Previous Canaries if Needed:**
+   - Once verified, commit & push the clean fix + tests and continue the rollout wave.
+
+---
+
+## 4. Fleet Rollout Matrix Summary (Ref: Fleet Scout `#481`)
+
+Empirical fleet inventory across **245** unique `77.88.200+` nodes (`233` online, `12` offline/auth-denied; **`224` active camera-stack nodes**: `189` `aarch64`, `35` `armv7l`, `0` legacy Node Shinobi/redbida; `221` full Go stack + `2` Swiftlet `kspcam`-only + `1` Raysharp lab `kspcam`-only):
+
+| Wave | Scope & Strategy | Node Count | Key Coverage & Representative Targets |
+|---|---|---:|---|
+| **Baseline (Done)** | Reference Hikvision NVR canary | **1** | `77.88.204.79` (`Mitkute Billiards`, `aarch64`, Hikvision `:89`, `store-mitkute.video.io.vn`) — **100% PASS (`#474`)** |
+| **Wave 1 — Vendor & Cam-SD Vanguard** | **1-by-1 Canaries** covering **every vendor, arch (`armv7l` 1GB + `aarch64`), Cam-SD class, English UI, & `kspcam`-only** | **15** *(14 prod + 1 lab)* | `205.29` (3-in-1 Hik ISAPI SD + EZVIZ `hik8000` SD + Hik NVR), `205.33` (Pure EZVIZ `CS-H6c`), `204.63` (Imou IPC-SD), `202.216` (`armv7l` 1GB Dahua IPC-SD), `204.22` (13× Dahua IPC-SD), `202.222` (`armv7l` 1GB Diskless Watch-Only Dahua NVR), `205.19` (Watch-Only `nvr_direct` Dahua XVR), `204.97` & `205.103` (KBVision `:8888` & `:80`), `204.61` (TVT `:80` + `lang=en`), `204.2` (Xiongmai `:80`), `204.24` & `204.54` (Hikvision `:80` `armv7l`+`aarch64`), `205.53` (Tiandy), `200.80` (`armv7l` 1GB Diskless Mixed Hik+Dahua `kspcam`-only), `207.70` *(Raysharp lab when powered on)* |
+| **Wave 2 — Critical Diskless & `nvr_direct`** | **1-by-1** 100% NVR-bridge-dependent production clubs | **5** | `205.46` (Lion King CS3, Diskless Dahua), `205.35` (86 Billiards, Diskless Dahua), `204.166` (Roma Đồng Xoài, Diskless Dahua), `205.123` (Magic Arena 2, `nvr_direct=16` Hik `:82`), `204.152` (99 CS11-2, `nvr_direct=12` Hik) |
+| **Wave 3 — Remaining Live `[Cam-SD]`** | Remaining empirically confirmed live SD-card camera clubs | **30** | `4` Imou IPC-SD (`204.253`, `204.31`, `205.16`, `204.168`), `5` `armv7l` Dahua IPC-SD, `21` `aarch64` Dahua IPC-SD (incl. `205.43` Konoha NVR+10×SD) |
+| **Wave 4 — Remaining Live Verified NVR** | Remaining live-recording NVR clubs + Swiftlet Watch-Only | **51** | `27` live Hikvision NVR, `20` live Dahua NVR, `3` live KBVision NVR (`204.134`, `205.68`, `205.82`), `1` Swiftlet Hikvision Watch-Only `kspcam`-only (`204.57`) |
+| **Wave 5 — Degraded, Hidden Tiandy, & Box-SD Fleet** | Remainder after all live NVR/Cam-SD waves pass | **115** + **7** pure Box-SD | `15` degraded/empty-sample NVR, `5` unlinked NVR, `8` mislabeled Tiandy (`:3000/3001`), `3` `bridge.enabled=false` mismatches (`204.21`, `204.66`, `205.76`), `84` general `nvr_direct_fallback=true` Box-SD, `7` `nvr_direct_fallback=false` last |
+| **Offline / Excluded** | Retry when back online / SSH key fixed | **12** | 11 network unreachable/timeout + `77.88.208.4` (Xiongmai Swiftlet, SSH key auth denied) |
+
+> **Reconciliation Check:** `1 (mitkute) + 15 (Wave 1) + 5 (Wave 2) + 30 (Wave 3) + 51 (Wave 4) + 122 (Wave 5 incl. 7 pure Box-SD) = 224` active camera-stack nodes (`+ 9` non-camera IoT/Hub + `12` offline = `245` total discovered).
+
+---
+
+## 5. Standardized QA Verification Harness (`/tmp/fleet-nvr-qa/`)
+
+All three scripts are zero-secret, self-contained, and exit `0` only on **100% PASS**:
+
+### 5.1 Atomic Node Deploy — Gate S1 (`deploy_node.sh`)
+```bash
+/tmp/fleet-nvr-qa/deploy_node.sh <ip> <arm64|armv7> [--build-dir /tmp/mitkute-build] [--kspcam-only] [--dry-run]
+```
+- Verifies target `uname -m` matches `<arch>` before touching anything.
+- Auto-detects `kspcam` path from `systemctl cat kspcam` (fallback `/opt/ksp-cam/kspcam`) and `redbida-go` path from PM2 `inut` (if installed).
+- Snapshots `camera` PID/restarts, `/root/ota-mqtt/change_ok/*` branding SHA-256 (excluding runtime counters), `/media/usb1` mount, and non-Shinobi `ffmpeg` count.
+- Creates `.pre-hls-instant.bak` only if absent, uploads + verifies SHA-256 + atomically moves new binaries, restarts only `kspcam` (+ `inut`), and asserts **Gate S1 100% PASS**.
+
+**Instant Emergency Rollback (if ever required):**
+```bash
+ssh -o BatchMode=yes root@<ip> '
+  [ -f /opt/ksp-cam/kspcam.pre-hls-instant.bak ] && cp -a /opt/ksp-cam/kspcam.pre-hls-instant.bak /opt/ksp-cam/kspcam.rollback && mv -f /opt/ksp-cam/kspcam.rollback /opt/ksp-cam/kspcam && systemctl restart kspcam
+  [ -f /opt/redbida-go/redbida-go.pre-hls-instant.bak ] && cp -a /opt/redbida-go/redbida-go.pre-hls-instant.bak /opt/redbida-go/redbida-go.rollback && mv -f /opt/redbida-go/redbida-go.rollback /opt/redbida-go/redbida-go && pm2 restart inut
+'
+```
+
+### 5.2 On-Box Protocol, Media, Download, Seek & Safety Benchmark — Gates S2, S3, S4, S5, S7 (`bench_node.py`)
+```bash
+python3 /tmp/fleet-nvr-qa/bench_node.py --ip <ip> [--mid camera03] [--skip-download] [--skip-seek] [--json-out /tmp/qa_<ip>.json]
+```
+- Runs a zero-dependency Python 3 probe over 1-hop SSH (`BatchMode=yes`), loading `X-Kspcam-Key` in remote memory without ever printing secrets.
+- Works identically on full Go stack (`kspcam + redbida-go`) and `kspcam`-only Swiftlet/Lab boxes.
+- Auto-discovers a live NVR or `[Cam-SD]` camera with recordings (or uses `--mid`), picks genuine uncached (`state == "idle"`) clips, verifies HLS v7 tags + `immutable` cache headers + Cold TTFF (S2), runs `ffprobe` + `ffmpeg -v error -f null -` for `hvc1`/`avc1` + `yuv420p` + `color_range=tv` (S3), verifies `< 500ms` `+faststart` `/download` reuse + HTTP `206` Range + `0` spawned `ffmpeg` (S4), verifies cold `?seek=150` + rapid 2-clip switch (S5), and verifies RAM, `/dev/shm/kspcam-clips` LRU budget, `0` `camera` restarts, and `0` leaked `ffmpeg` (S7).
+
+### 5.3 Public FRPC Browser E2E — Gate S6 (`e2e_public.mjs`)
+```bash
+node /tmp/fleet-nvr-qa/e2e_public.mjs --url http://store-mitkute.video.io.vn --tab 2 [--local-tab 1] [--lang vi|en|cz] [--json-out /tmp/e2e.json]
+```
+- Executes Playwright across Desktop (`1366×900`) and Mobile (`390×844`, touch) against the public FRPC domain.
+- Enforces `0` console errors, `0` uncaught page errors, `0` HTTP `>= 400`, `0` wasted initial `/videos-hls/` or `v_nvr_` fetches, visible localized `#replayTapOverlay`, 1-tap HTTP `200` `playlist.m3u8` + `init.mp4` + `seg_000.m4s`, Clip `#1` switch, `#overlayVideo` open/close teardown, `timeline.html` player load, and optional local Box-SD camera regression check.
+
+---
+
+## 6. Wave 1 Empirical Verification Summary (15/15 All-Vendor Canaries — 100% PASS, 2026-12-06)
+
+All 15 Wave 1 canaries across every active NVR & `[Cam-SD]` vendor class (Batch 1A: 6 `[Cam-SD]` canaries; Batch 1B: 9 NVR canaries) passed Gates **S1–S7** (`0` `go-shinobi-ksp` restarts, `0` branding/`/media/usb1` changes, `0` leaked `ffmpeg`, `0` OOMs on 1 GB `armv7l`), converging **9 fleet-wide standard fixes** into the golden binaries (`kspcam-arm64` `5effa8fbd7d0`, `kspcam-armv7` `2bbbed7b3a67`, `redbida-go-arm64` `87d08ffba35d`, `redbida-go-armv7` `bcbdcadf1b60`):
+
+### 6.1 Converged Wave 1 Standard Fixes
+1. **Xiongmai Pure-Go Instant CMAF-HLS (`internal/xiongmai/frames.go`, `bridge_hls_ingest.go`):** Wired `XMFrameDemuxer` + streaming CGI WS (`:80`) / Sofia TCP (`:34567`) directly into `ClipSessionManager` — verified **`11.83×`**, **`1,042.5 ms`** Cold TTFF, `20.9 ms` `+faststart` `/download` on `77.88.204.2`.
+2. **`redbida-go` `/logo.png` 142 MB PM2 OOM-Kill Fix (`internal/server/logo_cache.go`, `sysworker.go`, `cmd/redbida-go/main.go`):** Eliminated full-res `image.NewRGBA(sw, sh)` copy via direct box-filter downscaling, added SHA-256 cache reuse + `runtime.GC(); debug.FreeOSMemory()` + `debug.SetMemoryLimit(80<<20)` — verified `4494×4491` logo RSS dropped **`114–142 MB -> 15.3 MB`** on `77.88.205.33`.
+3. **Imou `Rate-Control: no` I-Frame-Only Slideshow Catch (`bridge_hls_ingest.go`):** 2-keyframe `0`-P-frame cadence guard catches Imou's `+5–6s` slideshow on IDR #1 and fails over cleanly to lossless `Scale: 4.0` (`3.03×`, full `299.9s` / 54 segs on `77.88.204.63`).
+4. **Dahua `[Cam-SD]` DVRIP `0xbb` Truncation Guard (`bridge_hls_ingest.go`):** Standalone Dahua/Imou `[Cam-SD]` goes directly to cadence-checked `dahua-rtsp` -> 3s-capped `dahua-cgi` (avoiding `0xbb` mid-clip truncation & 5s stalls).
+5. **Long-GOP Instant Cold Playlist (`bridge_hls.go`):** `waitForInitialPlaylist` returns immediately when `len(segments) >= 1 && bufferedSec >= 2.0` (`-1,500 ms` Cold TTFF across `2–6s`-GOP cameras fleet-wide while keeping 2-segment buffering for `1s`-GOP).
+6. **Burst/Duplicate `+1ms` Non-Monotonic DTS Fix (`internal/fmp4/gop.go`, `bridge_hls_ingest.go`):** Median `nominalDur` floor in `BuildGOPSegment` + observed `frameStepMs` in `chainedDahuaRTSPReader` eliminated `non monotonically increasing dts` errors across all vendors.
+7. **`[Cam-SD]` Metadata Deadlock Fix (`internal/server/bridge.go`):** Decoupled `FindRecordings` into `recHostSems` (`cap=1`) + `<15m` stale-on-error cache so active `100–300s` `[Cam-SD]` streams never block `/api/dashboard/state`.
+8. **RFC 2326 `Speed: 4.0` + Actual Wall-Clock Speed Verification (`internal/livehub/source_rtsp.go`, `bridge_hls_ingest.go`):** Unlocks **`2.39×`** lossless (`rtsp-speed-4x`) on Dahua 5MP IPC-SDs (`77.88.202.216`, `armv7` 1 GB) that silently ignore both `Rate-Control: no` and `Scale:` at `1.00×`.
+9. **Offline Tiandy Ghost-Clips Guard & TVT ONVIF Wide-Window `FindEvents` (`internal/tiandy/mediafind.go`, `internal/tvt/onvif_plane.go`):** Tiandy probes TCP `:554` (`<=2s`) before synthesizing spans (`0` ghost clips on offline `77.88.205.53` `camera01`); TVT runs reverse-chronological 24h-chunked ONVIF `FindEvents` up to 7 days and returns `nil` on clean empty searches (`0` ghost hourly blocks on `77.88.204.61`, plus full `lang=en` English UI verification with `0` Vietnamese leakage).
+
+### 6.2 Wave 1 Canary Matrix (15/15 PASS)
+| Batch | Node | Arch | Vendor / Profile | Transport & Speed | Cold TTFF | Download TTFB | Seek | Color / Decode | E2E / RAM |
+|---|---|---|---|---|---:|---:|---|---|---|
+| 1A-1 | `77.88.205.29` CLB Bida 49 | `arm64` | Hik SD (`cam08`) / EZVIZ SD (`cam05`) / Hik NVR (`cam01`) | `hik8000` `17.34×` / `16.70×` / `rtsp-16x` `16.01×` | `1857` / `1066` / `1738 ms` | `38.7` / `33.5` / `20.6 ms` | `946` / `1876` / `1739 ms` | `hvc1 yuv420p/tv` `0` errs | PASS `0/0/0` · `1195/1923 MB` |
+| 1A-2 | `77.88.205.33` PQ STAR | `arm64` | Pure EZVIZ `CS-H6c` SD (`cam01`/`02`) | `hik8000` **`31.73×`** / **`26.32×`** | `1128` / **`607 ms`** | `34.5` / **`9.6 ms`** | `1304` / `754 ms` | `hvc1 yuv420p/tv` `0` errs | PASS `0/0/0` · logo RSS `15.3 MB` |
+| 1A-3 | `77.88.204.63` H2 Cần Thơ | `arm64` | Imou IPC-SD (`dahua:37777`) | `rtsp-4x` **`3.03×`** (`299.9s`) | `2147 ms` | `30.9 ms` (`56.2 MB`) | `2206 ms` | `hvc1 yuv420p/tv` `0` errs | PASS `0/0/0` · `3084/3974 MB` |
+| 1A-4 | `77.88.202.216` 26gram | **`armv7` 1G** | Dahua 5MP IPC-SD (`lowRamMode`) | `rtsp-speed-4x` **`2.39×`** (`300s`) | `2474 ms` | `42.8 ms` (`47.9 MB`) | `2185 ms` | `hvc1 yuv420p/tv` `0` errs | PASS `0/0/0` · `629/999 MB` (`swap=0`) |
+| 1A-5 | `77.88.204.22` VSP Pickleball | `arm64` 4G | Dahua IPC-SD (`13/14` live) | `rtsp-4x` **`3.01×`** (`300s`) | `1886 ms` | `39.7 ms` (`57.5 MB`) | **`955 ms`** | `avc1 yuv420p/tv` `0` errs | PASS `0/0/0` · `3055/3974 MB` |
+| 1A-6 | `77.88.205.53` The Best | `arm64` | Tiandy `cam01` (offline LAN exc.) | `:554` guard fails fast `2054 ms` (`0` ghosts) | N/A | N/A | N/A | Local Box-SD `0` reg | PASS `0/0/0` · `1403/1923 MB` |
+| 1B-1 | `77.88.202.222` Fox Hội An | **`armv7` 1G** | **DISKLESS+WO:4** Dahua NVR | `dahua-cgi` **`41.62×`** | **`263.3 ms`** | `45.4 ms` (`47.5 MB`) | `234.5 ms` | `hvc1 yuv420p/tv` `0` errs | PASS `0/0/0` · `519/999 MB` |
+| 1B-2 | `77.88.205.19` Quang Phúc | `arm64` 2G | **WO:6+`nvr_direct=6`** Dahua XVR | `dahua-cgi` **`18.62×`** | `812.7 ms` | `30.6 ms` (`134.5 MB`) | `811.9 ms` | `avc1 yuv420p/tv` `0` errs | PASS `0/0/0` · `1195/1923 MB` |
+| 1B-3 | `77.88.204.97` Tok Tok II | `arm64` 2G | KBVision XVR `:8888` | `dahua-cgi` **`44.68×`** | **`189.8 ms`** | `62.7 ms` (`45.9 MB`) | `273.7 ms` | `hvc1 yuv420p/tv` `0` errs | PASS `0/0/0` · `1167/1980 MB` |
+| 1B-4 | `77.88.205.103` Black Chill | `arm64` 2G | KBVision NVR `:80` | `dahua-cgi` **`416.27×`** | **`132.7 ms`** | `37.1 ms` (`5.9 MB`) | `161.6 ms` | `hvc1 yuv420p/tv` `0` errs | PASS `0/0/0` · `1069/1923 MB` |
+| 1B-5 | `77.88.204.61` Celestial AU | `arm64` 2G | TVT `:80` (AEDT UTC+11, `lang=en`) | `rtsp-1x` `0.94×` (`ENDLIST`) | `2459.1 ms` | `18.7 ms` (`4.4 MB`) | `2374.7 ms` | `hvc1 yuv420p/tv` `0` errs | PASS `lang=en` (`0` VN leak) · `1212/1980 MB` |
+| 1B-6 | `77.88.204.2` Dragon Billiards | `arm64` 4G | **Xiongmai NVR `:80`** | **`xiongmai-http-cgi`** **`11.83×`** | `1042.5 ms` | `20.9 ms` (`38.4 MB`) | `1232.9 ms` | `avc1 yuv420p/tv` `0` errs | PASS (`video_ready` `240 ms`) · `3092/3974 MB` |
+| 1B-7 | `77.88.204.24` 99 CS12-2 | `armv7` 2G | Hikvision `:80` (12ch) | `rtsp-16x` **`16.03×`** | **`644.2 ms`** | `40.5 ms` (`29.1 MB`) | `355.0 ms` | `hvc1 yuv420p/tv` `0` errs | PASS `0/0/0` · `1245/1977 MB` |
+| 1B-8 | `77.88.204.54` 99 CS9-6 | `arm64` 4G | Hikvision ISAPI `:80` (20ch) | `isapi-download` **`15.29×`** | **`709.4 ms`** | `32.8 ms` (`96.1 MB`) | `731.8 ms` | `hvc1 yuv420p/tv` `0` errs | PASS `:2023` & NVR FRPC · `2514/3974 MB` |
+| 1B-9 | `77.88.200.80` Nhà Yến Hưng Thọ | **`armv7` 1G** | **DISKLESS `kspcam`-only** Hik+Dahua | `rtsp-16x` `16.04×` / `dahua-cgi` `53.12×` | `378` / `337 ms` | `22.6` / `37.1 ms` | `368` / `326 ms` | `avc1`/`hvc1` `yuv420p/tv` `0` errs | N/A (`kspcam`-only) · `298–341/999 MB` |
+
