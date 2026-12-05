@@ -6,7 +6,7 @@ order: 10
 keywords: [config, cấu hình, config.yaml, yaml, cổng, port, đăng nhập, mật khẩu, password_hash, bcrypt, khóa, mã hóa, timeout, defaults, admin]
 ui: ""
 covers: []
-related: [dong-lenh, dang-nhap, loi-thuong-gap]
+related: [dong-lenh, dang-nhap, outbound-proxy, loi-thuong-gap]
 ---
 ## Mục đích
 
@@ -68,6 +68,8 @@ Các nhóm trường chính:
 | `defaults.username` / `password` | Tài khoản camera mặc định. |
 | `defaults.timeout_seconds` | Thời gian chờ mỗi thiết bị (giây). |
 | `defaults.new_password` | Mật khẩu mới mặc định khi đổi mật khẩu hàng loạt. |
+| `proxy.enabled` / `proxy.url` | Bật/tắt Outbound Proxy toàn cục (`http://`, `https://`, `socks5://`, `socks5h://`); mật khẩu được mã hóa AES-256-GCM khi lưu. Xem [Outbound Proxy](#help/outbound-proxy). |
+| `proxy.no_proxy` / `proxy.strict` | Danh sách CIDR/tên miền bỏ qua proxy toàn cục và chế độ fail-closed (mặc định `true`). |
 
 ## Lưu ý
 

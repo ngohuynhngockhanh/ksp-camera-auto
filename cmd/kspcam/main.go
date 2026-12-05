@@ -20,6 +20,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/importer"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mcp"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/redbida"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/server"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
@@ -49,6 +50,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("config: %v", err)
 		}
+		proxy.SetGlobal(cfg.Proxy.ToProxyConfig())
 		inv, err := config.LoadInventory(cfg.CamerasFile)
 		if err != nil {
 			log.Fatalf("inventory: %v", err)
@@ -92,6 +94,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	proxy.SetGlobal(cfg.Proxy.ToProxyConfig())
 	if *addr != "" {
 		cfg.Server.Addr = *addr
 	}
@@ -118,6 +121,7 @@ func main() {
 			if ex, ok := inv.Get(d.ID); ok {
 				d.NVRWatchdog, d.NVRSyncTimeFromHost = ex.NVRWatchdog, ex.NVRSyncTimeFromHost
 				d.SerialNumber = ex.SerialNumber
+				d.Proxy = ex.Proxy
 				if ex.NVRID != "" {
 					d.NVRID, d.NVRChannel, d.NVRName, d.NoStorage = ex.NVRID, ex.NVRChannel, ex.NVRName, ex.NoStorage
 				}

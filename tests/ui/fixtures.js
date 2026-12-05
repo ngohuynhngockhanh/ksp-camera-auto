@@ -40,6 +40,12 @@ const STREAM_INFO = [
 
 const DEFAULTS = {
   '/api/config': { role: 'admin', maxReviewHours: 72, redbidaEnabled: true },
+  '/api/settings/proxy': {
+    enabled: false, url: '', hasPassword: false,
+    noProxy: '127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1,localhost',
+    strict: true,
+  },
+  '/api/proxy/test': { ok: true, elapsedMs: 120, egressIp: '203.0.113.10', target: 'https://api.ipify.org' },
   '/api/cameras': CAMERAS,
   '/api/probe': { streams: STREAM_INFO, serialNumber: '8K01234PAZ56789', port: 37777 },
   '/api/fps-capability': { currentFps: 25, maxFps: 25, source: 'capability' },

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // configPort is the Tiandy web/config HTTP port. Tiandy serves a
@@ -29,14 +31,23 @@ const configPort = 8081
 // the whole point of the seam: one auth shim, and internal/hik + internal/isapi
 // are reused verbatim.
 func NewISAPIClient(host, user, pass string, timeout time.Duration) *isapi.Client {
+	return NewISAPIClientWithDialer(host, user, pass, timeout, nil)
+}
+
+// NewISAPIClientWithDialer builds a Tiandy ISAPI client using a custom TCP DialContext.
+func NewISAPIClientWithDialer(host, user, pass string, timeout time.Duration, dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) *isapi.Client {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
+	}
+	tr := proxy.HTTPTransportWithTimeout(nil, timeout)
+	if dialFn != nil {
+		tr.DialContext = dialFn
 	}
 	return isapi.NewWithTransport(&sessionTransport{
 		baseURL: fmt.Sprintf("http://%s:%d", host, configPort),
 		user:    user,
 		pass:    pass,
-		http:    &http.Client{Timeout: timeout},
+		http:    &http.Client{Timeout: timeout, Transport: tr},
 	})
 }
 

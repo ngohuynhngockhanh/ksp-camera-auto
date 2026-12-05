@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // Device is a persisted camera inventory entry, managed from the web UI.
@@ -20,6 +22,7 @@ type Device struct {
 	Vendor       Vendor `yaml:"vendor"`
 	Username     string `yaml:"username,omitempty"`
 	Password     string `yaml:"password,omitempty"`
+	Proxy        string `yaml:"proxy,omitempty"`
 	SerialNumber string `yaml:"serialNumber,omitempty"`
 
 	// NVR fallback: a camera with no local storage serves its recordings (and,
@@ -66,6 +69,14 @@ func LoadInventory(path string) (*Inventory, error) {
 			} else {
 				log.Printf("inventory: failed to decrypt password for device %s: %v (clearing password to prevent camera lockout)", d.ID, err)
 				d.Password = ""
+			}
+		}
+		if strings.HasPrefix(d.Proxy, encPrefix) {
+			if pt, err := Decrypt(d.Proxy); err == nil {
+				d.Proxy = pt
+			} else {
+				log.Printf("inventory: failed to decrypt proxy for device %s: %v (clearing proxy)", d.ID, err)
+				d.Proxy = ""
 			}
 		}
 		if d.ID == "" {
@@ -204,10 +215,15 @@ func (i *Inventory) save() error {
 		return nil
 	}
 	list := i.List()
-	// Encrypt passwords at rest (in-memory copies keep plaintext).
+	// Encrypt passwords and proxy URLs at rest (in-memory copies keep plaintext).
 	for idx := range list {
 		if enc, err := Encrypt(list[idx].Password); err == nil {
 			list[idx].Password = enc
+		}
+		if p := strings.TrimSpace(list[idx].Proxy); p != "" && !proxy.IsDirect(p) {
+			if enc, err := Encrypt(p); err == nil {
+				list[idx].Proxy = enc
+			}
 		}
 	}
 	data, err := yaml.Marshal(list)

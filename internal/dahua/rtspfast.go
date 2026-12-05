@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // fastChunk is the video duration downloaded per RTSP session. Dahua drops a
@@ -185,7 +187,7 @@ func streamChunkFast(ctx context.Context, w io.Writer, host, user, pass string, 
 // request phase specially (URI rewrite + digest auth + Rate-Control injection)
 // and then relaying the interleaved media transparently until either side ends.
 func runRTSPProxy(ctx context.Context, client net.Conn, host, user, pass string) error {
-	camConn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "554"), 10*time.Second)
+	camConn, err := proxy.DialContextWithTimeout(ctx, "tcp", net.JoinHostPort(host, "554"), 10*time.Second)
 	if err != nil {
 		return fmt.Errorf("proxy: dial cam: %w", err)
 	}

@@ -4,6 +4,7 @@
  * 2. NVR Bridge (/api/v1/bridge/status + /api/v1/bridge/flush-cache)
  * 3. Box Rescue (/api/rescue/status + activate SheetModal + deactivate confirm)
  * 4. Event Bus Status & Config (/api/events/status, /api/events/config, /api/events/poll)
+ * 5. Global Outbound Proxy (/api/settings/proxy + /api/proxy/test)
  */
 import { api } from '../core/api.js';
 import { escapeHtml, formatDateTime, setBusy, showConfirm } from '../core/dom.js';
@@ -23,6 +24,7 @@ const isAdmin = () => (store.get('session.role') || window.__kspBootState?.role)
 
 let bound = false;
 let eventsConfigCache = {};
+let proxyConfigCache = {};
 
 function renderMetricsPanel(m, err) {
   const box = byId('system-metrics-cards');
@@ -195,19 +197,59 @@ function renderEventsHTML(st, cfg, err) {
   </div>`;
 }
 
+function renderProxyHTML(p, err) {
+  if (err) return `<div class="card" data-testid="sys-proxy-panel"><div class="card-title">Outbound Proxy</div><div class="msg err">Lỗi tải cấu hình Outbound Proxy: ${escapeHtml(err.message)}</div></div>`;
+  proxyConfigCache = p || {};
+  const enabledVal = !!p?.enabled;
+  const strictVal = p?.strict !== false;
+  const urlVal = p?.url || '';
+  const noProxyVal = p?.noProxy ?? '127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1,localhost';
+  const pwHint = p?.hasPassword
+    ? 'Mật khẩu proxy đã mã hóa AES-256-GCM. Giữ nguyên <code>***</code> để bảo toàn mật khẩu cũ khi lưu hoặc kiểm tra.'
+    : 'Hỗ trợ <code>http://</code>, <code>https://</code> (HTTP CONNECT) và <code>socks5://</code>, <code>socks5h://</code>.';
+
+  return `<div class="card" data-testid="sys-proxy-panel">
+    <div class="sys-panel-head">
+      <div><div class="card-title" style="margin:0;">Outbound Proxy (HTTP CONNECT / SOCKS5)</div>
+        <p class="card-sub" style="margin:4px 0 0;">Định tuyến lưu lượng kết nối tới camera/NVR từ xa (DDNS/WAN) qua proxy, tự động bỏ qua mạng LAN theo No-Proxy.</p></div>
+      <div class="sys-panel-actions">
+        <span class="badge ${enabledVal ? 'badge-ok' : 'badge-warn'}" data-testid="sys-proxy-state">${enabledVal ? 'Đang bật' : 'Đã tắt'}</span>
+        <button class="btn btn-secondary btn-sm" type="button" id="sys-proxy-test-btn" data-testid="sys-proxy-test">Kiểm tra Proxy</button>
+      </div>
+    </div>
+    <form id="sys-proxy-config-form" data-testid="sys-proxy-config-form">
+      <div class="sys-form-toggles">
+        <label class="checkbox-row compact"><input type="checkbox" id="proxy-cfg-enabled" data-testid="sys-proxy-enabled"${enabledVal ? ' checked' : ''}> Bật Outbound Proxy toàn cục</label>
+        <label class="checkbox-row compact"><input type="checkbox" id="proxy-cfg-strict" data-testid="sys-proxy-strict"${strictVal ? ' checked' : ''}> Fail-closed (Strict — không quay về IP trực tiếp khi proxy lỗi)</label>
+      </div>
+      <div class="sys-form-grid">
+        <div class="field field-sm"><label for="proxy-cfg-url">Proxy URL</label><input id="proxy-cfg-url" data-testid="sys-proxy-url" autocomplete="off" placeholder="http://user:pass@proxy.example:50011" value="${escapeHtml(urlVal)}"></div>
+        <div class="field field-sm"><label for="proxy-cfg-noproxy">No-Proxy (CIDR / tên miền / *)</label><input id="proxy-cfg-noproxy" data-testid="sys-proxy-noproxy" placeholder="127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1,localhost" value="${escapeHtml(noProxyVal)}"></div>
+      </div>
+      <div class="msg" id="sys-proxy-test-msg" data-testid="sys-proxy-test-msg"></div>
+      <div class="sys-form-footer">
+        <span class="muted" style="font-size:0.78rem;">${pwHint}</span>
+        <button class="btn btn-primary btn-sm" type="submit" id="sys-proxy-save-btn" data-testid="sys-proxy-save">Lưu cấu hình Proxy</button>
+      </div>
+    </form>
+  </div>`;
+}
+
 export async function renderSystemView(btn) {
   if (!isAdmin()) return;
   if (btn) btn.disabled = true;
   const opsHost = byId('system-ops-host');
   try {
-    const [metricsRes, bridgeRes, rescueRes, evStatusRes, evCfgRes] = await Promise.allSettled([
+    const [metricsRes, bridgeRes, rescueRes, evStatusRes, evCfgRes, proxyRes] = await Promise.allSettled([
       api.get('api/system/metrics'), api.get('api/v1/bridge/status'),
       api.get('api/rescue/status'), api.get('api/events/status'), api.get('api/events/config'),
+      api.get('api/settings/proxy'),
     ]);
     renderMetricsPanel(metricsRes.value, metricsRes.reason);
     if (opsHost) {
       const evErr = evStatusRes.reason || evCfgRes.reason || null;
       opsHost.innerHTML = `<div class="sys-stack">
+        ${renderProxyHTML(proxyRes.value, proxyRes.reason)}
         ${renderBridgeHTML(bridgeRes.value, bridgeRes.reason)}
         ${renderRescueHTML(rescueRes.value, rescueRes.reason)}
         ${renderEventsHTML(evStatusRes.value, evCfgRes.value, evErr)}
@@ -279,7 +321,59 @@ async function handleEventsConfigSubmit(form) {
   }
 }
 
+async function handleProxyConfigSubmit(form) {
+  const btn = form.querySelector('#sys-proxy-save-btn');
+  const msgEl = form.querySelector('#sys-proxy-test-msg');
+  if (msgEl) { msgEl.textContent = ''; msgEl.className = 'msg'; }
+  setBusy(btn, true, 'Đang lưu...');
+  const payload = {
+    enabled: !!form.querySelector('#proxy-cfg-enabled')?.checked,
+    url: (form.querySelector('#proxy-cfg-url')?.value || '').trim(),
+    noProxy: (form.querySelector('#proxy-cfg-noproxy')?.value || '').trim(),
+    strict: !!form.querySelector('#proxy-cfg-strict')?.checked,
+  };
+  try {
+    await api.post('api/settings/proxy', payload);
+    showToast('Đã lưu cấu hình Outbound Proxy.', 'ok');
+    await renderSystemView();
+  } catch (err) {
+    if (msgEl) { msgEl.className = 'msg err'; msgEl.textContent = 'Lỗi lưu cấu hình: ' + err.message; }
+    showToast('Lỗi lưu cấu hình Proxy: ' + err.message, 'err');
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+async function handleProxyTestClick(testBtn) {
+  const urlVal = (byId('proxy-cfg-url')?.value || '').trim() || (proxyConfigCache.url || '');
+  const msgEl = byId('sys-proxy-test-msg');
+  if (msgEl) { msgEl.textContent = ''; msgEl.className = 'msg'; }
+  setBusy(testBtn, true, 'Đang kiểm tra...');
+  try {
+    const res = await api.post('api/proxy/test', { proxy: urlVal });
+    if (res?.ok) {
+      const detail = res.egressIp ? `IP thoát: ${res.egressIp}` : `Đích: ${res.target || 'OK'}`;
+      if (msgEl) { msgEl.className = 'msg ok'; msgEl.textContent = `Proxy OK (${res.elapsedMs ?? 0}ms) · ${detail}`; }
+      showToast(`Proxy hoạt động tốt (${res.elapsedMs ?? 0}ms, ${detail}).`, 'ok');
+    } else {
+      const errTxt = res?.error || 'Không kết nối được proxy';
+      if (msgEl) { msgEl.className = 'msg err'; msgEl.textContent = `Lỗi proxy: ${errTxt}`; }
+      showToast('Kiểm tra proxy thất bại: ' + errTxt, 'err');
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.className = 'msg err'; msgEl.textContent = 'Lỗi kiểm tra proxy: ' + err.message; }
+    showToast('Lỗi kiểm tra proxy: ' + err.message, 'err');
+  } finally {
+    setBusy(testBtn, false);
+  }
+}
+
 async function handleOpsHostClick(ev) {
+  const proxyTestBtn = ev.target.closest('#sys-proxy-test-btn');
+  if (proxyTestBtn) {
+    await handleProxyTestClick(proxyTestBtn);
+    return;
+  }
   const flushBtn = ev.target.closest('#sys-bridge-flush-btn');
   if (flushBtn) {
     setBusy(flushBtn, true, 'Đang xóa...');
@@ -320,6 +414,12 @@ export function initSystemView() {
   const opsHost = byId('system-ops-host');
   opsHost?.addEventListener('click', handleOpsHostClick);
   opsHost?.addEventListener('submit', ev => {
+    const proxyForm = ev.target.closest('#sys-proxy-config-form');
+    if (proxyForm) {
+      ev.preventDefault();
+      handleProxyConfigSubmit(proxyForm);
+      return;
+    }
     const form = ev.target.closest('#sys-events-config-form');
     if (!form) return;
     ev.preventDefault();

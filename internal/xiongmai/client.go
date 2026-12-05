@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"sync"
@@ -18,9 +19,10 @@ import (
 type Client struct {
 	host     string
 	port     int
-	username string
-	password string
-	timeout  time.Duration
+	username    string
+	password    string
+	timeout     time.Duration
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	mu        sync.Mutex
 	transport Transport
@@ -58,6 +60,23 @@ func NewWithTransport(host string, port int, username, password string, timeout 
 	c.transport = tr
 	c.pinned = tr != nil
 	return c
+}
+
+// SetDialContext configures a custom TCP dialer (such as an outbound proxy)
+// for both HTTP CGI and Sofia TCP transports.
+func (c *Client) SetDialContext(dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	if c == nil || dialFn == nil {
+		return
+	}
+	c.mu.Lock()
+	c.dialContext = dialFn
+	tr := c.transport
+	c.mu.Unlock()
+	if setter, ok := tr.(interface {
+		SetDialContext(func(ctx context.Context, network, addr string) (net.Conn, error))
+	}); ok {
+		setter.SetDialContext(dialFn)
+	}
 }
 
 // Host returns the device IP/hostname.
@@ -105,11 +124,23 @@ func (c *Client) Transport(ctx context.Context) (Transport, error) {
 
 	var primary, secondary Transport
 	if c.port != DefaultSofiaPort && c.port > 0 {
-		primary = NewCGITransport(c.host, c.port, c.username, c.password, c.timeout)
-		secondary = NewSofiaTCPTransport(c.host, DefaultSofiaPort, c.username, c.password, c.timeout)
+		cgi := NewCGITransport(c.host, c.port, c.username, c.password, c.timeout)
+		sofia := NewSofiaTCPTransport(c.host, DefaultSofiaPort, c.username, c.password, c.timeout)
+		if c.dialContext != nil {
+			cgi.SetDialContext(c.dialContext)
+			sofia.SetDialContext(c.dialContext)
+		}
+		primary = cgi
+		secondary = sofia
 	} else {
-		primary = NewSofiaTCPTransport(c.host, c.port, c.username, c.password, c.timeout)
-		secondary = NewCGITransport(c.host, 80, c.username, c.password, c.timeout)
+		sofia := NewSofiaTCPTransport(c.host, c.port, c.username, c.password, c.timeout)
+		cgi := NewCGITransport(c.host, 80, c.username, c.password, c.timeout)
+		if c.dialContext != nil {
+			sofia.SetDialContext(c.dialContext)
+			cgi.SetDialContext(c.dialContext)
+		}
+		primary = sofia
+		secondary = cgi
 	}
 
 	if _, err := primary.Login(ctx); err == nil {

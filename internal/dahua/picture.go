@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 	"io"
 	"net/http"
 	"strconv"
@@ -350,7 +351,7 @@ func GetVideoInputCaps(ctx context.Context, host, user, pass string, channel int
 	if timeout <= 0 || timeout > 2500*time.Millisecond {
 		timeout = 2500 * time.Millisecond
 	}
-	digest := isapi.NewDigestTransport(user, pass, nil)
+	digest := isapi.NewDigestTransport(user, pass, proxy.HTTPTransportWithTimeout(nil, timeout))
 	client := &http.Client{Transport: digest, Timeout: timeout}
 	url := fmt.Sprintf("http://%s:80/cgi-bin/devVideoInput.cgi?action=getCaps&channel=%d", host, channel)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

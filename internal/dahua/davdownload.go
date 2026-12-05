@@ -33,6 +33,12 @@ import (
 // this REQUIRES the DVRIP config port, so it can fail on a camera whose config
 // port is saturated by another recorder — callers keep MP4 as the default.
 func StreamDav(ctx context.Context, w io.Writer, host string, port int, user, pass string, channel int, start, end time.Time) error {
+	return StreamDavWithOptions(ctx, w, host, port, user, pass, channel, start, end, DialOptions{Timeout: 15 * time.Second})
+}
+
+// StreamDavWithOptions is like StreamDav but allows custom DialOptions (e.g.
+// outbound proxy dialer and Proxied private-IP fallback).
+func StreamDavWithOptions(ctx context.Context, w io.Writer, host string, port int, user, pass string, channel int, start, end time.Time, opts DialOptions) error {
 	select {
 	case playbackSem <- struct{}{}:
 		defer func() { <-playbackSem }()
@@ -40,8 +46,12 @@ func StreamDav(ctx context.Context, w io.Writer, host string, port int, user, pa
 		return fmt.Errorf("dahua: dav %s: %w (waiting for a slot)", host, ctx.Err())
 	}
 
+	if opts.Timeout <= 0 {
+		opts.Timeout = 15 * time.Second
+	}
+
 	// Enumerate the .dav segments in the range on a short-lived login.
-	c0, err := Dial(net.JoinHostPort(host, dvripPort(port)), user, pass, 15*time.Second)
+	c0, err := DialWithOptions(ctx, host, port, user, pass, opts)
 	if err != nil {
 		return fmt.Errorf("dahua: dav %s: login: %w", host, err)
 	}
@@ -69,7 +79,7 @@ func StreamDav(ctx context.Context, w io.Writer, host string, port int, user, pa
 			endStr = davTime(end)
 		}
 
-		if err := davChunk(ctx, w, host, port, user, pass, ch, startStr, endStr, recs[i].FilePath); err != nil {
+		if err := davChunk(ctx, w, host, port, user, pass, ch, startStr, endStr, recs[i].FilePath, opts); err != nil {
 			return fmt.Errorf("dahua: dav %s: seg %d: %w", host, i, err)
 		}
 	}
@@ -90,12 +100,12 @@ const davChunkBytes = 180 << 20
 // It runs the full handshake: login -> AddObject Passive -> 2nd TCP + AckSubChannel
 // -> PlayBack.download -> read 0xbb media frames (keepalive-poked) until the device
 // finishes and closes, then PlayBack.Stop + DeleteObject to release it promptly.
-func davChunk(ctx context.Context, w io.Writer, host string, port int, user, pass string, ch int, startStr, endStr, fileDir string) error {
+func davChunk(ctx context.Context, w io.Writer, host string, port int, user, pass string, ch int, startStr, endStr, fileDir string, opts DialOptions) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	c, err := Dial(net.JoinHostPort(host, dvripPort(port)), user, pass, 15*time.Second)
+	c, err := DialWithOptions(ctx, host, port, user, pass, opts)
 	if err != nil {
 		return fmt.Errorf("login: %w", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 const timeConfigLayout = "2006-01-02 15:04:05"
@@ -32,7 +33,7 @@ func dahuaCGI(ctx context.Context, host, user, pass, path string, q url.Values) 
 	if err != nil {
 		return "", err
 	}
-	client := &http.Client{Transport: isapi.NewDigestTransport(user, pass, nil)}
+	client := &http.Client{Transport: isapi.NewDigestTransport(user, pass, proxy.HTTPTransport(nil))}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err

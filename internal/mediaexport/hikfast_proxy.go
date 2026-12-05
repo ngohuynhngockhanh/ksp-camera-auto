@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 var (
@@ -129,7 +131,7 @@ func readRTSPResponse(r io.Reader) ([]byte, []byte, error) {
 }
 
 func runHikFastRTSPSession(ctx context.Context, cli net.Conn, hostPort, user, pass, realURI string) {
-	cam, err := net.DialTimeout("tcp", hostPort, 10*time.Second)
+	cam, err := proxy.DialContextWithTimeout(ctx, "tcp", hostPort, 10*time.Second)
 	if err != nil {
 		return
 	}

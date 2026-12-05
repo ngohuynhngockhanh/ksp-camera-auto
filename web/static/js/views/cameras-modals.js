@@ -12,6 +12,7 @@ import { showToast } from '../components/toast.js';
 
 let bridge = () => window.__kspCamerasBridge || {};
 let cameraFormMode = 'add';
+let editingCameraId = '';
 let galleryTiles = [];
 let galleryTileURLs = [];
 let galleryObjectURLs = [];
@@ -35,11 +36,14 @@ export function setCameraFormAddressLocked(lock) {
 
 export function openCameraForm(cam) {
   cameraFormMode = cam ? 'edit' : 'add';
+  editingCameraId = cam ? (cam.id || '') : '';
   const dlg = document.getElementById('camera-form-dialog');
   const msg = document.getElementById('add-msg');
   const locked = document.getElementById('camera-form-locked');
   if (!dlg) return;
   if (msg) { msg.textContent = ''; msg.className = 'msg'; }
+  const proxyMsg = document.getElementById('f-proxy-test-msg');
+  if (proxyMsg) { proxyMsg.textContent = ''; proxyMsg.className = 'msg'; }
   const titleEl = document.getElementById('camera-form-title');
   if (titleEl) titleEl.textContent = cam ? `Sửa "${cam.name || cam.host}"` : 'Thêm camera';
   const submitBtn = document.getElementById('add-submit-btn');
@@ -52,6 +56,16 @@ export function openCameraForm(cam) {
   const pw = document.getElementById('f-password');
   pw.value = cam ? (cam.password || '') : '';
   pw.placeholder = cam ? 'để trống = giữ mật khẩu cũ' : '••••••';
+  const proxyEl = document.getElementById('f-proxy');
+  if (proxyEl) {
+    proxyEl.value = cam ? (cam.proxy || '') : '';
+  }
+  const proxyHint = document.getElementById('f-proxy-hint');
+  if (proxyHint) {
+    proxyHint.innerHTML = cam?.hasProxyAuth
+      ? 'Giữ nguyên <code>***</code> để bảo toàn mật khẩu proxy đã lưu. Để trống để dùng proxy toàn cục hoặc nhập <code>direct</code>.'
+      : 'Để trống = dùng proxy toàn cục (nếu bật). Nhập <code>direct</code> để kết nối trực tiếp bỏ qua proxy toàn cục.';
+  }
   const isNvrEl = document.getElementById('f-isnvr');
   if (isNvrEl) isNvrEl.checked = cam ? !!cam.isNvr : false;
   setCameraFormAddressLocked(!!cam);
@@ -254,6 +268,47 @@ export function initCameraModals() {
     }
   });
 
+  document.getElementById('f-proxy-test-btn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('f-proxy-test-btn');
+    const msg = document.getElementById('f-proxy-test-msg');
+    const proxyVal = (document.getElementById('f-proxy')?.value || '').trim();
+    const hostVal = (document.getElementById('f-host')?.value || '').trim();
+    const portVal = parseInt(document.getElementById('f-port')?.value, 10) || 0;
+    const target = hostVal && portVal > 0 ? `${hostVal}:${portVal}` : '';
+    if (msg) { msg.textContent = ''; msg.className = 'msg'; }
+    setBusy(btn, true, 'Đang kiểm tra...');
+    try {
+      const res = await api.post('api/proxy/test', {
+        proxy: proxyVal,
+        target,
+        deviceId: editingCameraId,
+      });
+      if (res?.ok) {
+        const detail = res.egressIp ? `IP thoát: ${res.egressIp}` : `Đích: ${res.target || 'OK'}`;
+        if (msg) {
+          msg.className = 'msg ok';
+          msg.textContent = `Proxy OK (${res.elapsedMs ?? 0}ms) · ${detail}`;
+        }
+        showToast(`Kiểm tra proxy thành công (${res.elapsedMs ?? 0}ms).`, 'ok');
+      } else {
+        const errTxt = res?.error || 'Không kết nối được proxy';
+        if (msg) {
+          msg.className = 'msg err';
+          msg.textContent = `Lỗi proxy: ${errTxt}`;
+        }
+        showToast('Kiểm tra proxy thất bại: ' + errTxt, 'err');
+      }
+    } catch (e) {
+      if (msg) {
+        msg.className = 'msg err';
+        msg.textContent = 'Lỗi kiểm tra proxy: ' + e.message;
+      }
+      showToast('Lỗi kiểm tra proxy: ' + e.message, 'err');
+    } finally {
+      setBusy(btn, false);
+    }
+  });
+
   document.getElementById('add-form')?.addEventListener('submit', async ev => {
     ev.preventDefault();
     const msg = document.getElementById('add-msg');
@@ -267,6 +322,13 @@ export function initCameraModals() {
       password: document.getElementById('f-password').value,
       isNvr: document.getElementById('f-isnvr') ? document.getElementById('f-isnvr').checked : false,
     };
+    const proxyInput = document.getElementById('f-proxy');
+    if (proxyInput) {
+      body.proxy = proxyInput.value.trim();
+    }
+    if (cameraFormMode === 'edit' && editingCameraId && document.getElementById('f-host')?.disabled) {
+      body.id = editingCameraId;
+    }
     const btn = document.getElementById('add-submit-btn');
     setBusy(btn, true, 'Đang lưu...');
     try {

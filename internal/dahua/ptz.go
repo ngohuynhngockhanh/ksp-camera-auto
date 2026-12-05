@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // PTZControl drives PTZ over the existing DVRIP JSON-RPC session (no HTTP CGI,
@@ -98,7 +99,7 @@ func PTZMove(ctx context.Context, host, user, pass string, channel int, code str
 		action = "start"
 	}
 
-	digest := isapi.NewDigestTransport(user, pass, nil)
+	digest := isapi.NewDigestTransport(user, pass, proxy.HTTPTransportWithTimeout(nil, timeout))
 	client := &http.Client{Transport: digest, Timeout: timeout}
 	url := fmt.Sprintf("http://%s:80/cgi-bin/ptz.cgi?action=%s&channel=%d&code=%s&arg1=0&arg2=%d&arg3=0",
 		host, action, channel, code, speed)

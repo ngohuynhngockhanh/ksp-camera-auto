@@ -20,6 +20,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
@@ -39,6 +40,7 @@ type liveSourceOpeners struct {
 	openDahua   func(ctx context.Context, dev config.Device, ch, stream int, opts dahua.DialOptions) (livehub.StreamSource, error)
 	openHik8000 func(ctx context.Context, opts hik8000.Options, ch, stream int) (livehub.StreamSource, error)
 	openRTSP    func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error)
+	proxyConfig func() proxy.Config
 }
 
 func primaryAttemptContext(ctx context.Context, maxTimeout time.Duration) (context.Context, context.CancelFunc) {
@@ -125,7 +127,9 @@ func buildVendorRTSPURL(dev config.Device, channel0, stream int) (string, error)
 }
 
 func (s *Server) newLiveSourceFactory() livehub.SourceFactory {
-	return newMultiVendorLiveSourceFactory(s.inv, dahua.DialOptions{}, s.liveSource, liveSourceOpeners{})
+	return newMultiVendorLiveSourceFactory(s.inv, dahua.DialOptions{}, s.liveSource, liveSourceOpeners{
+		proxyConfig: s.proxyConfig,
+	})
 }
 
 func newMultiVendorLiveSourceFactory(
@@ -147,15 +151,32 @@ func newMultiVendorLiveSourceFactory(
 	}
 
 	openOne := func(ctx context.Context, dev config.Device, ch, stream int) (livehub.StreamSource, error) {
+		globalProxy := proxy.EffectiveConfig(ctx)
+		if openers.proxyConfig != nil {
+			globalProxy = openers.proxyConfig()
+		}
+		rd := proxy.NewRouterDialer(globalProxy, dev.Proxy, 8*time.Second)
+
+		devDialOpts := dialOpts
+		if devDialOpts.Dial == nil {
+			if pURL, useProxy, err := rd.Resolve(dev.Host); useProxy {
+				devDialOpts.Proxied = true
+				if err == nil {
+					devDialOpts.ProxyKey = proxy.KeyHash(pURL)
+				}
+			}
+			devDialOpts.Dial = rd.DialContext
+		}
 		rtspOpts := livehub.RTSPOptions{
-			Username: dev.Username,
-			Password: dev.Password,
+			Username:    dev.Username,
+			Password:    dev.Password,
+			DialContext: rd.DialContext,
 		}
 		switch dev.Vendor {
 		case config.VendorDahua:
 			// Primary: pure-Go Dahua DVRIP RealPlay (37777 / 8888 fallback).
 			dvripCtx, dvripCancel := primaryAttemptContext(ctx, dahuaDVRIPPrimaryMaxTimeout)
-			src, dvripErr := openers.openDahua(dvripCtx, dev, ch, stream, dialOpts)
+			src, dvripErr := openers.openDahua(dvripCtx, dev, ch, stream, devDialOpts)
 			if dvripCancel != nil {
 				dvripCancel()
 			}
@@ -183,6 +204,7 @@ func newMultiVendorLiveSourceFactory(
 
 		case config.VendorHikvision:
 			hikOpts := hik8000LiveOptions(dev)
+			hikOpts.DialFunc = hik8000.WrapDialContext(rd.DialContext)
 			if dev.Port == hik8000.DefaultPort || dev.Port == hik8000.DefaultTLSPort {
 				// Port 8000/8443 configured: prefer pure-Go hik8000 RealPlay, fall back to RTSP 554.
 				pCtx, pCancel := primaryAttemptContext(ctx, hikPrimaryMaxTimeout)

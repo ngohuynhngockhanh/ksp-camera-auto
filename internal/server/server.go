@@ -30,6 +30,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/eventbus"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mcp"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/redbida"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/scheduler"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
@@ -63,6 +64,7 @@ type Server struct {
 	bridgeChannelProbeTimeout time.Duration
 	scheduler                 *scheduler.Scheduler
 	liveHub                   *livehub.Hub
+	proxyState                *serverProxyState
 }
 
 // New builds a Server with routes registered.
@@ -72,14 +74,18 @@ func New(cfg config.Config, inv *config.Inventory) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		cfg:     cfg,
-		inv:     inv,
-		mux:     http.NewServeMux(),
-		static:  static,
-		session: newSessionStore(12 * time.Hour),
-		limiter: newLoginLimiter(cfg.Server.LoginMaxAttempts, time.Duration(cfg.Server.LoginLockoutMinutes)*time.Minute),
-		snaps:   newSnapCache(),
-		dlKey:   make([]byte, 32),
+		cfg:        cfg,
+		inv:        inv,
+		mux:        http.NewServeMux(),
+		static:     static,
+		session:    newSessionStore(12 * time.Hour),
+		limiter:    newLoginLimiter(cfg.Server.LoginMaxAttempts, time.Duration(cfg.Server.LoginLockoutMinutes)*time.Minute),
+		snaps:      newSnapCache(),
+		dlKey:      make([]byte, 32),
+		proxyState: newServerProxyState(cfg.Proxy.ToProxyConfig(), cfg.ConfigPath),
+	}
+	if cfg.ConfigPath != "" {
+		proxy.SetGlobal(s.proxyConfig())
 	}
 	if cfg.Shinobi.APIURL != "" && cfg.Shinobi.APIKey != "" {
 		s.shinobi = shinobi.NewClient(cfg.Shinobi.APIURL, cfg.Shinobi.APIKey, cfg.Shinobi.GroupKey)
@@ -182,8 +188,14 @@ func (s *Server) Close() {
 	}
 }
 
-// Handler returns the root HTTP handler.
-func (s *Server) Handler() http.Handler { return s.mux }
+// Handler returns the root HTTP handler, attaching this Server's active
+// outbound proxy configuration to each request context.
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := proxy.WithConfig(r.Context(), s.proxyConfig())
+		s.mux.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
 
 func (s *Server) routes() {
 	// Public endpoints.
@@ -250,6 +262,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/autoreboot", api(s.handleAutoReboot))
 	s.mux.Handle("/api/device-time", api(s.handleDeviceTime))
 	s.mux.Handle("/api/config", api(s.handleConfig))
+	s.mux.Handle("/api/settings/proxy", api(s.handleProxySettings))
+	s.mux.Handle("/api/proxy/test", api(s.handleProxyTest))
 	s.mux.Handle("/api/recordings", api(s.handleRecordings))
 	s.mux.Handle("/api/playback-token", api(s.handlePlaybackToken))
 	s.mux.Handle("/api/export-progress", api(s.handleExportProgress))

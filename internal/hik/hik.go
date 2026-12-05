@@ -13,6 +13,7 @@ package hik
 
 import (
 	"context"
+	"net"
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
@@ -31,6 +32,12 @@ type Client struct {
 // devices serve out of the box). timeout bounds every request.
 func Dial(host string, port int, https bool, user, pass string, timeout time.Duration) *Client {
 	return &Client{isapi: isapi.New(host, port, https, user, pass, timeout)}
+}
+
+// DialWithDialer builds an HTTP(S) ISAPI Client using a custom TCP DialContext
+// (such as an outbound proxy dialer).
+func DialWithDialer(host string, port int, https bool, user, pass string, timeout time.Duration, dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) *Client {
+	return &Client{isapi: isapi.NewWithDialer(host, port, https, user, pass, timeout, dialFn)}
 }
 
 // NewWithClient builds a Client over a pre-constructed isapi.Client (e.g. one

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 const (
@@ -49,8 +50,9 @@ type RTSPOptions struct {
 	KeepaliveMin      time.Duration
 	KeepaliveInterval time.Duration // optional explicit override (primarily for tests)
 	UserAgent         string
-	Username          string // optional fallback when URL carries no userinfo
-	Password          string // optional fallback when URL carries no userinfo
+	Username          string                                                           // optional fallback when URL carries no userinfo
+	Password          string                                                           // optional fallback when URL carries no userinfo
+	DialContext       func(ctx context.Context, network, addr string) (net.Conn, error) // optional custom TCP dialer (e.g. outbound proxy)
 }
 
 // RTSPSource is a zero-dependency pure-Go TCP-interleaved RTSP/1.0 StreamSource
@@ -62,6 +64,7 @@ type RTSPSource struct {
 	playURI     string
 	sessionID   string
 	userAgent   string
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	readTimeout     time.Duration
 	teardownTimeout time.Duration
@@ -137,9 +140,12 @@ func NewRTSPSource(ctx context.Context, rawURL string, opts RTSPOptions) (*RTSPS
 		userAgent = defaultRTSPUserAgent
 	}
 
+	dialFn := opts.DialContext
+	if dialFn == nil {
+		dialFn = proxy.DialContextWithTimeoutFunc(dialTimeout)
+	}
 	dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
-	dialer := &net.Dialer{Timeout: dialTimeout}
-	conn, err := dialer.DialContext(dialCtx, "tcp", parsed.hostPort)
+	conn, err := dialFn(dialCtx, "tcp", parsed.hostPort)
 	dialCancel()
 	if err != nil {
 		return nil, fmt.Errorf("rtsp %s: dial failed: %w", parsed.hostPort, err)
@@ -153,6 +159,7 @@ func NewRTSPSource(ctx context.Context, rawURL string, opts RTSPOptions) (*RTSPS
 		br:              bufio.NewReaderSize(conn, 64*1024),
 		displayHost:     parsed.hostPort,
 		userAgent:       userAgent,
+		dialContext:     dialFn,
 		readTimeout:     readTimeout,
 		teardownTimeout: teardownTimeout,
 		pktBuf:          make([]byte, 65536),
@@ -399,8 +406,11 @@ func (s *RTSPSource) doHandshakeRequest(ctx context.Context, method, uri string,
 				_ = oldConn.Close()
 			}
 			dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
-			dialer := &net.Dialer{Timeout: dialTimeout}
-			newConn, derr := dialer.DialContext(dialCtx, "tcp", s.displayHost)
+			dialFn := s.dialContext
+			if dialFn == nil {
+				dialFn = proxy.DialContextWithTimeoutFunc(dialTimeout)
+			}
+			newConn, derr := dialFn(dialCtx, "tcp", s.displayHost)
 			dialCancel()
 			if derr != nil {
 				return nil, derr

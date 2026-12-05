@@ -580,7 +580,7 @@ func (b *nvrBridge) getRecordingsCached(ctx context.Context, tgt resolvedBridgeT
 		if to < 30*time.Second {
 			to = 30 * time.Second
 		}
-		cctx, cancel := context.WithTimeout(context.Background(), to)
+		cctx, cancel := context.WithTimeout(b.s.proxyContextForDevice(context.Background(), tgt.Source), to)
 		defer cancel()
 		release, slotErr := b.acquireHostSlot(cctx, tgt.Source.Host, tgt.IsCamSD)
 		if slotErr != nil {
@@ -872,7 +872,7 @@ func (b *nvrBridge) resolveHikRTSPPort(ctx context.Context, d config.Device) int
 	if d.Port > 0 && d.Port != 8000 {
 		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
-		cl := isapi.New(d.Host, d.Port, false, d.Username, d.Password, 4*time.Second)
+		cl := isapi.NewWithDialer(d.Host, d.Port, false, d.Username, d.Password, 4*time.Second, b.s.dialContextForDevice(d, 4*time.Second))
 		if p, err := cl.GetRTSPPort(pctx); err == nil && p > 0 {
 			b.rtspPortMu.Lock()
 			b.rtspPorts[d.Host] = p
@@ -978,6 +978,7 @@ func (b *nvrBridge) getOrBuildClipMP4(ctx context.Context, tgt resolvedBridgeTar
 
 func (b *nvrBridge) pullAndRemuxZeroCPU(ctx context.Context, tgt resolvedBridgeTarget, start, end time.Time, workDir, outMP4 string) error {
 	d := tgt.Source
+	ctx = b.s.proxyContextForDevice(ctx, d)
 	durSec := end.Sub(start).Seconds()
 
 	switch d.Vendor {
@@ -989,7 +990,7 @@ func (b *nvrBridge) pullAndRemuxZeroCPU(ctx context.Context, tgt resolvedBridgeT
 			// 1a-CGI. Stateless HTTP Digest loadfile.cgi (~5+ MB/s on LAN, immune to ST7108/root DVRIP RPC stalls).
 			cgiDavPath := filepath.Join(workDir, "raw_cgi.dav")
 			if cgiFile, err := os.Create(cgiDavPath); err == nil {
-				cgiErr := dahua.StreamDavCGI(ctx, cgiFile, d.Host, d.Port, d.Username, d.Password, tgt.Channel, start, end)
+				cgiErr := dahua.StreamDavCGI(b.s.proxyContextForDevice(ctx, d), cgiFile, d.Host, d.Port, d.Username, d.Password, tgt.Channel, start, end)
 				_ = cgiFile.Close()
 				if cgiErr == nil {
 					if fi, stErr := os.Stat(cgiDavPath); stErr == nil && fi.Size() > 1024 {
@@ -1006,7 +1007,7 @@ func (b *nvrBridge) pullAndRemuxZeroCPU(ctx context.Context, tgt resolvedBridgeT
 			// 1a-DVRIP. Binary DVRIP 0xbb .dav download fallback (for NATed NVRs with only TCP 37777/8888 exposed).
 			davPath := filepath.Join(workDir, "raw.dav")
 			if davFile, err := os.Create(davPath); err == nil {
-				davErr := dahua.StreamDav(ctx, davFile, d.Host, d.Port, d.Username, d.Password, tgt.Channel, start, end)
+				davErr := dahua.StreamDavWithOptions(b.s.proxyContextForDevice(ctx, d), davFile, d.Host, d.Port, d.Username, d.Password, tgt.Channel, start, end, b.s.dahuaDialOptions(d, 15*time.Second))
 				_ = davFile.Close()
 				if davErr == nil {
 					if fi, stErr := os.Stat(davPath); stErr == nil && fi.Size() > 1024 {
@@ -1024,7 +1025,7 @@ func (b *nvrBridge) pullAndRemuxZeroCPU(ctx context.Context, tgt resolvedBridgeT
 		// for modern Dahua/Imou [Cam-SD] IPCs that reject 0xf4 PlayBack.download.
 		tsPath := filepath.Join(workDir, "fast.ts")
 		if tsFile, err := os.Create(tsPath); err == nil {
-			fastErr := dahua.StreamTSFast(ctx, tsFile, d.Host, d.Username, d.Password, tgt.Channel, start, end)
+			fastErr := dahua.StreamTSFast(b.s.proxyContextForDevice(ctx, d), tsFile, d.Host, d.Username, d.Password, tgt.Channel, start, end)
 			_ = tsFile.Close()
 			if fastErr == nil {
 				if fi, stErr := os.Stat(tsPath); stErr == nil && fi.Size() > 1024 {
@@ -1063,7 +1064,7 @@ func (b *nvrBridge) pullAndRemuxZeroCPU(ctx context.Context, tgt resolvedBridgeT
 			if b.lowRAMBox {
 				maxIMKH = 52 << 20
 			}
-			cl := isapi.New(d.Host, httpPort, false, d.Username, d.Password, 20*time.Second)
+			cl := isapi.NewWithDialer(d.Host, httpPort, false, d.Username, d.Password, 20*time.Second, b.s.dialContextForDevice(d, 20*time.Second))
 
 			// 1a. Time-only playbackURI (trims server-side on NVR even when HDD segment is 1 GB).
 			imkhPath := filepath.Join(workDir, "range.imkh")
@@ -1182,10 +1183,12 @@ func (b *nvrBridge) pullAndRemuxZeroCPU(ctx context.Context, tgt resolvedBridgeT
 
 	case config.VendorXiongmai:
 		cl := xiongmai.New(d.Host, d.Port, d.Username, d.Password, 30*time.Second)
+		cl.SetDialContext(b.s.dialContextForDevice(d, 30*time.Second))
 		defer cl.Close()
 		return cl.ExportMP4Faststart(ctx, tgt.Channel, start, end, workDir, outMP4)
 	case config.VendorTVT:
 		cl := tvt.New(d.Host, d.Port, d.Username, d.Password, 30*time.Second)
+		cl.SetDialContext(b.s.dialContextForDevice(d, 30*time.Second))
 		defer cl.Close()
 		outFile, err := os.Create(outMP4)
 		if err != nil {

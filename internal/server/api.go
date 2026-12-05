@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,6 +28,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/importer"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mediaexport"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
@@ -119,6 +119,8 @@ type deviceView struct {
 	Vendor              config.Vendor `json:"vendor"`
 	Username            string        `json:"username"`
 	Password            string        `json:"password"`
+	Proxy               string        `json:"proxy,omitempty"`
+	HasProxyAuth        bool          `json:"hasProxyAuth,omitempty"`
 	SerialNumber        string        `json:"serialNumber,omitempty"`
 	NVRID               string        `json:"nvrId,omitempty"`
 	NVRChannel          int           `json:"nvrChannel,omitempty"`
@@ -139,6 +141,8 @@ func toView(d config.Device) deviceView {
 		Vendor:              d.Vendor,
 		Username:            d.Username,
 		Password:            d.Password,
+		Proxy:               proxy.RedactURL(d.Proxy),
+		HasProxyAuth:        proxy.HasPassword(d.Proxy),
 		SerialNumber:        d.SerialNumber,
 		NVRID:               d.NVRID,
 		NVRChannel:          d.NVRChannel,
@@ -204,6 +208,7 @@ type cameraUpsertReq struct {
 	Vendor   config.Vendor `json:"vendor"`
 	Username string        `json:"username"`
 	Password string        `json:"password"`
+	Proxy    *string       `json:"proxy,omitempty"`
 	IsNVR    *bool         `json:"isNvr,omitempty"`
 }
 
@@ -290,11 +295,30 @@ func (s *Server) handleCamerasUpsert(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		id = fmt.Sprintf("%s:%d", d.Host, d.Port)
 	}
-	if existing, ok := s.inv.Get(id); ok {
-		d.NVRID, d.NVRChannel, d.NVRName, d.NoStorage, d.IsNVR = existing.NVRID, existing.NVRChannel, existing.NVRName, existing.NoStorage, existing.IsNVR
-		d.NVRWatchdog, d.NVRSyncTimeFromHost = existing.NVRWatchdog, existing.NVRSyncTimeFromHost
-		d.ChannelName = existing.ChannelName
-		d.SerialNumber = existing.SerialNumber
+	var existingByID config.Device
+	if ex, ok := s.inv.Get(id); ok {
+		existingByID = ex
+		d.NVRID, d.NVRChannel, d.NVRName, d.NoStorage, d.IsNVR = ex.NVRID, ex.NVRChannel, ex.NVRName, ex.NoStorage, ex.IsNVR
+		d.NVRWatchdog, d.NVRSyncTimeFromHost = ex.NVRWatchdog, ex.NVRSyncTimeFromHost
+		d.ChannelName = ex.ChannelName
+		d.SerialNumber = ex.SerialNumber
+		d.Proxy = ex.Proxy
+	} else if existingOK {
+		existingByID = existing
+		d.Proxy = existing.Proxy
+	}
+	if req.Proxy != nil {
+		submittedProxy := strings.TrimSpace(*req.Proxy)
+		mergedProxy, err := proxy.MergePreservedPassword(submittedProxy, existingByID.Proxy)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, proxy.SanitizeString(err.Error(), submittedProxy, existingByID.Proxy))
+			return
+		}
+		if err := proxy.ValidateDeviceProxy(mergedProxy); err != nil {
+			writeErr(w, http.StatusBadRequest, proxy.SanitizeString(err.Error(), mergedProxy))
+			return
+		}
+		d.Proxy = strings.TrimSpace(mergedProxy)
 	}
 	if req.IsNVR != nil {
 		d.IsNVR = *req.IsNVR
@@ -344,6 +368,15 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	}
 	added := make([]deviceView, 0, len(res.Devices))
 	for _, d := range res.Devices {
+		id := d.ID
+		if id == "" {
+			id = d.Addr()
+		}
+		if ex, ok := s.inv.Get(id); ok {
+			d.Proxy = ex.Proxy
+		} else if ex, ok := s.inv.FindByHost(d.Host, d.Port); ok {
+			d.Proxy = ex.Proxy
+		}
 		if err := s.inv.Upsert(d); err != nil {
 			continue
 		}
@@ -1200,7 +1233,9 @@ func (s *Server) liveSource(cam config.Device, reqChannel int) (config.Device, i
 	if cam.NVRID == "" {
 		return cam, reqChannel
 	}
-	conn, err := net.DialTimeout("tcp", cam.Addr(), 2*time.Second)
+	probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	conn, err := s.dialContextForDevice(cam, 2*time.Second)(probeCtx, "tcp", cam.Addr())
+	cancel()
 	if err == nil {
 		conn.Close()
 		return cam, reqChannel
@@ -2508,9 +2543,10 @@ func (s *Server) handlePlayback(w http.ResponseWriter, r *http.Request) {
 		if native {
 			// StreamDav additionally needs the DVRIP config port (which may be
 			// the KBVision 8888 instead of 37777); adapt it to the shared
-			// RTSP-shaped signature by capturing d.Port.
+			// RTSP-shaped signature by capturing d.Port and proxy DialOptions.
+			davOpts := s.dahuaDialOptions(d, 15*time.Second)
 			stream = func(ctx context.Context, w io.Writer, host, user, pass string, channel int, start, end time.Time) error {
-				return dahua.StreamDav(ctx, w, host, d.Port, user, pass, channel, start, end)
+				return dahua.StreamDavWithOptions(s.proxyContextForDevice(ctx, d), w, host, d.Port, user, pass, channel, start, end, davOpts)
 			}
 			ext, ctype = "dav", "application/octet-stream"
 		}
@@ -2520,7 +2556,7 @@ func (s *Server) handlePlayback(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
 		}
 		cw := &countingWriter{w: w}
-		streamErr = stream(ctx, cw, d.Host, d.Username, d.Password, channel, start, end)
+		streamErr = stream(s.proxyContextForDevice(ctx, d), cw, d.Host, d.Username, d.Password, channel, start, end)
 		if streamErr != nil {
 			if cw.n == 0 {
 				writeErr(w, http.StatusBadGateway, streamErr.Error())
@@ -2753,15 +2789,15 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 				case config.VendorHikvision:
 					liveErr = streamHikSnapshotMJPEG(ctx, w, flush, nvr, nvrCh, fps, boundary)
 				case config.VendorDahua:
-					liveErr = dahua.StreamMJPEG(ctx, w, flush, nvr.Host, nvr.Port, nvr.Username, nvr.Password, nvrCh, fps, boundary)
+					liveErr = dahua.StreamMJPEGWithOptions(s.proxyContextForDevice(ctx, nvr), w, flush, nvr.Host, nvr.Port, nvr.Username, nvr.Password, nvrCh, fps, boundary, s.dahuaDialOptions(nvr, 10*time.Second))
 				}
 			}
 		}
 	default:
-		liveErr = dahua.StreamMJPEG(ctx, w, flush, d.Host, d.Port, d.Username, d.Password, channel, fps, boundary)
+		liveErr = dahua.StreamMJPEGWithOptions(s.proxyContextForDevice(ctx, d), w, flush, d.Host, d.Port, d.Username, d.Password, channel, fps, boundary, s.dahuaDialOptions(d, 10*time.Second))
 		if liveErr != nil && d.NVRID != "" {
 			if nvr, ok := s.inv.Get(d.NVRID); ok {
-				liveErr = dahua.StreamMJPEG(ctx, w, flush, nvr.Host, nvr.Port, nvr.Username, nvr.Password, d.NVRChannel-1, fps, boundary)
+				liveErr = dahua.StreamMJPEGWithOptions(s.proxyContextForDevice(ctx, nvr), w, flush, nvr.Host, nvr.Port, nvr.Username, nvr.Password, d.NVRChannel-1, fps, boundary, s.dahuaDialOptions(nvr, 10*time.Second))
 			}
 		}
 	}

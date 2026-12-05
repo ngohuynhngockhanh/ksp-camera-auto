@@ -14,6 +14,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // hik8000TestConfig allows unit tests in package camera to override the default
@@ -64,6 +65,11 @@ func openHikCamera(ctx context.Context, d config.Device, timeout time.Duration) 
 		timeout = 8 * time.Second
 	}
 	fbPort, fbTLSPort, dialFn := getHik8000FallbackConfig()
+	globalCfg := proxy.EffectiveConfig(ctx)
+	rd := proxy.NewRouterDialer(globalCfg, d.Proxy, timeout)
+	if dialFn == nil {
+		dialFn = hik8000.WrapDialContext(rd.DialContext)
+	}
 
 	if d.Port == hik8000.DefaultPort || d.Port == hik8000.DefaultTLSPort {
 		opts := hik8000.Options{
@@ -81,14 +87,16 @@ func openHikCamera(ctx context.Context, d config.Device, timeout time.Duration) 
 		if err != nil {
 			return nil, fmt.Errorf("hik8000 dial %s:%d: %w", d.Host, d.Port, err)
 		}
-		return newHik8000Camera(sdkCli, d, timeout), nil
+		hc := newHik8000Camera(sdkCli, d, timeout)
+		hc.globalProxy = globalCfg
+		return hc, nil
 	}
 
 	httpPort := d.Port
 	if httpPort <= 0 {
 		httpPort = 80
 	}
-	httpCli := hik.Dial(d.Host, httpPort, httpPort == 443, d.Username, d.Password, timeout)
+	httpCli := hik.DialWithDialer(d.Host, httpPort, httpPort == 443, d.Username, d.Password, timeout, rd.DialContext)
 
 	probeTimeout := timeout
 	if probeTimeout > 4*time.Second {
@@ -99,7 +107,7 @@ func openHikCamera(ctx context.Context, d config.Device, timeout time.Duration) 
 	cancel()
 
 	if httpErr == nil {
-		return &hikCamera{client: httpCli, device: d, timeout: timeout}, nil
+		return &hikCamera{client: httpCli, device: d, timeout: timeout, globalProxy: globalCfg}, nil
 	}
 	if errors.Is(httpErr, isapi.ErrUnauthorized) {
 		return nil, fmt.Errorf("hik isapi %s:%d: %w", d.Host, httpPort, httpErr)
@@ -108,7 +116,7 @@ func openHikCamera(ctx context.Context, d config.Device, timeout time.Duration) 
 		return nil, ctx.Err()
 	}
 	if !shouldFallbackToHik8000(httpErr) {
-		return &hikCamera{client: httpCli, device: d, timeout: timeout}, nil
+		return &hikCamera{client: httpCli, device: d, timeout: timeout, globalProxy: globalCfg}, nil
 	}
 
 	sdkCli, sdkErr := hik8000.Dial(ctx, hik8000.Options{
@@ -122,7 +130,9 @@ func openHikCamera(ctx context.Context, d config.Device, timeout time.Duration) 
 		DialFunc: dialFn,
 	})
 	if sdkErr == nil {
-		return newHik8000Camera(sdkCli, d, timeout), nil
+		hc := newHik8000Camera(sdkCli, d, timeout)
+		hc.globalProxy = globalCfg
+		return hc, nil
 	}
 	if errors.Is(sdkErr, hik8000.ErrAuthFailed) || errors.Is(sdkErr, hik8000.ErrUserLocked) {
 		return nil, fmt.Errorf("hik8000 %s:%d: %w", d.Host, fbPort, sdkErr)

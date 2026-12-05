@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 func resolveCGIHTTPPort(port int) int {
@@ -38,7 +39,8 @@ func escapeCGITime(t time.Time) string {
 func FindRecordingsCGI(ctx context.Context, host string, port int, user, pass string, channel int, start, end time.Time) ([]Recording, error) {
 	httpPort := resolveCGIHTTPPort(port)
 	baseTransport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 4 * time.Second}).DialContext,
+		Proxy:                 nil,
+		DialContext:           proxy.DialContextWithTimeoutFunc(4 * time.Second),
 		ResponseHeaderTimeout: 8 * time.Second,
 		IdleConnTimeout:       15 * time.Second,
 	}
@@ -218,7 +220,8 @@ func StreamDavCGI(ctx context.Context, w io.Writer, host string, port int, user,
 
 	httpPort := resolveCGIHTTPPort(port)
 	baseTransport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		Proxy:                 nil,
+		DialContext:           proxy.DialContextWithTimeoutFunc(5 * time.Second),
 		ResponseHeaderTimeout: 12 * time.Second,
 		IdleConnTimeout:       15 * time.Second,
 	}

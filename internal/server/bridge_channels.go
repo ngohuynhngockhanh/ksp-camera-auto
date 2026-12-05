@@ -15,6 +15,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/fmp4"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mpegts"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 const (
@@ -87,7 +88,7 @@ func normalizeEncodeCompression(raw string) string {
 	}
 }
 
-func sanitizeBridgeError(err error, dev config.Device) string {
+func sanitizeBridgeError(err error, dev config.Device, extraProxyURLs ...string) string {
 	if err == nil {
 		return ""
 	}
@@ -104,6 +105,10 @@ func sanitizeBridgeError(err error, dev config.Device) string {
 	if dev.Username != "" && strings.Contains(msg, dev.Username+":") {
 		msg = strings.ReplaceAll(msg, dev.Username+":", "[REDACTED]:")
 	}
+	urls := make([]string, 0, 2+len(extraProxyURLs))
+	urls = append(urls, dev.Proxy, proxy.Global().URL)
+	urls = append(urls, extraProxyURLs...)
+	msg = proxy.SanitizeString(msg, urls...)
 	return msg
 }
 
@@ -192,7 +197,7 @@ func (s *Server) handleBridgeChannels(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, dahua.ErrAuthFailed) || errors.Is(err, dahua.ErrAccountLocked) {
 			code = http.StatusForbidden
 		}
-		writeErr(w, code, sanitizeBridgeError(err, dev))
+		writeErr(w, code, sanitizeBridgeError(err, dev, s.proxyConfig().URL))
 		return
 	}
 	if channels == nil {
@@ -218,8 +223,9 @@ func (s *Server) probeDahuaBridgeChannels(
 	streamIdx int,
 	perChannelTimeout time.Duration,
 ) ([]bridgeChannelInfo, error) {
+	dialOpts := s.dahuaDialOptions(dev, defaultBridgeChannelDialTimeout)
 	dialCtx, dialCancel := context.WithTimeout(ctx, defaultBridgeChannelDialTimeout)
-	cli, usedPort, err := dialDahuaClientWithPortFallback(dialCtx, dev)
+	cli, usedPort, err := dialDahuaClientWithPortFallback(dialCtx, dev, dialOpts)
 	dialCancel()
 	if err != nil {
 		return nil, err
@@ -325,7 +331,7 @@ func (s *Server) probeDahuaBridgeChannels(
 			return nil, err
 		}
 		probeCtx, probeCancel := context.WithTimeout(ctx, perChannelTimeout)
-		res, fellBackPathB, fatalErr := probeOneDahuaChannel(probeCtx, cli, dev, usedPort, ch, streamIdx, pathBOnly)
+		res, fellBackPathB, fatalErr := probeOneDahuaChannel(probeCtx, cli, dev, usedPort, ch, streamIdx, pathBOnly, dialOpts, s.proxyConfig().URL)
 		probeCancel()
 		if fatalErr != nil {
 			return nil, fatalErr
@@ -380,6 +386,8 @@ func probeOneDahuaChannel(
 	usedPort int,
 	ch, streamIdx int,
 	pathBOnly bool,
+	dialOpts dahua.DialOptions,
+	extraProxyURLs ...string,
 ) (channelProbeResult, bool, error) {
 	var sess *dahua.RealPlaySession
 	var err error
@@ -402,21 +410,21 @@ func probeOneDahuaChannel(
 			}
 			if ctx.Err() == nil {
 				// Fall back to standalone OpenRealPlay (supports Path B 0x11 / redial).
-				sess, err = dahua.OpenRealPlay(ctx, dev.Host, usedPort, dev.Username, dev.Password, ch, streamIdx)
+				sess, err = dahua.OpenRealPlay(ctx, dev.Host, usedPort, dev.Username, dev.Password, ch, streamIdx, dialOpts)
 				if err == nil && sess.Path() == dahua.RealPlayPathB {
 					switchedToPathB = true
 				}
 			}
 		}
 	} else {
-		sess, err = dahua.OpenRealPlay(ctx, dev.Host, usedPort, dev.Username, dev.Password, ch, streamIdx)
+		sess, err = dahua.OpenRealPlay(ctx, dev.Host, usedPort, dev.Username, dev.Password, ch, streamIdx, dialOpts)
 	}
 
 	if err != nil {
 		if errors.Is(err, dahua.ErrAuthFailed) || errors.Is(err, dahua.ErrAccountLocked) {
 			return channelProbeResult{}, switchedToPathB, err
 		}
-		return classifyChannelProbeError(err, dev), switchedToPathB, nil
+		return classifyChannelProbeError(err, dev, extraProxyURLs...), switchedToPathB, nil
 	}
 	defer sess.Close()
 
@@ -435,7 +443,7 @@ func probeOneDahuaChannel(
 				res.online = true
 				return res, switchedToPathB, nil
 			}
-			return classifyChannelProbeError(rerr, dev), switchedToPathB, nil
+			return classifyChannelProbeError(rerr, dev, extraProxyURLs...), switchedToPathB, nil
 		}
 
 		switch fr.Kind {
@@ -479,7 +487,7 @@ func probeOneDahuaChannel(
 	}
 }
 
-func classifyChannelProbeError(err error, dev config.Device) channelProbeResult {
+func classifyChannelProbeError(err error, dev config.Device, extraProxyURLs ...string) channelProbeResult {
 	switch {
 	case errors.Is(err, dahua.ErrNoPermission):
 		return channelProbeResult{permitted: false, online: false, errMsg: "no permission"}
@@ -490,7 +498,7 @@ func classifyChannelProbeError(err error, dev config.Device) channelProbeResult 
 	case errors.Is(err, context.DeadlineExceeded):
 		return channelProbeResult{permitted: true, online: false, errMsg: "probe timeout"}
 	default:
-		return channelProbeResult{permitted: true, online: false, errMsg: sanitizeBridgeError(err, dev)}
+		return channelProbeResult{permitted: true, online: false, errMsg: sanitizeBridgeError(err, dev, extraProxyURLs...)}
 	}
 }
 
@@ -529,21 +537,20 @@ func inspectVideoFrameMetadata(fr dahua.MediaFrame) (codec string, width, height
 	return codec, width, height
 }
 
-func dialDahuaClientWithPortFallback(ctx context.Context, dev config.Device) (*dahua.Client, int, error) {
+func dialDahuaClientWithPortFallback(ctx context.Context, dev config.Device, dialOpts dahua.DialOptions) (*dahua.Client, int, error) {
 	port := dev.Port
 	if port <= 0 {
 		port = 37777
 	}
-	cli, err := dahua.DialWithOptions(ctx, dev.Host, port, dev.Username, dev.Password, dahua.DialOptions{
-		Timeout: defaultBridgeChannelDialTimeout,
-	})
+	if dialOpts.Timeout <= 0 {
+		dialOpts.Timeout = defaultBridgeChannelDialTimeout
+	}
+	cli, err := dahua.DialWithOptions(ctx, dev.Host, port, dev.Username, dev.Password, dialOpts)
 	if err == nil {
 		return cli, port, nil
 	}
 	if port == 37777 && errors.Is(err, dahua.ErrDialUnreachable) && ctx.Err() == nil {
-		fbCli, fbErr := dahua.DialWithOptions(ctx, dev.Host, 8888, dev.Username, dev.Password, dahua.DialOptions{
-			Timeout: defaultBridgeChannelDialTimeout,
-		})
+		fbCli, fbErr := dahua.DialWithOptions(ctx, dev.Host, 8888, dev.Username, dev.Password, dialOpts)
 		if fbErr == nil {
 			if camera.OnDahuaPortFallback != nil && dev.ID != "" {
 				camera.OnDahuaPortFallback(dev.ID, 8888)
@@ -612,7 +619,7 @@ func (s *Server) probeGenericBridgeChannels(
 		src, err := s.bridgeStream.openSource(pCtx, dev, channels[i].Channel, streamIdx)
 		if err != nil {
 			pCancel()
-			res := classifyChannelProbeError(err, dev)
+			res := classifyChannelProbeError(err, dev, s.proxyConfig().URL)
 			channels[i].Permitted = res.permitted
 			channels[i].Online = res.online
 			channels[i].Error = res.errMsg

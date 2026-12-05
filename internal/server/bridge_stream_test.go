@@ -241,9 +241,11 @@ type fakeDahuaChannelSpec struct {
 type fakeDahuaNVRServer struct {
 	t         *testing.T
 	ln        net.Listener
-	fixture   testMediaFixture
-	channels  map[int]fakeDahuaChannelSpec
-	maxLogins int
+	fixture       testMediaFixture
+	channels      map[int]fakeDahuaChannelSpec
+	maxLogins     int
+	addObjectIP   string
+	addObjectPort int
 
 	mu             sync.Mutex
 	loginCount     int
@@ -425,8 +427,13 @@ func (s *fakeDahuaNVRServer) handleControl(conn net.Conn, first [32]byte) {
 				cid := s.nextConnID.Add(1)
 				s.mu.Lock()
 				s.pendingChannel[cid] = make(chan int, 1)
+				ip := s.addObjectIP
+				port := s.addObjectPort
 				s.mu.Unlock()
-				_ = writeTestF4(conn, fmt.Sprintf("TransactionID:%s\r\nIP:0.0.0.0\r\nPort:0\r\nConnectionID:%d\r\n\r\n", tx, cid))
+				if ip == "" {
+					ip = "0.0.0.0"
+				}
+				_ = writeTestF4(conn, fmt.Sprintf("TransactionID:%s\r\nIP:%s\r\nPort:%d\r\nConnectionID:%d\r\n\r\n", tx, ip, port, cid))
 
 			case strings.Contains(text, "Monitor.General"):
 				ch, _ := strconv.Atoi(parseF4Key(body, "channel"))

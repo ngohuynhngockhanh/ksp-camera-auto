@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // ErrUnauthorized is returned (wrapped by HTTPStatusError) when the device
@@ -98,13 +101,26 @@ type Client struct {
 // Hikvision devices ship self-signed certificates by default. timeout bounds
 // every request (connect + read).
 func New(host string, port int, https bool, user, pass string, timeout time.Duration) *Client {
+	return NewWithDialer(host, port, https, user, pass, timeout, nil)
+}
+
+// NewWithDialer builds an HTTP(S) ISAPI Client using dialFn for outbound TCP
+// connections (defaulting to proxy.DialContext when nil).
+func NewWithDialer(host string, port int, https bool, user, pass string, timeout time.Duration, dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) *Client {
 	scheme := "http"
 	var tlsConf *tls.Config
 	if https {
 		scheme = "https"
 		tlsConf = &tls.Config{InsecureSkipVerify: true} // #nosec G402 -- Hikvision devices use self-signed certs by default
 	}
-	baseTransport := &http.Transport{TLSClientConfig: tlsConf}
+	if dialFn == nil {
+		dialFn = proxy.DialContext
+	}
+	baseTransport := &http.Transport{
+		TLSClientConfig: tlsConf,
+		Proxy:           nil,
+		DialContext:     dialFn,
+	}
 	digest := NewDigestTransport(user, pass, baseTransport)
 	return &Client{
 		rt: &httpTransport{

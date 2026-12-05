@@ -5,12 +5,16 @@ package config
 
 import (
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // Vendor identifies a supported camera family.
@@ -228,6 +232,36 @@ func (s *SchedulerConfig) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
+// ProxyConfig configures an optional global outbound proxy (HTTP/HTTPS CONNECT
+// or SOCKS5/SOCKS5H) used to reach remote cameras/NVRs.
+type ProxyConfig struct {
+	Enabled bool   `yaml:"enabled" json:"enabled"`
+	URL     string `yaml:"url,omitempty" json:"url,omitempty"`
+	NoProxy string `yaml:"no_proxy,omitempty" json:"noProxy,omitempty"`
+	Strict  *bool  `yaml:"strict,omitempty" json:"strict,omitempty"` // default true (fail-closed)
+}
+
+// IsStrict reports whether proxy failures must fail closed without falling back
+// to a direct connection.
+func (p ProxyConfig) IsStrict() bool {
+	return p.Strict == nil || *p.Strict
+}
+
+// ToProxyConfig converts ProxyConfig into internal/proxy.Config.
+func (p ProxyConfig) ToProxyConfig() proxy.Config {
+	var strictCopy *bool
+	if p.Strict != nil {
+		v := *p.Strict
+		strictCopy = &v
+	}
+	return proxy.Config{
+		Enabled: p.Enabled,
+		URL:     p.URL,
+		NoProxy: p.NoProxy,
+		Strict:  strictCopy,
+	}
+}
+
 // Config is the top-level configuration document.
 type Config struct {
 	Server      Server          `yaml:"server"`
@@ -240,10 +274,15 @@ type Config struct {
 	Events      EventsConfig    `yaml:"events"`
 	Bridge      BridgeConfig    `yaml:"bridge"`
 	Scheduler   SchedulerConfig `yaml:"scheduler"`
+	Proxy       ProxyConfig     `yaml:"proxy,omitempty"`
+
+	// ConfigPath records the path passed to Load (not persisted in YAML).
+	ConfigPath string `yaml:"-"`
 }
 
 // Default returns a Config populated with built-in defaults.
 func Default() Config {
+	strictDefault := true
 	return Config{
 		Server: Server{
 			Addr:                ":2028",
@@ -314,25 +353,141 @@ func Default() Config {
 			Enabled:       true,
 			SchedulesFile: "schedules.json",
 		},
+		Proxy: ProxyConfig{
+			Enabled: false,
+			NoProxy: proxy.DefaultNoProxy,
+			Strict:  &strictDefault,
+		},
 	}
 }
 
-// Save writes the Config to path as YAML.
+func encryptProxyForDisk(p ProxyConfig) ProxyConfig {
+	out := p
+	if p.Strict != nil {
+		v := *p.Strict
+		out.Strict = &v
+	}
+	u := strings.TrimSpace(out.URL)
+	if u != "" && !proxy.IsDirect(u) {
+		if enc, err := Encrypt(u); err == nil {
+			out.URL = enc
+		}
+	}
+	return out
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	if fi, err := os.Stat(path); err == nil {
+		perm = fi.Mode().Perm()
+	}
+	dir := filepath.Dir(path)
+	if dir == "" {
+		dir = "."
+	}
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temp config %s: %w", path, err)
+	}
+	tmp := f.Name()
+	cleanup := func() { _ = os.Remove(tmp) }
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		cleanup()
+		return fmt.Errorf("chmod temp config %s: %w", path, err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		cleanup()
+		return fmt.Errorf("write config %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("close config %s: %w", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		cleanup()
+		return fmt.Errorf("commit config %s: %w", path, err)
+	}
+	return nil
+}
+
+// Save writes the Config to path as YAML atomically, encrypting Proxy.URL at rest.
 func (c *Config) Save(path string) error {
-	data, err := yaml.Marshal(c)
+	out := *c
+	out.Proxy = encryptProxyForDisk(out.Proxy)
+	data, err := yaml.Marshal(&out)
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0640); err != nil {
-		return fmt.Errorf("write config %s: %w", path, err)
+	return writeFileAtomic(path, data, 0o640)
+}
+
+// SaveProxyConfig atomically updates ONLY the top-level "proxy" section in path,
+// preserving all other fields and comments in config.yaml verbatim. If path does
+// not yet exist, fallback is written with Proxy set to p.
+func SaveProxyConfig(path string, p ProxyConfig, fallback Config) error {
+	encProxy := encryptProxyForDisk(p)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			fb := fallback
+			fb.Proxy = p
+			return fb.Save(path)
+		}
+		return fmt.Errorf("read config %s: %w", path, err)
 	}
-	return nil
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if doc.Kind == 0 || len(doc.Content) == 0 {
+		fb := fallback
+		fb.Proxy = p
+		return fb.Save(path)
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return fmt.Errorf("config %s root is not a YAML mapping", path)
+	}
+
+	proxyBytes, err := yaml.Marshal(&encProxy)
+	if err != nil {
+		return fmt.Errorf("marshal proxy config: %w", err)
+	}
+	var proxyDoc yaml.Node
+	if err := yaml.Unmarshal(proxyBytes, &proxyDoc); err != nil || len(proxyDoc.Content) == 0 {
+		return fmt.Errorf("encode proxy yaml node: %w", err)
+	}
+	proxyValNode := proxyDoc.Content[0]
+
+	replaced := false
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == "proxy" {
+			root.Content[i+1] = proxyValNode
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		root.Content = append(root.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "proxy"},
+			proxyValNode,
+		)
+	}
+
+	outBytes, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("marshal config %s: %w", path, err)
+	}
+	return writeFileAtomic(path, outBytes, 0o640)
 }
 
 // Load reads config from path, filling any unset field with its default. A
 // missing file is not an error: defaults are returned so the tool still starts.
 func Load(path string) (Config, error) {
 	cfg := Default()
+	cfg.ConfigPath = path
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -343,7 +498,16 @@ func Load(path string) (Config, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("parse config %s: %w", path, err)
 	}
+	cfg.ConfigPath = path
 	cfg.applyDefaults()
+	if strings.HasPrefix(cfg.Proxy.URL, encPrefix) {
+		if pt, derr := Decrypt(cfg.Proxy.URL); derr == nil {
+			cfg.Proxy.URL = pt
+		} else {
+			log.Printf("config: failed to decrypt proxy.url: %v (clearing proxy url)", derr)
+			cfg.Proxy.URL = ""
+		}
+	}
 	if !filepath.IsAbs(cfg.Scheduler.SchedulesFile) {
 		if dir := filepath.Dir(path); dir != "" && dir != "." {
 			cfg.Scheduler.SchedulesFile = filepath.Join(dir, cfg.Scheduler.SchedulesFile)

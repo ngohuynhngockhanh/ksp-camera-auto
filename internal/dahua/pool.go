@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 const kbvisionFallbackPort = 8888
@@ -40,17 +42,22 @@ func (p *PooledSession) Close() error {
 }
 
 type poolKey struct {
-	host     string
-	port     int
-	credHash [32]byte
+	host      string
+	port      int
+	credHash  [32]byte
+	proxyHash [32]byte
 }
 
-func makePoolKey(host string, port int, user, pass string) poolKey {
+func makePoolKey(host string, port int, user, pass string, proxyHash ...[32]byte) poolKey {
 	if port <= 0 {
 		port = 37777
 	}
 	h := sha256.Sum256([]byte(user + "\x00" + pass))
-	return poolKey{host: host, port: port, credHash: h}
+	var ph [32]byte
+	if len(proxyHash) > 0 {
+		ph = proxyHash[0]
+	}
+	return poolKey{host: host, port: port, credHash: h, proxyHash: ph}
 }
 
 type poolSlot struct {
@@ -229,7 +236,13 @@ func (p *RealPlayPool) Open(
 		port = 37777
 	}
 
-	key := makePoolKey(host, port, user, pass)
+	proxyHash := dialOpts.ProxyKey
+	if proxyHash == ([32]byte{}) {
+		if pURL, useProxy, err := proxy.EffectiveProxyForContext(ctx, host); useProxy && err == nil {
+			proxyHash = proxy.KeyHash(pURL)
+		}
+	}
+	key := makePoolKey(host, port, user, pass, proxyHash)
 	slot, ok := p.getSlot(key)
 	if !ok {
 		return nil, port, fmt.Errorf("dahua: realplay pool closed")

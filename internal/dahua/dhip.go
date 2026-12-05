@@ -74,6 +74,7 @@ type Client struct {
 	port      int
 	dial      DialFunc
 	p2pMode   bool
+	proxied   bool
 
 	ptzCapable *bool // lazy per-session PTZ hardware probe; see PTZControl
 }

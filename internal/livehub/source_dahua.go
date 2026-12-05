@@ -8,6 +8,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 const kbvisionFallbackPort = 8888
@@ -70,6 +71,16 @@ func openDahuaWithPortFallback(ctx context.Context, dev config.Device, ch, strea
 	port := dev.Port
 	if port <= 0 {
 		port = 37777
+	}
+	if dialOpts.Dial == nil {
+		rd := proxy.NewRouterDialer(proxy.EffectiveConfig(ctx), dev.Proxy, dialOpts.Timeout)
+		if pURL, useProxy, err := rd.Resolve(dev.Host); useProxy {
+			dialOpts.Proxied = true
+			if err == nil {
+				dialOpts.ProxyKey = proxy.KeyHash(pURL)
+			}
+		}
+		dialOpts.Dial = rd.DialContext
 	}
 	sess, err := dahua.OpenRealPlay(ctx, dev.Host, port, dev.Username, dev.Password, ch, stream, dialOpts)
 	if err == nil {

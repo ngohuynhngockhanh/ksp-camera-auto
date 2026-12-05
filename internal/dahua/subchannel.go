@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 type dvripRawFrame struct {
@@ -52,7 +54,15 @@ func (c *Client) dialFunc() DialFunc {
 	if c.dial != nil {
 		return c.dial
 	}
-	return (&net.Dialer{Timeout: c.timeout}).DialContext
+	return proxy.DialContextWithTimeoutFunc(c.timeout)
+}
+
+func isPrivateOrUnspecifiedIP(raw string) bool {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return false
+	}
+	return ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
 }
 
 // openPassiveSubChannel executes the DVRIP v6 passive sub-channel handshake:
@@ -103,15 +113,17 @@ func openPassiveSubChannel(ctx context.Context, c *Client, opts subChannelOption
 	}
 	connID := uint32(rawConnID) & 0x00ffffff
 
-	dataHost := paramValue(addResp, "IP")
-	if dataHost == "" || dataHost == "0.0.0.0" || c.p2pMode {
+	rawIP := paramValue(addResp, "IP")
+	dataHost := rawIP
+	proxiedPrivateFallback := c.proxied && (rawIP == "" || isPrivateOrUnspecifiedIP(rawIP))
+	if dataHost == "" || dataHost == "0.0.0.0" || c.p2pMode || proxiedPrivateFallback {
 		dataHost = c.host
 	}
 	dataPort := c.port
 	if dataPort <= 0 {
 		dataPort = 37777
 	}
-	if !c.p2pMode {
+	if !c.p2pMode && !proxiedPrivateFallback {
 		if portStr := paramValue(addResp, "Port"); portStr != "" && portStr != "0" {
 			if p, perr := strconv.Atoi(portStr); perr == nil && p > 0 {
 				dataPort = p

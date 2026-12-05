@@ -6,7 +6,7 @@ order: 10
 keywords: [kho camera, thêm cam, thêm camera, sửa camera, xóa camera, đổi tên, host, IP, cổng, port, dahua, kbvision, hikvision, tài khoản, mật khẩu, mã hóa, danh sách camera]
 ui: "#cameras/list"
 covers: ["/api/cameras", "/api/cameras/delete", "/api/cameras/delete-bulk", "/api/nvr/scan", "/api/nvr/link", "/api/nvr/channels"]
-related: [gioi-thieu, doc-cau-hinh, anh-chup, chinh-hang-loat]
+related: [gioi-thieu, doc-cau-hinh, anh-chup, chinh-hang-loat, outbound-proxy]
 ---
 ## Mục đích
 
@@ -26,6 +26,10 @@ camera có trong kho này.
      hình). Bỏ trống thì dùng cổng mặc định theo hãng.
    - **Hãng** — chọn **Dahua / KBVision** hoặc **Hikvision**.
    - **Tài khoản**, **Mật khẩu** — thông tin đăng nhập của chính camera đó.
+   - **Outbound Proxy (tùy chọn)** — địa chỉ proxy riêng cho camera (`http://`,
+     `https://`, `socks5://`, `socks5h://`), nhập `direct` để bỏ qua proxy toàn
+     cục, hoặc để trống để thừa kế cài đặt chung. Xem thêm
+     [Outbound Proxy](#help/outbound-proxy).
 3. Bấm **Thêm camera** trong hộp thoại để lưu vào kho. Từ tab [Quét mạng](#scan),
    nút **Thêm vào kho** lưu thẳng kết quả scan; nếu cùng IP đã có trong kho thì
    cập nhật bản ghi đó, kể cả khi port thay đổi.

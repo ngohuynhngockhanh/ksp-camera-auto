@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"net"
 	"strconv"
 	"time"
 )
@@ -22,10 +21,16 @@ import (
 // spawning ffmpeg to decode an RTSP keyframe. It needs the DVRIP port + a login,
 // so callers keep the RTSP/CGI routes as fallbacks (see GetSnapshot).
 func GetSnapshotDVRIP(ctx context.Context, host string, port int, user, pass string, channel int, timeout time.Duration) ([]byte, error) {
-	if timeout <= 0 {
-		timeout = 8 * time.Second
+	return GetSnapshotDVRIPWithOptions(ctx, host, port, user, pass, channel, DialOptions{Timeout: timeout})
+}
+
+// GetSnapshotDVRIPWithOptions is like GetSnapshotDVRIP with explicit DialOptions
+// (e.g. outbound proxy dialer).
+func GetSnapshotDVRIPWithOptions(ctx context.Context, host string, port int, user, pass string, channel int, opts DialOptions) ([]byte, error) {
+	if opts.Timeout <= 0 {
+		opts.Timeout = 8 * time.Second
 	}
-	c, err := Dial(net.JoinHostPort(host, dvripPort(port)), user, pass, timeout)
+	c, err := DialWithOptions(ctx, host, port, user, pass, opts)
 	if err != nil {
 		return nil, fmt.Errorf("dahua: snapshot dvrip %s: login: %w", host, err)
 	}
@@ -82,6 +87,11 @@ var liveSem = make(chan struct{}, 3)
 // (the handler's 5-minute cap) or when a write fails (the client navigated away
 // — so leaving the page auto-stops it), and writes nothing to the box's disk.
 func StreamMJPEG(ctx context.Context, w io.Writer, flush func(), host string, port int, user, pass string, channel, fps int, boundary string) error {
+	return StreamMJPEGWithOptions(ctx, w, flush, host, port, user, pass, channel, fps, boundary, DialOptions{Timeout: 10 * time.Second})
+}
+
+// StreamMJPEGWithOptions is like StreamMJPEG with explicit DialOptions.
+func StreamMJPEGWithOptions(ctx context.Context, w io.Writer, flush func(), host string, port int, user, pass string, channel, fps int, boundary string, opts DialOptions) error {
 	select {
 	case liveSem <- struct{}{}:
 		defer func() { <-liveSem }()
@@ -94,7 +104,10 @@ func StreamMJPEG(ctx context.Context, w io.Writer, flush func(), host string, po
 	if fps > 15 {
 		fps = 15
 	}
-	c, err := Dial(net.JoinHostPort(host, dvripPort(port)), user, pass, 10*time.Second)
+	if opts.Timeout <= 0 {
+		opts.Timeout = 10 * time.Second
+	}
+	c, err := DialWithOptions(ctx, host, port, user, pass, opts)
 	if err != nil {
 		return fmt.Errorf("dahua: mjpeg %s: login: %w", host, err)
 	}

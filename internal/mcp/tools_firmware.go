@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 func registerFirmwareTools(r *Registry, cfg *config.Config, inv *config.Inventory) {
@@ -76,9 +76,10 @@ func registerFirmwareTools(r *Registry, cfg *config.Config, inv *config.Inventor
 					if port <= 0 {
 						port = 37777
 					}
-					c, err := dahua.Dial(fmt.Sprintf("%s:%d", d.Host, port), d.Username, d.Password, to)
+					dCtx := proxy.WithDeviceProxy(ctx, d.Proxy)
+					c, err := dahua.DialWithOptions(dCtx, d.Host, port, d.Username, d.Password, dahua.DialOptions{Timeout: to})
 					if err != nil && errors.Is(err, dahua.ErrDialUnreachable) && port != 8888 {
-						c, err = dahua.Dial(fmt.Sprintf("%s:8888", d.Host), d.Username, d.Password, to)
+						c, err = dahua.DialWithOptions(dCtx, d.Host, 8888, d.Username, d.Password, dahua.DialOptions{Timeout: to})
 					}
 					if err != nil {
 						preflight = append(preflight, map[string]any{"deviceId": id, "name": d.Name, "host": d.Host, "compatible": false, "reason": err.Error()})
@@ -180,9 +181,10 @@ func registerFirmwareTools(r *Registry, cfg *config.Config, inv *config.Inventor
 				if port <= 0 {
 					port = 37777
 				}
-				c, err := dahua.Dial(fmt.Sprintf("%s:%d", d.Host, port), d.Username, d.Password, 25*time.Second)
+				dCtx := proxy.WithDeviceProxy(ctx, d.Proxy)
+				c, err := dahua.DialWithOptions(dCtx, d.Host, port, d.Username, d.Password, dahua.DialOptions{Timeout: 25 * time.Second})
 				if err != nil && errors.Is(err, dahua.ErrDialUnreachable) && port != 8888 {
-					c, err = dahua.Dial(fmt.Sprintf("%s:8888", d.Host), d.Username, d.Password, 25*time.Second)
+					c, err = dahua.DialWithOptions(dCtx, d.Host, 8888, d.Username, d.Password, dahua.DialOptions{Timeout: 25 * time.Second})
 				}
 				if err != nil {
 					results = append(results, map[string]any{"deviceId": id, "host": d.Host, "ok": false, "err": err.Error()})

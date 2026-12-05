@@ -39,6 +39,7 @@ import (
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mediaexport"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 const (
@@ -134,8 +135,22 @@ func New(host string, port int, username, password string, timeout time.Duration
 		baseURL:  "http://" + net.JoinHostPort(strings.TrimSpace(host), strconv.Itoa(port)),
 		timeout:  timeout,
 		httpClient: &http.Client{
-			Timeout: timeout,
+			Timeout:   timeout,
+			Transport: proxy.HTTPTransportWithTimeout(nil, timeout),
 		},
+	}
+}
+
+// SetDialContext configures a custom TCP dialer (such as an outbound proxy) on the client.
+func (c *Client) SetDialContext(dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	if c == nil || dialFn == nil {
+		return
+	}
+	tr := proxy.HTTPTransportWithTimeout(nil, c.timeout)
+	tr.DialContext = dialFn
+	c.httpClient = &http.Client{
+		Timeout:   c.timeout,
+		Transport: tr,
 	}
 }
 
@@ -247,7 +262,7 @@ func ProbePreLogin(ctx context.Context, baseURL string, timeout time.Duration) (
 	if timeout <= 0 {
 		timeout = 1500 * time.Millisecond
 	}
-	cl := &http.Client{Timeout: timeout}
+	cl := &http.Client{Timeout: timeout, Transport: proxy.HTTPTransportWithTimeout(nil, timeout)}
 	reqBody := xmlHeader + `<request version="1.0" systemType="NVMS-9000" clientType="WEB"><token>null</token></request>`
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/reqLogin", strings.NewReader(reqBody))
 	if err != nil {

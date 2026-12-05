@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // DialFunc establishes a stream connection (TCP or tunnelled transport such as
@@ -21,6 +23,13 @@ type DialOptions struct {
 	// P2PMode sets DVRIP login header byte hdr[0x1a] = 0x09 (matching NetSDK
 	// EM_LOGIN_SPEC_CAP_P2P=19, build_login_packet 0x14c91df). LAN TCP keeps 0x00.
 	P2PMode bool
+	// Proxied indicates the connection traverses an outbound WAN proxy (HTTP
+	// CONNECT / SOCKS5), so private/loopback/0.0.0.0 IP addresses returned by
+	// AddObject must fall back to the control host:port.
+	Proxied bool
+	// ProxyKey uniquely hashes the effective proxy URL so RealPlayPool never
+	// reuses a stale control connection across proxy changes.
+	ProxyKey [32]byte
 	// Timeout sets the per-operation read/write timeout on the resulting Client.
 	// Defaults to 8s when <= 0.
 	Timeout time.Duration
@@ -50,9 +59,12 @@ func DialWithOptions(ctx context.Context, host string, port int, user, pass stri
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 
 	dialFn := opts.Dial
+	proxied := opts.Proxied
 	if dialFn == nil {
-		d := &net.Dialer{Timeout: timeout}
-		dialFn = d.DialContext
+		if _, useProxy, _ := proxy.EffectiveProxyForContext(ctx, host); useProxy {
+			proxied = true
+		}
+		dialFn = proxy.DialContextWithTimeoutFunc(timeout)
 	}
 
 	dialCtx := ctx
@@ -79,6 +91,7 @@ func DialWithOptions(ctx context.Context, host string, port int, user, pass stri
 		port:    port,
 		dial:    dialFn,
 		p2pMode: opts.P2PMode,
+		proxied: proxied,
 	}
 
 	stopCancel := bindContextCancel(ctx, func() {

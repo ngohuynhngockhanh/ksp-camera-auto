@@ -16,6 +16,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/raysharp"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
@@ -362,17 +363,37 @@ type RawRPC interface {
 // instead. The user's actual hardware also exposes a proprietary binary
 // protocol on port 8000; that transport is a separate, later milestone (M6)
 // and is not implemented here.
+func dahuaDialOptionsForDevice(globalCfg proxy.Config, d config.Device, timeout time.Duration) dahua.DialOptions {
+	rd := proxy.NewRouterDialer(globalCfg, d.Proxy, timeout)
+	pURL, useProxy, err := rd.Resolve(d.Host)
+	var proxyKey [32]byte
+	if useProxy && err == nil {
+		proxyKey = proxy.KeyHash(pURL)
+	}
+	return dahua.DialOptions{
+		Dial:     rd.DialContext,
+		Proxied:  useProxy,
+		ProxyKey: proxyKey,
+		Timeout:  timeout,
+	}
+}
+
 func Open(ctx context.Context, d config.Device, timeout time.Duration) (Camera, error) {
+	globalCfg := proxy.EffectiveConfig(ctx)
+	rd := proxy.NewRouterDialer(globalCfg, d.Proxy, timeout)
+	ctx = proxy.WithContext(ctx, globalCfg, d.Proxy)
+
 	switch d.Vendor {
 	case config.VendorDahua:
-		cl, err := dahua.Dial(d.Addr(), d.Username, d.Password, timeout)
+		dialOpts := dahuaDialOptionsForDevice(globalCfg, d, timeout)
+		cl, err := dahua.DialWithOptions(ctx, d.Host, d.Port, d.Username, d.Password, dialOpts)
 		if shouldTryDahuaFallback(d.Port, err) {
 			// KBVision (a Dahua OEM) sometimes serves DVRIP on 8888 instead of
 			// the configured port. Only a TCP-unreachable error permits this
 			// retry: authentication/protocol failures prove the configured port
 			// answered and must never rewrite 37777 to an inaccurate 8888.
 			fallbackAddr := fmt.Sprintf("%s:%d", d.Host, kbvisionFallbackPort)
-			cl2, err2 := dahua.Dial(fallbackAddr, d.Username, d.Password, timeout)
+			cl2, err2 := dahua.DialWithOptions(ctx, d.Host, kbvisionFallbackPort, d.Username, d.Password, dialOpts)
 			if err2 == nil {
 				cl, err = cl2, nil
 				d.Port = kbvisionFallbackPort // this session's helpers dial the working port too
@@ -386,7 +407,7 @@ func Open(ctx context.Context, d config.Device, timeout time.Duration) (Camera, 
 		if err != nil {
 			return nil, fmt.Errorf("dahua dial %s: %w", d.Addr(), err)
 		}
-		return &dahuaCamera{client: cl, device: d, timeout: timeout}, nil
+		return &dahuaCamera{client: cl, device: d, timeout: timeout, globalProxy: globalCfg, dialOpts: dialOpts}, nil
 	case config.VendorHikvision:
 		return openHikCamera(ctx, d, timeout)
 	case config.VendorTiandy:
@@ -398,18 +419,21 @@ func Open(ctx context.Context, d config.Device, timeout time.Duration) (Camera, 
 		// real call), matching hik.Dial.
 		return &tiandyCamera{
 			client:  tiandy.New(d.Host, d.Username, d.Password, timeout),
-			cfg:     &hikCamera{client: hik.NewWithClient(tiandy.NewISAPIClient(d.Host, d.Username, d.Password, timeout), nil), device: d, timeout: timeout},
+			cfg:     &hikCamera{client: hik.NewWithClient(tiandy.NewISAPIClientWithDialer(d.Host, d.Username, d.Password, timeout, rd.DialContext), nil), device: d, timeout: timeout, globalProxy: globalCfg},
 			device:  d,
 			timeout: timeout,
 		}, nil
 	case config.VendorRaysharp:
 		cl := raysharp.New(d.Host, d.Port, d.Username, d.Password, timeout)
+		cl.SetDialContext(rd.DialContext)
 		return &raysharpCamera{client: cl, device: d, timeout: timeout}, nil
 	case config.VendorXiongmai:
 		cl := xiongmai.New(d.Host, d.Port, d.Username, d.Password, timeout)
+		cl.SetDialContext(rd.DialContext)
 		return &xiongmaiCamera{client: cl, device: d, timeout: timeout}, nil
 	case config.VendorTVT:
 		cl := tvt.New(d.Host, d.Port, d.Username, d.Password, timeout)
+		cl.SetDialContext(rd.DialContext)
 		return &tvtCamera{client: cl, device: d, timeout: timeout}, nil
 	default:
 		return nil, fmt.Errorf("unknown vendor %q", d.Vendor)
@@ -425,9 +449,15 @@ func shouldTryDahuaFallback(port int, err error) bool {
 // HTTP+Digest connection (Dahua's snapshot.cgi is not reachable over the
 // DVRIP session) without re-deriving credentials from anywhere else.
 type dahuaCamera struct {
-	client  *dahua.Client
-	device  config.Device
-	timeout time.Duration
+	client      *dahua.Client
+	device      config.Device
+	timeout     time.Duration
+	globalProxy proxy.Config
+	dialOpts    dahua.DialOptions
+}
+
+func (d *dahuaCamera) proxyCtx(ctx context.Context) context.Context {
+	return proxy.WithContext(ctx, d.globalProxy, d.device.Proxy)
 }
 
 func (d *dahuaCamera) GetSerialNumber(ctx context.Context) (string, error) {
@@ -444,7 +474,7 @@ func (d *dahuaCamera) ChangePassword(ctx context.Context, newUser, newPass strin
 // connection from the DVRIP session, see dahua.GetSnapshot); stream is
 // ignored (snapshot.cgi has no sub-stream selector).
 func (d *dahuaCamera) Snapshot(ctx context.Context, channel, stream int) ([]byte, error) {
-	return dahua.GetSnapshot(ctx, d.device.Host, d.device.Port, d.device.Username, d.device.Password, channel, d.timeout)
+	return dahua.GetSnapshot(d.proxyCtx(ctx), d.device.Host, d.device.Port, d.device.Username, d.device.Password, channel, d.timeout)
 }
 
 // ChannelInfo reads back the channel's own name and OSD lines + enable state.
@@ -478,18 +508,22 @@ func (d *dahuaCamera) FindRecordings(ctx context.Context, channel int, start, en
 
 // StreamPlayback streams a channel's [start,end] recording to w as MP4.
 func (d *dahuaCamera) StreamPlayback(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
-	return dahua.StreamPlayback(ctx, w, d.device.Host, d.device.Username, d.device.Password, channel, start, end)
+	return dahua.StreamPlayback(d.proxyCtx(ctx), w, d.device.Host, d.device.Username, d.device.Password, channel, start, end)
 }
 
 // StreamPlaybackFast: Dahua RTSP playback is already faster-than-realtime
 // (~400x), so the fast path is just the normal one.
 func (d *dahuaCamera) StreamPlaybackFast(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
-	return dahua.StreamPlayback(ctx, w, d.device.Host, d.device.Username, d.device.Password, channel, start, end)
+	return dahua.StreamPlayback(d.proxyCtx(ctx), w, d.device.Host, d.device.Username, d.device.Password, channel, start, end)
 }
 
 // StreamNative streams a channel's [start,end] recording to w as native .dav.
 func (d *dahuaCamera) StreamNative(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
-	return dahua.StreamDav(ctx, w, d.device.Host, d.device.Port, d.device.Username, d.device.Password, channel, start, end)
+	opts := d.dialOpts
+	if opts.Timeout < 15*time.Second {
+		opts.Timeout = 15 * time.Second
+	}
+	return dahua.StreamDavWithOptions(d.proxyCtx(ctx), w, d.device.Host, d.device.Port, d.device.Username, d.device.Password, channel, start, end, opts)
 }
 
 // GetStorageInfo reads the device's SD-card / storage status.
@@ -518,11 +552,11 @@ func (d *dahuaCamera) SetAutoReboot(ctx context.Context, ar dahua.AutoReboot) er
 }
 
 func (d *dahuaCamera) GetTimeConfig(ctx context.Context) (dahua.TimeConfig, error) {
-	return dahua.GetTimeConfig(ctx, d.device.Host, d.device.Username, d.device.Password)
+	return dahua.GetTimeConfig(d.proxyCtx(ctx), d.device.Host, d.device.Username, d.device.Password)
 }
 
 func (d *dahuaCamera) SetTimeConfig(ctx context.Context, cfg dahua.TimeConfig) error {
-	return dahua.SetTimeConfig(ctx, d.device.Host, d.device.Username, d.device.Password, cfg)
+	return dahua.SetTimeConfig(d.proxyCtx(ctx), d.device.Host, d.device.Username, d.device.Password, cfg)
 }
 
 func (d *dahuaCamera) GetRecordState(ctx context.Context, channelCount int) ([]dahua.RecordChannelState, error) {
@@ -561,7 +595,7 @@ func (d *dahuaCamera) SetPicture(ctx context.Context, channel int, colorChanges,
 // GetPictureCaps reads the channel's video-input capability flags via HTTP
 // CGI (a separate connection from the DVRIP session, same as Snapshot).
 func (d *dahuaCamera) GetPictureCaps(ctx context.Context, channel int) (map[string]any, error) {
-	return dahua.GetVideoInputCaps(ctx, d.device.Host, d.device.Username, d.device.Password, channel, d.timeout)
+	return dahua.GetVideoInputCaps(d.proxyCtx(ctx), d.device.Host, d.device.Username, d.device.Password, channel, d.timeout)
 }
 
 // GetNetworkConfig reads the device's static IP / DHCP config for every
@@ -610,7 +644,7 @@ func (d *dahuaCamera) ScanWiFi(ctx context.Context) ([]dahua.WiFiAP, error) {
 	}
 	// CGI (port 80) is unreachable on many of these firmwares, so don't let its
 	// bare "EOF" mask the real DVRIP error — surface both when everything fails.
-	cgiAps, cgiErr := dahua.ScanWiFi(ctx, d.device.Host, d.device.Username, d.device.Password, d.timeout)
+	cgiAps, cgiErr := dahua.ScanWiFi(d.proxyCtx(ctx), d.device.Host, d.device.Username, d.device.Password, d.timeout)
 	if cgiErr == nil {
 		return cgiAps, nil
 	}
@@ -628,7 +662,7 @@ func (d *dahuaCamera) PTZMove(ctx context.Context, channel int, code string, spe
 		return nil
 	}
 	// DVRIP errored — try CGI as a last resort (dead on cams with no :80).
-	cgiErr := dahua.PTZMove(ctx, d.device.Host, d.device.Username, d.device.Password, channel, code, speed, start, d.timeout)
+	cgiErr := dahua.PTZMove(d.proxyCtx(ctx), d.device.Host, d.device.Username, d.device.Password, channel, code, speed, start, d.timeout)
 	if cgiErr == nil {
 		return nil
 	}
@@ -1040,10 +1074,11 @@ func toStreamInfo(i dahua.StreamInfo) StreamInfo {
 // channel 1 main stream). isapiChannel converts between the two at the
 // boundary; every hik.Client / hik8000 call below uses the converted value.
 type hikCamera struct {
-	client  *hik.Client
-	sdk     *hik8000.Client // non-nil when backed by pure-Go Port 8000/8443
-	device  config.Device
-	timeout time.Duration
+	client      *hik.Client
+	sdk         *hik8000.Client // non-nil when backed by pure-Go Port 8000/8443
+	device      config.Device
+	timeout     time.Duration
+	globalProxy proxy.Config
 
 	xmlMu        sync.Mutex
 	xmlProbed    bool
@@ -1192,11 +1227,15 @@ func (h *hikCamera) FindRecordings(ctx context.Context, channel int, start, end 
 // sessions (EZVIZ, whose RTSP /Streaming/tracks returns an audio-only SDP) it
 // pulls GetFileByTime (0x30102) and remuxes in pure Go (hvc1/avc1 + mp4a) —
 // accurate to the requested range, browser-playable, no ffmpeg.
+func (h *hikCamera) proxyCtx(ctx context.Context) context.Context {
+	return proxy.WithContext(ctx, h.globalProxy, h.device.Proxy)
+}
+
 func (h *hikCamera) StreamPlayback(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
 	if h.useBinary(ctx) {
 		return h.binaryStreamFMP4(ctx, w, channel, start, end)
 	}
-	return hik.StreamPlayback(ctx, w, h.device.Host, h.device.Port, h.device.Username, h.device.Password, isapiChannel(channel), start, end)
+	return hik.StreamPlayback(h.proxyCtx(ctx), w, h.device.Host, h.device.Port, h.device.Username, h.device.Password, isapiChannel(channel), start, end)
 }
 
 // StreamPlaybackFast exports the range as MP4 via parallel RTSP chunks (~5×),
@@ -1205,7 +1244,7 @@ func (h *hikCamera) StreamPlaybackFast(ctx context.Context, w io.Writer, channel
 	if h.useBinary(ctx) {
 		return h.binaryStreamFMP4(ctx, w, channel, start, end)
 	}
-	return hik.StreamPlaybackFast(ctx, w, h.device.Host, h.device.Port, h.device.Username, h.device.Password, isapiChannel(channel), start, end)
+	return hik.StreamPlaybackFast(h.proxyCtx(ctx), w, h.device.Host, h.device.Port, h.device.Username, h.device.Password, isapiChannel(channel), start, end)
 }
 
 // StreamNative streams a channel's [start,end] recording to w as Hikvision's
@@ -1221,7 +1260,7 @@ func (h *hikCamera) StreamNative(ctx context.Context, w io.Writer, channel int, 
 		// Device rejected the binary download before any byte was written:
 		// fall back to the HTTP ISAPI download on non-8000 configured ports.
 	}
-	return hik.StreamNative(ctx, w, h.device.Host, h.device.Port, h.device.Username, h.device.Password, isapiChannel(channel), start, end)
+	return hik.StreamNative(h.proxyCtx(ctx), w, h.device.Host, h.device.Port, h.device.Username, h.device.Password, isapiChannel(channel), start, end)
 }
 
 // isapiChannel converts a vendor-neutral (0-based) Profile.Channel to

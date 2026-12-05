@@ -113,16 +113,15 @@ func getStagedFirmware(fwID string) (*stagedFirmware, []byte, error) {
 	return st, data, nil
 }
 
-func dialDahuaWithFallback(d config.Device, timeout time.Duration) (*dahua.Client, int, error) {
+func (s *Server) dialDahuaWithFallback(ctx context.Context, d config.Device, timeout time.Duration) (*dahua.Client, int, error) {
 	port := d.Port
 	if port <= 0 {
 		port = 37777
 	}
-	addr := fmt.Sprintf("%s:%d", d.Host, port)
-	c, err := dahua.Dial(addr, d.Username, d.Password, timeout)
+	opts := s.dahuaDialOptions(d, timeout)
+	c, err := dahua.DialWithOptions(ctx, d.Host, port, d.Username, d.Password, opts)
 	if err != nil && errors.Is(err, dahua.ErrDialUnreachable) && port != 8888 {
-		altAddr := fmt.Sprintf("%s:8888", d.Host)
-		c2, err2 := dahua.Dial(altAddr, d.Username, d.Password, timeout)
+		c2, err2 := dahua.DialWithOptions(ctx, d.Host, 8888, d.Username, d.Password, opts)
 		if err2 == nil {
 			return c2, 8888, nil
 		}
@@ -268,7 +267,7 @@ func (s *Server) handleFirmwarePreflight(w http.ResponseWriter, r *http.Request)
 			rows = append(rows, row)
 			continue
 		}
-		c, usedPort, err := dialDahuaWithFallback(d, to)
+		c, usedPort, err := s.dialDahuaWithFallback(r.Context(), d, to)
 		if err != nil {
 			row.Reason = "Không kết nối được DVRIP: " + err.Error()
 			rows = append(rows, row)
@@ -483,7 +482,7 @@ func (s *Server) handleFirmwareApply(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		c, usedPort, err := dialDahuaWithFallback(d, to)
+		c, usedPort, err := s.dialDahuaWithFallback(r.Context(), d, to)
 		if err != nil {
 			emit(FirmwareSSEEvent{Type: "device_done", DeviceID: id, Name: d.Name, Host: d.Host, OK: false, Err: err.Error()})
 			continue
@@ -600,7 +599,7 @@ func (s *Server) handleFirmwareApply(w http.ResponseWriter, r *http.Request) {
 			}
 			dPost := d
 			dPost.Port = usedPort
-			cPost, _, dialErr := dialDahuaWithFallback(dPost, 8*time.Second)
+			cPost, _, dialErr := s.dialDahuaWithFallback(r.Context(), dPost, 8*time.Second)
 			if dialErr != nil {
 				select {
 				case <-r.Context().Done():

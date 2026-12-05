@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // PreLoginInfo captures unauthenticated metadata returned by POST /cgi-bin/login.cgi {"Name":"GetPreLoginInfo"}.
@@ -41,10 +43,16 @@ func doXiongmaiHTTP(ctx context.Context, hc *http.Client, method, rawURL, conten
 		timeout = 15 * time.Second
 	}
 	if strings.HasPrefix(strings.ToLower(rawURL), "http://") {
-		return doRawHTTP10(ctx, method, rawURL, contentType, body, timeout, maxBytes)
+		var dialFn func(ctx context.Context, network, addr string) (net.Conn, error)
+		if hc != nil {
+			if tr, ok := hc.Transport.(*http.Transport); ok && tr != nil {
+				dialFn = tr.DialContext
+			}
+		}
+		return doRawHTTP10(ctx, dialFn, method, rawURL, contentType, body, timeout, maxBytes)
 	}
 	if hc == nil {
-		hc = &http.Client{Timeout: timeout}
+		hc = &http.Client{Timeout: timeout, Transport: proxy.HTTPTransportWithTimeout(nil, timeout)}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, bytes.NewReader(body))
 	if err != nil {
@@ -62,7 +70,7 @@ func doXiongmaiHTTP(ctx context.Context, hc *http.Client, method, rawURL, conten
 	return resp.StatusCode, respBytes, rerr
 }
 
-func doRawHTTP10(ctx context.Context, method, rawURL, contentType string, body []byte, timeout time.Duration, maxBytes int64) (int, []byte, error) {
+func doRawHTTP10(ctx context.Context, dialFn func(ctx context.Context, network, addr string) (net.Conn, error), method, rawURL, contentType string, body []byte, timeout time.Duration, maxBytes int64) (int, []byte, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return 0, nil, err
@@ -71,8 +79,10 @@ func doRawHTTP10(ctx context.Context, method, rawURL, contentType string, body [
 	if !strings.Contains(hostPort, ":") {
 		hostPort = net.JoinHostPort(hostPort, "80")
 	}
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", hostPort)
+	if dialFn == nil {
+		dialFn = proxy.DialContextWithTimeoutFunc(timeout)
+	}
+	conn, err := dialFn(ctx, "tcp", hostPort)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -151,8 +161,9 @@ type CGITransport struct {
 	baseURL  string
 	username string
 	password string
-	timeout  time.Duration
-	hc       *http.Client
+	timeout     time.Duration
+	hc          *http.Client
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	mu        sync.Mutex
 	salt      string
@@ -177,11 +188,24 @@ func NewCGITransport(host string, port int, username, password string, timeout t
 		username: username,
 		password: password,
 		timeout:  timeout,
-		hc:       &http.Client{Timeout: timeout},
+		hc:       &http.Client{Timeout: timeout, Transport: proxy.HTTPTransportWithTimeout(nil, timeout)},
 	}
 }
 
 func (c *CGITransport) Name() string { return "http-cgi" }
+
+// SetDialContext configures a custom TCP dialer (such as an outbound proxy).
+func (c *CGITransport) SetDialContext(dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	if c == nil || dialFn == nil {
+		return
+	}
+	c.mu.Lock()
+	c.dialContext = dialFn
+	tr := proxy.HTTPTransportWithTimeout(nil, c.timeout)
+	tr.DialContext = dialFn
+	c.hc = &http.Client{Timeout: c.timeout, Transport: tr}
+	c.mu.Unlock()
+}
 
 // EffectiveUsername returns the authenticated username (after any GetRandomUser resolution).
 func (c *CGITransport) EffectiveUsername() string {
@@ -727,8 +751,11 @@ func (c *CGITransport) dialWebSocketPlayback(ctx context.Context, salt string, c
 
 func (c *CGITransport) dialWebSocketPath(ctx context.Context, path string) (net.Conn, *bufio.Reader, error) {
 	addr := net.JoinHostPort(c.host, fmt.Sprintf("%d", c.port))
-	dialer := net.Dialer{Timeout: c.timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	dialFn := c.dialContext
+	if dialFn == nil {
+		dialFn = proxy.DialContextWithTimeoutFunc(c.timeout)
+	}
+	conn, err := dialFn(ctx, "tcp", addr)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // DefaultSofiaPort is the canonical Xiongmai DVRIP binary TCP port.
@@ -111,9 +113,10 @@ func readSofiaHeader(r io.Reader) (sofiaHeader, error) {
 type SofiaTCPTransport struct {
 	host     string
 	port     int
-	username string
-	password string
-	timeout  time.Duration
+	username    string
+	password    string
+	timeout     time.Duration
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	mu        sync.Mutex
 	conn      net.Conn
@@ -142,6 +145,23 @@ func NewSofiaTCPTransport(host string, port int, username, password string, time
 
 func (t *SofiaTCPTransport) Name() string { return "sofia-tcp" }
 
+// SetDialContext configures a custom TCP dialer (such as an outbound proxy).
+func (t *SofiaTCPTransport) SetDialContext(dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	if t == nil || dialFn == nil {
+		return
+	}
+	t.mu.Lock()
+	t.dialContext = dialFn
+	t.mu.Unlock()
+}
+
+func (t *SofiaTCPTransport) dial(ctx context.Context) (net.Conn, error) {
+	if t.dialContext != nil {
+		return t.dialContext(ctx, "tcp", t.addr())
+	}
+	return proxy.DialContextWithTimeout(ctx, "tcp", t.addr(), t.timeout)
+}
+
 func (t *SofiaTCPTransport) LoginInfo() *LoginInfo {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -166,8 +186,7 @@ func (t *SofiaTCPTransport) loginLocked(ctx context.Context) (*LoginInfo, error)
 		_ = t.conn.Close()
 		t.conn = nil
 	}
-	dialer := net.Dialer{Timeout: t.timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", t.addr())
+	conn, err := t.dial(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrDialUnreachable, err)
 	}
@@ -482,8 +501,7 @@ func (t *SofiaTCPTransport) DownloadRecordFile(ctx context.Context, w io.Writer,
 	}
 
 	// Open a dedicated data socket bound to the authenticated SessionID.
-	dialer := net.Dialer{Timeout: t.timeout}
-	dataConn, err := dialer.DialContext(ctx, "tcp", t.addr())
+	dataConn, err := t.dial(ctx)
 	if err != nil {
 		return err
 	}

@@ -347,6 +347,7 @@ func (c *Client) startRealPlayPathB(ctx context.Context, channel, stream int, pa
 		fresh, err := DialWithOptions(ctx, c.host, c.port, c.user, c.pass, DialOptions{
 			Dial:    c.dial,
 			P2PMode: c.p2pMode,
+			Proxied: c.proxied,
 			Timeout: c.timeout,
 		})
 		if err != nil {

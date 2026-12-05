@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // ffmpegSem caps how many ffmpeg snapshot processes may run at once across
@@ -187,7 +188,7 @@ func GetSnapshotRTSP(ctx context.Context, host, user, pass string, channel int, 
 // parameter callers pass at the camera.Camera interface level is ignored for
 // Dahua.
 func GetSnapshotCGI(ctx context.Context, host, user, pass string, channel int, timeout time.Duration) ([]byte, error) {
-	digest := isapi.NewDigestTransport(user, pass, nil)
+	digest := isapi.NewDigestTransport(user, pass, proxy.HTTPTransportWithTimeout(nil, timeout))
 	client := &http.Client{Transport: digest, Timeout: timeout}
 	for _, chParam := range []int{channel + 1, channel} {
 		u := fmt.Sprintf("http://%s:80/cgi-bin/snapshot.cgi?channel=%d", host, chParam)

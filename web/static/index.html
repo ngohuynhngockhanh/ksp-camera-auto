@@ -1849,6 +1849,17 @@
               </div>
             </div>
             <div class="field" style="margin-top: 8px;">
+              <label for="f-proxy">Outbound Proxy (tùy chọn)</label>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input id="f-proxy" name="proxy" type="text" autocomplete="off"
+                       placeholder="http://user:pass@host:port | socks5://... | direct"
+                       data-testid="form-proxy" style="flex:1;">
+                <button class="btn btn-secondary btn-sm" type="button" id="f-proxy-test-btn" data-testid="form-proxy-test">Kiểm tra</button>
+              </div>
+              <small class="muted" id="f-proxy-hint">Để trống = dùng proxy toàn cục (nếu bật). Nhập <code>direct</code> để kết nối trực tiếp bỏ qua proxy toàn cục.</small>
+              <div class="msg" id="f-proxy-test-msg" data-testid="form-proxy-test-msg"></div>
+            </div>
+            <div class="field" style="margin-top: 8px;">
               <label class="checkbox-row" for="f-isnvr">
                 <input type="checkbox" id="f-isnvr" name="isNvr" data-testid="form-isnvr"> Thiết bị là Đầu ghi (NVR nhiều kênh)
               </label>

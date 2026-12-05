@@ -30,6 +30,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // ErrAuthFailed is returned when Digest credentials are rejected.
@@ -75,8 +77,22 @@ func New(host string, port int, username, password string, timeout time.Duration
 		password: password,
 		timeout:  timeout,
 		httpClient: &http.Client{
-			Timeout: timeout,
+			Timeout:   timeout,
+			Transport: proxy.HTTPTransportWithTimeout(nil, timeout),
 		},
+	}
+}
+
+// SetDialContext configures a custom TCP dialer (such as an outbound proxy) on the client.
+func (c *Client) SetDialContext(dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	if c == nil || dialFn == nil {
+		return
+	}
+	tr := proxy.HTTPTransportWithTimeout(nil, c.timeout)
+	tr.DialContext = dialFn
+	c.httpClient = &http.Client{
+		Timeout:   c.timeout,
+		Transport: tr,
 	}
 }
 
@@ -94,7 +110,7 @@ func NewWithBaseURL(baseURL, username, password string, timeout time.Duration) *
 		username:   username,
 		password:   password,
 		timeout:    timeout,
-		httpClient: &http.Client{Timeout: timeout},
+		httpClient: &http.Client{Timeout: timeout, Transport: proxy.HTTPTransportWithTimeout(nil, timeout)},
 	}
 }
 
@@ -123,7 +139,7 @@ func ProbeLoginRange(ctx context.Context, baseURL string, timeout time.Duration)
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
-	cl := &http.Client{Timeout: timeout}
+	cl := &http.Client{Timeout: timeout, Transport: proxy.HTTPTransportWithTimeout(nil, timeout)}
 	reqBody := []byte(`{"version":"1.0","data":{}}`)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/API/Login/Range", bytes.NewReader(reqBody))
 	if err != nil {

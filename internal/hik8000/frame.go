@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // Default network ports and timeouts for Hikvision/EZVIZ native SDK protocol.
@@ -213,32 +215,38 @@ func newStatusError(cmd uint32, rf respFrame) *StatusError {
 // for deterministic unit tests and custom transport injection (e.g. tunnels).
 type DialFunc func(ctx context.Context, addr string, useTLS bool) (net.Conn, error)
 
+// WrapDialContext adapts a standard TCP DialContext function (such as an outbound
+// proxy dialer) into a hik8000.DialFunc, layering TLS with HandshakeContext when
+// useTLS is true.
+func WrapDialContext(dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) DialFunc {
+	return func(ctx context.Context, addr string, useTLS bool) (net.Conn, error) {
+		rawConn, err := dialFn(ctx, "tcp", addr)
+		if err != nil {
+			return nil, fmt.Errorf("%w: dial %s (tls=%v): %w", ErrDialUnreachable, addr, useTLS, err)
+		}
+		if tc, ok := rawConn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+		}
+		if !useTLS {
+			return rawConn, nil
+		}
+		tlsConn := tls.Client(rawConn, &tls.Config{
+			InsecureSkipVerify: true, // #nosec G402 -- Hikvision/EZVIZ cameras use self-signed certificates
+			MinVersion:         tls.VersionTLS12,
+		})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = rawConn.Close()
+			return nil, fmt.Errorf("%w: dial %s (tls=true): %w", ErrDialUnreachable, addr, err)
+		}
+		return tlsConn, nil
+	}
+}
+
 func defaultDialConn(ctx context.Context, addr string, useTLS bool, timeout time.Duration) (net.Conn, error) {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	nd := &net.Dialer{Timeout: timeout}
-	var conn net.Conn
-	var err error
-	if useTLS {
-		td := &tls.Dialer{
-			NetDialer: nd,
-			Config: &tls.Config{
-				InsecureSkipVerify: true, // #nosec G402 -- Hikvision/EZVIZ cameras use self-signed certificates
-				MinVersion:         tls.VersionTLS12,
-			},
-		}
-		conn, err = td.DialContext(ctx, "tcp", addr)
-	} else {
-		conn, err = nd.DialContext(ctx, "tcp", addr)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%w: dial %s (tls=%v): %w", ErrDialUnreachable, addr, useTLS, err)
-	}
-	if tc, ok := conn.(*net.TCPConn); ok {
-		_ = tc.SetNoDelay(true)
-	}
-	return conn, nil
+	return WrapDialContext(proxy.DialContextWithTimeoutFunc(timeout))(ctx, addr, useTLS)
 }
 
 // bindContextCancel registers fn to execute when ctx is cancelled and returns a

@@ -177,7 +177,11 @@ func (h *bridgeStreamHub) defaultOpenSource(ctx context.Context, dev config.Devi
 		// Native Dahua/KBVision DVRIP RealPlay (NO RTSP!). Shares one control
 		// login per NVR across concurrent Path A channels with automatic
 		// Path B (0x11) and KBVision port 8888 fallback.
-		sess, usedPort, err := h.dahuaPool.Open(ctx, dev.Host, dev.Port, dev.Username, dev.Password, ch, stream, dahua.DialOptions{})
+		var dialOpts dahua.DialOptions
+		if h.s != nil {
+			dialOpts = h.s.dahuaDialOptions(dev, h.dialTimeout)
+		}
+		sess, usedPort, err := h.dahuaPool.Open(ctx, dev.Host, dev.Port, dev.Username, dev.Password, ch, stream, dialOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -189,6 +193,10 @@ func (h *bridgeStreamHub) defaultOpenSource(ctx context.Context, dev config.Devi
 	case config.VendorHikvision:
 		rtspOpts := livehub.RTSPOptions{Username: dev.Username, Password: dev.Password}
 		hikOpts := hik8000LiveOptions(dev)
+		if h.s != nil {
+			rtspOpts = h.s.rtspOptionsForDevice(dev)
+			hikOpts = h.s.hik8000LiveOptionsForDevice(dev)
+		}
 		if dev.Port == hik8000.DefaultPort || dev.Port == hik8000.DefaultTLSPort {
 			pCtx, pCancel := primaryAttemptContext(ctx, hikPrimaryMaxTimeout)
 			src, hikErr := livehub.NewHik8000Source(pCtx, hikOpts, ch, stream)
@@ -243,10 +251,14 @@ func (h *bridgeStreamHub) defaultOpenSource(ctx context.Context, dev config.Devi
 		if err != nil {
 			return nil, err
 		}
-		return livehub.NewRTSPSource(ctx, rtspURL, livehub.RTSPOptions{
+		rtspOpts := livehub.RTSPOptions{
 			Username: dev.Username,
 			Password: dev.Password,
-		})
+		}
+		if h.s != nil {
+			rtspOpts = h.s.rtspOptionsForDevice(dev)
+		}
+		return livehub.NewRTSPSource(ctx, rtspURL, rtspOpts)
 
 	default:
 		return nil, fmt.Errorf("%w: %s", livehub.ErrUnsupportedVendor, dev.Vendor)
@@ -895,13 +907,13 @@ func parseBridgeAudioQuery(raw string) (bool, error) {
 	}
 }
 
-func bridgeStreamErrorHTTPStatus(err error, dev config.Device) (int, string) {
+func bridgeStreamErrorHTTPStatus(err error, dev config.Device, extraProxyURLs ...string) (int, string) {
 	switch {
 	case errors.Is(err, dahua.ErrAuthFailed),
 		errors.Is(err, dahua.ErrAccountLocked),
 		errors.Is(err, hik8000.ErrAuthFailed),
 		errors.Is(err, hik8000.ErrUserLocked):
-		return http.StatusForbidden, sanitizeBridgeError(err, dev)
+		return http.StatusForbidden, sanitizeBridgeError(err, dev, extraProxyURLs...)
 	case errors.Is(err, dahua.ErrNoPermission):
 		return http.StatusForbidden, "no permission for channel"
 	case errors.Is(err, dahua.ErrNetForbidden):
@@ -912,7 +924,7 @@ func bridgeStreamErrorHTTPStatus(err error, dev config.Device) (int, string) {
 		errors.Is(err, dahua.ErrPreempted),
 		errors.Is(err, dahua.ErrUserAlreadyLoggedIn),
 		errors.Is(err, errBridgeTooManyStreams):
-		return http.StatusServiceUnavailable, sanitizeBridgeError(err, dev)
+		return http.StatusServiceUnavailable, sanitizeBridgeError(err, dev, extraProxyURLs...)
 	case errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout, "upstream stream timeout"
 	case errors.Is(err, errBridgeHubClosed):
@@ -921,7 +933,7 @@ func bridgeStreamErrorHTTPStatus(err error, dev config.Device) (int, string) {
 		if err == nil {
 			return http.StatusBadGateway, "upstream stream ended before first keyframe"
 		}
-		return http.StatusBadGateway, sanitizeBridgeError(err, dev)
+		return http.StatusBadGateway, sanitizeBridgeError(err, dev, extraProxyURLs...)
 	}
 }
 
@@ -1000,7 +1012,7 @@ func (s *Server) handleBridgeStream(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
-		code, msg := bridgeStreamErrorHTTPStatus(err, tgt.Source)
+		code, msg := bridgeStreamErrorHTTPStatus(err, tgt.Source, s.proxyConfig().URL)
 		writeErr(w, code, msg)
 		return
 	}
@@ -1031,7 +1043,7 @@ func (s *Server) handleBridgeStream(w http.ResponseWriter, r *http.Request) {
 				if r.Context().Err() != nil {
 					return
 				}
-				code, msg := bridgeStreamErrorHTTPStatus(sub.Err(), tgt.Source)
+				code, msg := bridgeStreamErrorHTTPStatus(sub.Err(), tgt.Source, s.proxyConfig().URL)
 				writeErr(w, code, msg)
 				return
 			}
@@ -1195,7 +1207,7 @@ func (s *Server) serveBridgeStreamFMP4(
 			case bf, open := <-sub.Frames():
 				if !open {
 					peekTimer.Stop()
-					code, msg := bridgeStreamErrorHTTPStatus(sub.Err(), dev)
+					code, msg := bridgeStreamErrorHTTPStatus(sub.Err(), dev, s.proxyConfig().URL)
 					writeErr(w, code, msg)
 					return
 				}

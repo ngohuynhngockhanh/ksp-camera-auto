@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 )
 
 // getObjectTable fetches configManager.getConfig <name> and returns
@@ -334,7 +335,7 @@ func parseWlanDevices(body string) []WiFiAP {
 // equivalent for a live scan, so this opens a separate connection from the
 // DVRIP session. host must be bare (no port).
 func ScanWiFi(ctx context.Context, host, user, pass string, timeout time.Duration) ([]WiFiAP, error) {
-	digest := isapi.NewDigestTransport(user, pass, nil)
+	digest := isapi.NewDigestTransport(user, pass, proxy.HTTPTransportWithTimeout(nil, timeout))
 	client := &http.Client{Transport: digest, Timeout: timeout}
 	url := fmt.Sprintf("http://%s:80/cgi-bin/wlan.cgi?action=scanWlanDevices", host)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
