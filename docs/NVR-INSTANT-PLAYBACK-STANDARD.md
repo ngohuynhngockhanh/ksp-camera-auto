@@ -291,3 +291,34 @@ All 15 Wave 1 canaries across every active NVR & `[Cam-SD]` vendor class (Batch 
 | 1B-8 | `77.88.204.54` 99 CS9-6 | `arm64` 4G | Hikvision ISAPI `:80` (20ch) | `isapi-download` **`15.29×`** | **`709.4 ms`** | `32.8 ms` (`96.1 MB`) | `731.8 ms` | `hvc1 yuv420p/tv` `0` errs | PASS `:2023` & NVR FRPC · `2514/3974 MB` |
 | 1B-9 | `77.88.200.80` Nhà Yến Hưng Thọ | **`armv7` 1G** | **DISKLESS `kspcam`-only** Hik+Dahua | `rtsp-16x` `16.04×` / `dahua-cgi` `53.12×` | `378` / `337 ms` | `22.6` / `37.1 ms` | `368` / `326 ms` | `avc1`/`hvc1` `yuv420p/tv` `0` errs | N/A (`kspcam`-only) · `298–341/999 MB` |
 
+---
+
+## 7. Wave 2 & Wave 3A Empirical Verification Summary (15/15 New Nodes + 7/7 Wave 1 Sync — 100% PASS, 2026-12-06)
+
+Following Wave 1, **Phase A** fast-forward synced 7/7 Wave 1 nodes (`204.79`, `205.29`, `205.33`, `204.63`, `204.22`, `205.53`, `202.216`) with `0` `go-shinobi-ksp` restarts (`204.79` Mitkute re-verified: `488.3 ms` Cold TTFF, `rtsp-16x` `16.02×`, `28.7 ms` S4 `/download`). **Phase B (Wave 2: 5/5 Diskless & `nvr_direct`)** and **Phase C (Wave 3A: 10/10 Imou, `armv7l` 1 GB Dahua `[Cam-SD]`, & Mixed NVR+SD)** passed Gates **S1–S7** (`0` `go-shinobi-ksp` restarts across 22/22 nodes, `0` branding/`/media/usb1` mutations, `0` leaked `ffmpeg`, `0` OOMs), converging **3 additional fleet-wide standard fixes** into `kspcam` (`arm64` `cd7207d5c4d0`, `armv7` `649c4400ae17`, `amd64` `895694366fe4`):
+
+### 7.1 Converged Wave 3A Standard Fixes
+1. **Imou `.dav` Boundary Duplicate IDR + AAC Preservation + 0.5s Grace Guard (`internal/server/bridge_hls.go`):** Drops byte-identical back-to-back boundary IDRs (`curGOPVideoCnt == 1`) and merges distinct `<500ms` boundary IDRs into the active GOP so `seg_000` is a full GOP (never a `0.04s` stub), preserves `hevc+aac` in `init.mp4`, and requires `bufferedSec >= 0.5` before arming `hlsFirstSegGraceWindow`. Verified live on `77.88.204.31` (ASAP Billiards).
+2. **Zombie `clipSession` Spool-Wipe Self-Heal (`internal/server/bridge_hls.go`):** Added `(*clipSession).spoolDirExists()` + `(*clipSessionManager).evictSession()` across `getBySID`, `getByKey`, `findEnclosingSession`, `getOrStartSession`, `runIngest`, `serveClipFromSession`, and `serveHLSSegmentByIdx` (`os.ErrNotExist`), ensuring externally removed `/dev/shm/kspcam-clips/hls-*` directories or segments self-heal transparently to HTTP `200` with a fresh `sid` instead of serving HTTP `404` permanently. Verified live via spool-wipe probe on `77.88.201.237` (Dũng Huê).
+3. **`!IsCamSD` `dahua-dvrip` 6s Timeout + Negative Cache (`internal/server/bridge_hls_ingest.go`):** Enabled `cacheFailOnZeroFrames = true` and tightened `firstFrameTimeout` from `12s -> 6s` (dial `3s`, preserving KBVision `:37777 -> :8888` failover within 6s) plus `context.Canceled` cache protection in `shouldCacheDahuaDVRIPFailure`. Verified live on `77.88.205.43` (Konoha Premium `camera02`: `22.3s -> 729.9 ms`, `dahua-dvrip 29.13×`).
+
+### 7.2 Wave 2 (#1–#5) & Wave 3A (#6–#15) Verification Matrix (15/15 PASS)
+| # | Node / Club | Arch / Profile | Tested Ch | Transport & Speed | Cold TTFF | Download TTFB | Seek | Color / Decode | E2E / RAM |
+|---|---|---|---|---|---:|---:|---|---|---|
+| 1 | `77.88.205.46` Lion King CS3 | `arm64` 2G **DISKLESS** 9ch Dahua | `camera05` NVR | `dahua-cgi` **`33.47×`** | **`631.0 ms`** | `29.5 ms` (`37.8 MB`) | `545.7 ms` | `hvc1 1080p yuv420p/tv` `0` errs | PASS `0/0/0` · `1195/1923 MB` |
+| 2 | `77.88.205.35` 86 Billiards | `arm64` 2G **DISKLESS** 8ch Dahua | `camera01` NVR | `dahua-cgi` **`39.87×`** | **`379.4 ms`** | `30.4 ms` (`65.6 MB`) | `289.2 ms` | `hvc1 1080p yuv420p/tv` `0` errs | PASS `0/0/0` · `1244/1923 MB` |
+| 3 | `77.88.204.166` Roma Đồng Xoài | `arm64` 2G **DISKLESS** 1ch Dahua | `camera01` NVR | `dahua-cgi` **`368.83×`** | **`154.6 ms`** | `77.1 ms` (`7.8 MB`) | `161.3 ms` | `avc1 1080p yuv420p/tv` `0` errs | PASS `video_ready` `0/0/0` · `1286/1794 MB` |
+| 4 | `77.88.205.123` Magic Arena 2 | `arm64` 2G **`nvr_direct=16`** Hik `:82` | `camera15` NVR | `isapi-download` **`48.0×`** | **`209.2 ms`** | `24.1 ms` (`42.1 MB`) | `218.0 ms` | `hvc1 1440p yuv420p/tv` `0` errs | PASS `0/0/0` · `1233/1923 MB` |
+| 5 | `77.88.204.152` 99 CS11-2 | `arm64` 2G **`nvr_direct=12`** Hik | `camera12` NVR | `isapi-download` **`113.15×`** | **`128.9 ms`** | `25.3 ms` (`38.0 MB`) | **`95.3 ms`** | `hvc1 1080p yuv420p/tv` `0` errs | PASS `0/0/0` · `937/1794 MB` |
+| 6 | `77.88.204.253` 365 Cần Thơ | `arm64` 2G Imou `12/12` SD | `camera01` SD | `rtsp-speed-4x` **`4.10×`** | `2409.1 ms` | `12.6 ms` (`2.7 MB`) | `1338.1 ms` | `hvc1 2304×1296 yuv420p/tv` `0` errs | PASS `0/0/0` · `1332/1983 MB` |
+| 7 | `77.88.204.31` ASAP Billiards | `arm64` 2G Imou `10/12` SD | `camera02` SD | `rtsp-4x` **`3.02×`** | `2096.4 ms` | `32.7 ms` (`29.1 MB`) | `2168.6 ms` | `hvc1 2688×1664` + **`aac`** `0` errs | PASS `0/0/0` · `1170/1980 MB` |
+| 8 | `77.88.205.16` The Sun | `arm64` 2G Imou `2/13` SD | `camera10` SD | `rtsp-speed-4x` **`3.99×`** | `2166.1 ms` | `11.9 ms` (`3.1 MB`) | `2481.1 ms` | `hvc1 2304×1296 yuv420p/tv` `0` errs | PASS `0/0/0` · `1423/1923 MB` |
+| 9 | `77.88.204.168` King Billiards | `arm64` 2G Imou `1/5` SD | `camera03` SD | `rtsp-4x` **`4.01×`** | `1318.3 ms` | `86.2 ms` (`48.5 MB`) | `1216.4 ms` | `hvc1 2304×1296 yuv420p/tv` `0` errs | PASS `0/0/0` · `1184/1794 MB` |
+| 10 | `77.88.203.251` Ken Billiards | **`armv7` 1G** Dahua `6/6` SD | `camera04` SD | `rtsp-4x` `1.0–1.5×` *(Wi-Fi LAN exc.)* | `3878.6 ms` *(2.4GHz lossy Wi-Fi)* | **`9.7 ms`** (`2.2 MB`) | `4980.7 ms` | `hvc1 2688×1664 yuv420p/tv` `0` errs | PASS `:2023` `0/0/0` · `548/999 MB` |
+| 11 | `77.88.200.81` B51 | **`armv7` 1G** Dahua `1/5` SD | `camera02` SD | `rtsp-4x` **`4.05×`** | `1306.5 ms` | `12.2 ms` (`9.4 MB`) | `1569.8 ms` | `hvc1 2880×1620 yuv420p/tv` `0` errs | PASS `0/0/0` · `674/999 MB` |
+| 12 | `77.88.201.237` Dũng Huê | **`armv7` 1G** Dahua `1/6` SD | `camera10` SD | `rtsp-speed-4x` **`2.48×`** | **`1172.8 ms`** | `15.0 ms` (`7.3 MB`) | `1045.6 ms` | `hvc1 1440p yuv420p/tv` `0` errs | PASS NVR/HLS `0` errs · `542/999 MB` |
+| 13 | `77.88.202.226` Queen | **`armv7` 1G** Dahua `1/5` SD | `camera02` SD | `rtsp-speed-4x` **`3.99×`** | **`914.5 ms`** | `11.0 ms` (`4.1 MB`) | `1504.0 ms` | `hvc1 1080p yuv420p/tv` `0` errs | PASS FRPC `0/0/0` · `651/999 MB` |
+| 14 | `77.88.206.10` 1992 Đại Dương | **`armv7` 1G** Dahua `1/1` SD | `camera01` SD | `rtsp-4x` **`4.08×`** | `2126.7 ms` | `11.4 ms` (`10.8 MB`) | **`884.8 ms`** | `hvc1 2304×1296 yuv420p/tv` `0` errs | PASS `0/0/0` · `672/999 MB` |
+| 15 | `77.88.205.43` Konoha Premium | `arm64` 2G Mixed SD+NVR | `cam12` SD / `cam02` NVR-flag | `rtsp-4x` `4.04×` / **`dahua-dvrip` `29.13×`** | `2113.3` / **`729.9 ms`** | `27.3` / `27.0 ms` | `909.3` / `3719.2 ms` | `hvc1 2688×1664 yuv420p/tv` `0` errs | PASS `0/0/0` · `1103–1129/1923 MB` |
+
+
