@@ -546,6 +546,7 @@ func TestResolveRTSPControlURI(t *testing.T) {
 		{"rtsp://192.168.1.10:554/Streaming/Channels/101", "trackID=1", "rtsp://192.168.1.10:554/Streaming/Channels/101/trackID=1"},
 		{"rtsp://192.168.1.10:554/Streaming/Channels/101/", "/track1", "rtsp://192.168.1.10:554/track1"},
 		{"rtsp://192.168.1.10:554/Streaming/Channels/101/", "rtsp://192.168.1.10:554/abs/track2", "rtsp://192.168.1.10:554/abs/track2"},
+		{"rtsp://192.168.1.245:10554/Streaming/tracks/501/?starttime=20261205T215000Z&endtime=20261205T215500Z", "trackID=1", "rtsp://192.168.1.245:10554/Streaming/tracks/501/trackID=1?starttime=20261205T215000Z&endtime=20261205T215500Z"},
 	}
 	for _, tc := range cases {
 		if got := resolveRTSPControlURI(tc.base, tc.ctrl); got != tc.want {
@@ -1233,5 +1234,175 @@ func TestParseSDPH265CommaSeparatedSpropParams(t *testing.T) {
 	}
 	if !bytes.Equal(parsed.Video.PPS, pps) {
 		t.Fatalf("comma-separated sprop-pps mismatch: got %x want %x", parsed.Video.PPS, pps)
+	}
+}
+
+func TestRTSPPlaybackAdaptiveScale453AndAudioAACOnly(t *testing.T) {
+	h265Key := mustDecodeB64(t, rtspTestH265KeyB64)
+	h265P := mustDecodeB64(t, rtspTestH265PB64)
+	vps, sps, pps := fmp4.ExtractH265ParamSets(h265Key)
+	keyNALUs := fmp4.SplitAnnexB(h265Key)
+	idr := keyNALUs[len(keyNALUs)-1]
+	pNALUs := fmp4.SplitAnnexB(h265P)
+	pSlice := pNALUs[len(pNALUs)-1]
+
+	sdp := strings.Join([]string{
+		"v=0",
+		"a=control:*",
+		"m=video 0 RTP/AVP 96",
+		"a=rtpmap:96 H265/90000",
+		fmt.Sprintf("a=fmtp:96 sprop-vps=%s; sprop-sps=%s; sprop-pps=%s",
+			base64.StdEncoding.EncodeToString(vps),
+			base64.StdEncoding.EncodeToString(sps),
+			base64.StdEncoding.EncodeToString(pps)),
+		"a=control:trackID=1",
+		"m=audio 0 RTP/AVP 0",
+		"a=rtpmap:0 PCMU/8000",
+		"a=control:trackID=2",
+		"",
+	}, "\r\n")
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	var (
+		mu              sync.Mutex
+		setupAudioTried bool
+		playScalesSeen  []string
+		connCount       int
+	)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			connCount++
+			cNum := connCount
+			mu.Unlock()
+			go func(c net.Conn, id int) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				sessionInvalidated := false
+				for {
+					reqLine, err := br.ReadString('\n')
+					if err != nil {
+						return
+					}
+					reqLine = strings.TrimSpace(reqLine)
+					parts := strings.Fields(reqLine)
+					if len(parts) < 2 {
+						return
+					}
+					method, uri := parts[0], parts[1]
+					hdrs := map[string]string{}
+					for {
+						line, err := br.ReadString('\n')
+						if err != nil {
+							return
+						}
+						line = strings.TrimSpace(line)
+						if line == "" {
+							break
+						}
+						if k, v, ok := strings.Cut(line, ":"); ok {
+							hdrs[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
+						}
+					}
+					cseq := hdrs["cseq"]
+					switch method {
+					case "DESCRIBE":
+						resp := fmt.Sprintf("RTSP/1.0 200 OK\r\nCSeq: %s\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
+							cseq, len(sdp), sdp)
+						_, _ = io.WriteString(c, resp)
+					case "SETUP":
+						if strings.Contains(uri, "trackID=2") {
+							mu.Lock()
+							setupAudioTried = true
+							mu.Unlock()
+							_, _ = fmt.Fprintf(c, "RTSP/1.0 461 Unsupported Transport\r\nCSeq: %s\r\n\r\n", cseq)
+							continue
+						}
+						_, _ = fmt.Fprintf(c, "RTSP/1.0 200 OK\r\nCSeq: %s\r\nSession: SESS453-%d;timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n", cseq, id)
+					case "PLAY":
+						sc := hdrs["scale"]
+						mu.Lock()
+						playScalesSeen = append(playScalesSeen, sc)
+						mu.Unlock()
+						// Mimic real Hikvision DS-7616NXI-K1: after 453, the session is
+						// invalidated so any retry PLAY on the same socket gets 455!
+						if sessionInvalidated {
+							_, _ = fmt.Fprintf(c, "RTSP/1.0 455 Method Not Valid In This State\r\nCSeq: %s\r\nSession: SESS453-%d\r\n\r\n", cseq, id)
+							continue
+						}
+						if sc == "16.0" {
+							sessionInvalidated = true
+							_, _ = fmt.Fprintf(c, "RTSP/1.0 453 Not Enough Bandwidth\r\nCSeq: %s\r\nSession: SESS453-%d\r\n\r\n", cseq, id)
+							continue
+						}
+						_, _ = fmt.Fprintf(c, "RTSP/1.0 200 OK\r\nCSeq: %s\r\nSession: SESS453-%d\r\n\r\n", cseq, id)
+						_, _ = c.Write(wrapInterleaved(0, buildTestRTP(96, true, 1, 9000, idr)))
+						_, _ = c.Write(wrapInterleaved(0, buildTestRTP(96, true, 2, 12600, pSlice)))
+						time.Sleep(20 * time.Millisecond)
+						return
+					case "TEARDOWN":
+						_, _ = fmt.Fprintf(c, "RTSP/1.0 200 OK\r\nCSeq: %s\r\n\r\n", cseq)
+						return
+					}
+				}
+			}(conn, cNum)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	u := fmt.Sprintf("rtsp://%s/Streaming/tracks/501/?starttime=20261205T215000Z&endtime=20261205T215500Z", ln.Addr().String())
+	src, err := NewRTSPSource(ctx, u, RTSPOptions{
+		AudioAACOnly:      true,
+		PlayScaleLadder:   []float64{16.0, 8.0, 4.0, 2.0, 1.0},
+		PlayRateControlNo: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRTSPSource adaptive playback: %v", err)
+	}
+	defer src.Close()
+
+	if src.NegotiatedScale() != 8.0 {
+		t.Fatalf("expected NegotiatedScale=8.0 after 453 re-dial on 16.0, got %.1f", src.NegotiatedScale())
+	}
+	if !src.ScaleRejected453() {
+		t.Fatal("expected ScaleRejected453=true")
+	}
+	if src.ScaleRejectedPermanent() {
+		t.Fatal("expected ScaleRejectedPermanent=false after transient 453 re-dial")
+	}
+	if src.HasAudio() {
+		t.Fatal("expected HasAudio=false when SDP only advertises PCMU and AudioAACOnly=true")
+	}
+	mu.Lock()
+	if connCount != 2 {
+		mu.Unlock()
+		t.Fatalf("expected clean re-dial (2 TCP connections) on 453, got %d", connCount)
+	}
+	if setupAudioTried {
+		mu.Unlock()
+		t.Fatal("client MUST NOT SETUP PCMU/8000 audio track when AudioAACOnly=true")
+	}
+	if len(playScalesSeen) != 2 || playScalesSeen[0] != "16.0" || playScalesSeen[1] != "8.0" {
+		t.Fatalf("unexpected PLAY scale sequence: %v", playScalesSeen)
+	}
+	mu.Unlock()
+
+	f1, err := src.ReadFrame(ctx)
+	if err != nil || !f1.IsKeyframe || f1.Codec != dahua.CodecH265 {
+		t.Fatalf("expected H265 keyframe, got %+v err=%v", f1, err)
+	}
+	f2, err := src.ReadFrame(ctx)
+	if err != nil || f2.IsKeyframe || f2.TimestampMs != 40 {
+		t.Fatalf("expected H265 P-frame @ 40ms, got %+v err=%v", f2, err)
 	}
 }

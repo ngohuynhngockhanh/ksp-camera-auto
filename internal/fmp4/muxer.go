@@ -77,6 +77,8 @@ type Muxer struct {
 	lastVideoDT uint64
 	audioInit   bool
 	nextAudioDT uint64
+	gopVideoDT  uint64
+	gopAudioDT  uint64
 }
 
 // NewMuxer creates an unconfigured per-frame fMP4 muxer.
@@ -175,6 +177,19 @@ func (m *Muxer) TrackInfo() TrackInfo {
 	}
 	if len(m.info.AudioASC) > 0 {
 		cp.AudioASC = append([]byte(nil), m.info.AudioASC...)
+	}
+	return cp
+}
+
+// InitConfig returns a deep-copied snapshot of the ISO-BMFF init configuration
+// used for Building CMAF init segments, GOP segments, and FaststartMP4Reader.
+func (m *Muxer) InitConfig() InitConfig {
+	cp := m.initCfg
+	if len(m.initCfg.VideoConfigData) > 0 {
+		cp.VideoConfigData = append([]byte(nil), m.initCfg.VideoConfigData...)
+	}
+	if len(m.initCfg.AudioASC) > 0 {
+		cp.AudioASC = append([]byte(nil), m.initCfg.AudioASC...)
 	}
 	return cp
 }

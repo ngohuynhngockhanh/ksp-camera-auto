@@ -465,6 +465,7 @@ func BuildAVCC(sps, pps []byte) ([]byte, H264SPSInfo, error) {
 	if err != nil {
 		return nil, H264SPSInfo{}, err
 	}
+	sps, _ = NormalizeH264SPSTVRange(sps)
 
 	extra := 0
 	if info.ProfileIDC == 100 || info.ProfileIDC == 110 || info.ProfileIDC == 122 || info.ProfileIDC == 144 {
@@ -656,6 +657,7 @@ func BuildHVCC(vps, sps, pps []byte) ([]byte, H265SPSInfo, error) {
 	if err != nil {
 		return nil, H265SPSInfo{}, err
 	}
+	sps, _ = NormalizeH265SPSTVRange(sps)
 
 	buf := make([]byte, 0, 23+15+len(vps)+len(sps)+len(pps))
 	// 23-byte fixed HEVCDecoderConfigurationRecord header

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
@@ -207,16 +208,38 @@ func parseCGIFindNextFile(raw string, normChannel int) (int, []Recording) {
 	return found, out
 }
 
-// StreamDavCGI downloads a [start, end] recording slice as raw DHAV (.dav)
-// bytes via HTTP Digest GET /cgi-bin/loadfile.cgi?action=startLoad (~5+ MB/s
-// on LAN, 0% CPU). channel is 0-based and converted to 1-based for loadfile.cgi.
-func StreamDavCGI(ctx context.Context, w io.Writer, host string, port int, user, pass string, channel int, start, end time.Time) error {
+type semReadCloser struct {
+	rc        io.ReadCloser
+	closeOnce sync.Once
+	release   func()
+}
+
+func (s *semReadCloser) Read(p []byte) (int, error) {
+	return s.rc.Read(p)
+}
+
+func (s *semReadCloser) Close() error {
+	var err error
+	s.closeOnce.Do(func() {
+		err = s.rc.Close()
+		if s.release != nil {
+			s.release()
+		}
+	})
+	return err
+}
+
+// OpenDavCGI opens a streaming HTTP Digest GET /cgi-bin/loadfile.cgi response
+// body delivering raw DHAV (.dav) bytes for [start, end] at full LAN speed
+// (~5-8 MB/s). The caller MUST close the returned ReadCloser to release the
+// underlying HTTP connection and Dahua playback semaphore slot.
+func OpenDavCGI(ctx context.Context, host string, port int, user, pass string, channel int, start, end time.Time) (io.ReadCloser, error) {
 	select {
 	case playbackSem <- struct{}{}:
-		defer func() { <-playbackSem }()
 	case <-ctx.Done():
-		return fmt.Errorf("dahua cgi loadfile %s: %w", host, ctx.Err())
+		return nil, fmt.Errorf("dahua cgi loadfile %s: %w", host, ctx.Err())
 	}
+	release := func() { <-playbackSem }
 
 	httpPort := resolveCGIHTTPPort(port)
 	baseTransport := &http.Transport{
@@ -242,19 +265,34 @@ func StreamDavCGI(ctx context.Context, w io.Writer, host string, port int, user,
 	)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return err
+		release()
+		return nil, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("dahua cgi loadfile %s: %w", host, err)
+		release()
+		return nil, fmt.Errorf("dahua cgi loadfile %s: %w", host, err)
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return fmt.Errorf("dahua cgi loadfile %s: HTTP %d: %s", host, resp.StatusCode, strings.TrimSpace(string(b)))
+		_ = resp.Body.Close()
+		release()
+		return nil, fmt.Errorf("dahua cgi loadfile %s: HTTP %d: %s", host, resp.StatusCode, strings.TrimSpace(string(b)))
 	}
+	return &semReadCloser{rc: resp.Body, release: release}, nil
+}
 
-	written, err := io.Copy(w, resp.Body)
+// StreamDavCGI downloads a [start, end] recording slice as raw DHAV (.dav)
+// bytes via HTTP Digest GET /cgi-bin/loadfile.cgi?action=startLoad (~5+ MB/s
+// on LAN, 0% CPU). channel is 0-based and converted to 1-based for loadfile.cgi.
+func StreamDavCGI(ctx context.Context, w io.Writer, host string, port int, user, pass string, channel int, start, end time.Time) error {
+	rc, err := OpenDavCGI(ctx, host, port, user, pass, channel, start, end)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+
+	written, err := io.Copy(w, rc)
 	if err != nil {
 		return fmt.Errorf("dahua cgi loadfile %s copy: %w", host, err)
 	}

@@ -902,6 +902,19 @@ func (h *hikCamera) binaryStreamFMP4(ctx context.Context, w io.Writer, channel i
 // bridge uses it to avoid broken RTSP playback on EZVIZ cameras.
 func (h *hikCamera) HasBinaryPlayback() bool { return h.sdk != nil }
 
+// OpenPlaybackFrames opens a streaming pure-Go Port 8000/8443 VOD playback
+// session returning normalized video/audio frames directly via hik8000.FrameReader.
+func (h *hikCamera) OpenPlaybackFrames(ctx context.Context, channel int, start, end time.Time) (hik8000.FrameReader, io.Closer, error) {
+	if h.sdk == nil {
+		return nil, nil, errors.New("camera: binary playback unavailable")
+	}
+	sess, err := h.sdk.OpenPlaybackByTime(ctx, h.resolveChannel1(channel), start, end, h.binaryPlaybackOptions())
+	if err != nil {
+		return nil, nil, err
+	}
+	return sess, sess, nil
+}
+
 func isValidJPEG(b []byte) bool {
 	return len(b) >= 2 && b[0] == 0xFF && b[1] == 0xD8
 }

@@ -53,6 +53,11 @@ type RTSPOptions struct {
 	Username          string                                                           // optional fallback when URL carries no userinfo
 	Password          string                                                           // optional fallback when URL carries no userinfo
 	DialContext       func(ctx context.Context, network, addr string) (net.Conn, error) // optional custom TCP dialer (e.g. outbound proxy)
+
+	// Playback / VOD extensions (zero values preserve exact live-stream behavior):
+	AudioAACOnly      bool      // when true, ONLY SETUP audio track if codec is AAC (never SETUP PCMU/PCMA)
+	PlayScaleLadder   []float64 // ordered Scale candidates for PLAY (e.g. [16, 8, 4, 2, 1]); steps down on 453/455/501/400
+	PlayRateControlNo bool      // send "Rate-Control: no" on PLAY (primary if PlayScaleLadder is empty, or fallback before 1.0)
 }
 
 // RTSPSource is a zero-dependency pure-Go TCP-interleaved RTSP/1.0 StreamSource
@@ -68,6 +73,12 @@ type RTSPSource struct {
 
 	readTimeout     time.Duration
 	teardownTimeout time.Duration
+
+	audioAACOnly      bool
+	negotiatedScale   float64
+	usedRateControlNo bool
+	scaleRejected453  bool
+	scaleRejectedPerm bool
 
 	// Interleaved TCP channel assignments echoed by server SETUP responses.
 	videoRTPCh  byte
@@ -144,58 +155,109 @@ func NewRTSPSource(ctx context.Context, rawURL string, opts RTSPOptions) (*RTSPS
 	if dialFn == nil {
 		dialFn = proxy.DialContextWithTimeoutFunc(dialTimeout)
 	}
-	dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
-	conn, err := dialFn(dialCtx, "tcp", parsed.hostPort)
-	dialCancel()
-	if err != nil {
-		return nil, fmt.Errorf("rtsp %s: dial failed: %w", parsed.hostPort, err)
-	}
-	if tc, ok := conn.(*net.TCPConn); ok {
-		_ = tc.SetNoDelay(true)
-	}
 
-	s := &RTSPSource{
-		conn:            conn,
-		br:              bufio.NewReaderSize(conn, 64*1024),
-		displayHost:     parsed.hostPort,
-		userAgent:       userAgent,
-		dialContext:     dialFn,
-		readTimeout:     readTimeout,
-		teardownTimeout: teardownTimeout,
-		pktBuf:          make([]byte, 65536),
-		auth: &rtspAuthState{
-			user: parsed.user,
-			pass: parsed.pass,
-		},
-		stopCh: make(chan struct{}),
-	}
-
-	// Bound the entire DESCRIBE -> SETUP -> PLAY handshake; bindRTSPContextCancel
-	// guarantees the cancel callback has fully finished before clearing deadlines.
+	plans := buildRTSPPlayPlans(opts.PlayScaleLadder, opts.PlayRateControlNo)
 	hsDeadline := time.Now().Add(handshakeTimeout)
-	_ = conn.SetDeadline(hsDeadline)
-	stopCancel := bindRTSPContextCancel(ctx, func() {
-		s.writeMu.Lock()
-		c := s.conn
-		s.writeMu.Unlock()
-		if c != nil {
-			_ = c.SetDeadline(time.Now())
-		}
-	})
 
-	sessionTimeoutSec, err := s.handshake(ctx, parsed.baseURI, dialTimeout, hsDeadline)
-	stopCancel()
-	if err != nil {
-		s.writeMu.Lock()
-		c := s.conn
-		s.writeMu.Unlock()
+	var (
+		s                 *RTSPSource
+		sessionTimeoutSec int
+		lastErr           error
+		saw453            bool
+		sawPerm           bool
+	)
+
+	for planIdx := 0; planIdx < len(plans); {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if time.Now().After(hsDeadline) {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, context.DeadlineExceeded
+		}
+
+		dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
+		conn, err := dialFn(dialCtx, "tcp", parsed.hostPort)
+		dialCancel()
+		if err != nil {
+			return nil, fmt.Errorf("rtsp %s: dial failed: %w", parsed.hostPort, err)
+		}
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+		}
+
+		cand := &RTSPSource{
+			conn:            conn,
+			br:              bufio.NewReaderSize(conn, 64*1024),
+			displayHost:     parsed.hostPort,
+			userAgent:       userAgent,
+			dialContext:     dialFn,
+			readTimeout:     readTimeout,
+			teardownTimeout: teardownTimeout,
+			audioAACOnly:    opts.AudioAACOnly,
+			negotiatedScale: 1.0,
+			pktBuf:          make([]byte, 65536),
+			auth: &rtspAuthState{
+				user: parsed.user,
+				pass: parsed.pass,
+			},
+			stopCh: make(chan struct{}),
+		}
+
+		// Bound the entire DESCRIBE -> SETUP -> PLAY handshake; bindRTSPContextCancel
+		// guarantees the cancel callback has fully finished before clearing deadlines.
+		_ = conn.SetDeadline(hsDeadline)
+		stopCancel := bindRTSPContextCancel(ctx, func() {
+			cand.writeMu.Lock()
+			c := cand.conn
+			cand.writeMu.Unlock()
+			if c != nil {
+				_ = c.SetDeadline(time.Now())
+			}
+		})
+
+		nextPlanIdx, stSec, hsErr := cand.handshake(ctx, parsed.baseURI, dialTimeout, hsDeadline, plans, planIdx)
+		stopCancel()
+		if cand.scaleRejected453 {
+			saw453 = true
+		}
+		if cand.scaleRejectedPerm && !saw453 {
+			sawPerm = true
+		}
+		if hsErr == nil {
+			cand.scaleRejected453 = saw453
+			cand.scaleRejectedPerm = sawPerm && !saw453
+			s = cand
+			sessionTimeoutSec = stSec
+			break
+		}
+
+		cand.writeMu.Lock()
+		c := cand.conn
+		cand.writeMu.Unlock()
 		if c != nil {
 			_ = c.Close()
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, err
+		lastErr = hsErr
+		if nextPlanIdx > planIdx && nextPlanIdx < len(plans) {
+			// Server closed or invalidated the RTSP session after rejecting a
+			// fast Scale/Rate-Control PLAY; re-dial cleanly at the next ladder step.
+			planIdx = nextPlanIdx
+			continue
+		}
+		return nil, hsErr
+	}
+
+	if s == nil {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("rtsp %s: PLAY negotiation failed", parsed.hostPort)
 	}
 
 	// Clear handshake deadline before entering media streaming phase.
@@ -214,6 +276,67 @@ func NewRTSPSource(ctx context.Context, rawURL string, opts RTSPOptions) (*RTSPS
 	s.kaWG.Add(1)
 	go s.keepaliveLoop(kaInterval)
 	return s, nil
+}
+
+// NegotiatedScale returns the Scale multiplier accepted by the RTSP server on PLAY (1.0 for normal speed).
+func (s *RTSPSource) NegotiatedScale() float64 {
+	if s == nil || s.negotiatedScale <= 0 {
+		return 1.0
+	}
+	return s.negotiatedScale
+}
+
+// UsedRateControlNo reports whether PLAY succeeded using "Rate-Control: no".
+func (s *RTSPSource) UsedRateControlNo() bool { return s != nil && s.usedRateControlNo }
+
+// ScaleRejected453 reports whether a higher Scale was transiently rejected with 453 Not Enough Bandwidth.
+func (s *RTSPSource) ScaleRejected453() bool { return s != nil && s.scaleRejected453 }
+
+// ScaleRejectedPermanent reports whether a higher Scale was rejected with 455/501/400/451/457.
+func (s *RTSPSource) ScaleRejectedPermanent() bool { return s != nil && s.scaleRejectedPerm }
+
+// HasAudio reports whether an audio RTP track was negotiated in SETUP.
+func (s *RTSPSource) HasAudio() bool { return s != nil && s.hasAudio }
+
+type rtspPlayPlan struct {
+	scale         float64
+	rateControlNo bool
+}
+
+func buildRTSPPlayPlans(ladder []float64, rateControlNo bool) []rtspPlayPlan {
+	if len(ladder) == 0 {
+		if rateControlNo {
+			return []rtspPlayPlan{
+				{scale: 0, rateControlNo: true},
+				{scale: 0, rateControlNo: false},
+			}
+		}
+		return []rtspPlayPlan{{scale: 0, rateControlNo: false}}
+	}
+	plans := make([]rtspPlayPlan, 0, len(ladder)+2)
+	addedRC := false
+	addedPlain := false
+	for _, sc := range ladder {
+		if sc > 1.01 {
+			plans = append(plans, rtspPlayPlan{scale: sc})
+		} else {
+			if rateControlNo && !addedRC {
+				plans = append(plans, rtspPlayPlan{scale: 0, rateControlNo: true})
+				addedRC = true
+			}
+			if !addedPlain {
+				plans = append(plans, rtspPlayPlan{scale: 0, rateControlNo: false})
+				addedPlain = true
+			}
+		}
+	}
+	if rateControlNo && !addedRC {
+		plans = append(plans, rtspPlayPlan{scale: 0, rateControlNo: true})
+	}
+	if !addedPlain {
+		plans = append(plans, rtspPlayPlan{scale: 0, rateControlNo: false})
+	}
+	return plans
 }
 
 type rtspTarget struct {
@@ -265,16 +388,16 @@ func parseRTSPTarget(rawURL, fallbackUser, fallbackPass string) (rtspTarget, err
 	}, nil
 }
 
-func (s *RTSPSource) handshake(ctx context.Context, baseURI string, dialTimeout time.Duration, hsDeadline time.Time) (int, error) {
+func (s *RTSPSource) handshake(ctx context.Context, baseURI string, dialTimeout time.Duration, hsDeadline time.Time, plans []rtspPlayPlan, startPlanIdx int) (nextPlanIdx int, sessionTimeoutSec int, err error) {
 	// 1. DESCRIBE (with automatic 401 Digest/Basic auth challenge retry).
 	descResp, err := s.doHandshakeRequest(ctx, "DESCRIBE", baseURI, map[string]string{
 		"Accept": "application/sdp",
 	}, dialTimeout, hsDeadline)
 	if err != nil {
-		return 0, fmt.Errorf("rtsp %s: DESCRIBE failed: %w", s.displayHost, err)
+		return startPlanIdx, 0, fmt.Errorf("rtsp %s: DESCRIBE failed: %w", s.displayHost, err)
 	}
 	if descResp.StatusCode != 200 {
-		return 0, fmt.Errorf("rtsp %s: DESCRIBE status %d %s", s.displayHost, descResp.StatusCode, descResp.StatusText)
+		return startPlanIdx, 0, fmt.Errorf("rtsp %s: DESCRIBE status %d %s", s.displayHost, descResp.StatusCode, descResp.StatusText)
 	}
 
 	contentBase := descResp.firstHeader("content-base")
@@ -289,7 +412,7 @@ func (s *RTSPSource) handshake(ctx context.Context, baseURI string, dialTimeout 
 
 	sdpInfo := parseSDP(descResp.Body)
 	if sdpInfo.Video == nil {
-		return 0, fmt.Errorf("rtsp %s: no supported H.264/H.265 video track in SDP", s.displayHost)
+		return startPlanIdx, 0, fmt.Errorf("rtsp %s: no supported H.264/H.265 video track in SDP", s.displayHost)
 	}
 
 	playURI := resolveRTSPControlURI(contentBase, sdpInfo.Control)
@@ -300,10 +423,10 @@ func (s *RTSPSource) handshake(ctx context.Context, baseURI string, dialTimeout 
 		"Transport": "RTP/AVP/TCP;unicast;interleaved=0-1",
 	}, dialTimeout, hsDeadline)
 	if err != nil {
-		return 0, fmt.Errorf("rtsp %s: video SETUP failed: %w", s.displayHost, err)
+		return startPlanIdx, 0, fmt.Errorf("rtsp %s: video SETUP failed: %w", s.displayHost, err)
 	}
 	if vSetupResp.StatusCode != 200 {
-		return 0, fmt.Errorf("rtsp %s: video SETUP status %d %s", s.displayHost, vSetupResp.StatusCode, vSetupResp.StatusText)
+		return startPlanIdx, 0, fmt.Errorf("rtsp %s: video SETUP status %d %s", s.displayHost, vSetupResp.StatusCode, vSetupResp.StatusText)
 	}
 
 	sessID, sessTimeout := parseSessionHeader(vSetupResp.firstHeader("session"))
@@ -320,7 +443,10 @@ func (s *RTSPSource) handshake(ctx context.Context, baseURI string, dialTimeout 
 	)
 
 	// 3. Optional audio SETUP (failure is gracefully ignored so video-only works).
-	if sdpInfo.Audio != nil {
+	// When AudioAACOnly is set (VOD playback), ONLY SETUP AAC audio (mpeg4-generic);
+	// NEVER SETUP PCMU/PCMA audio tracks which Hikvision NVRs advertise even on
+	// silent channels and which cannot be muxed into MP4/CMAF.
+	if sdpInfo.Audio != nil && (!s.audioAACOnly || sdpInfo.Audio.Codec == dahua.CodecAAC) {
 		audioURI := resolveRTSPControlURI(contentBase, sdpInfo.Audio.Control)
 		if audioURI != "" && audioURI != videoURI {
 			aHeaders := map[string]string{
@@ -359,26 +485,70 @@ func (s *RTSPSource) handshake(ctx context.Context, baseURI string, dialTimeout 
 		}
 	}
 
-	// 4. PLAY aggregate presentation URI.
-	playHeaders := map[string]string{
-		"Range": "npt=0.000-",
-	}
-	if s.sessionID != "" {
-		playHeaders["Session"] = s.sessionID
-	}
-	playResp, err := s.doHandshakeRequest(ctx, "PLAY", playURI, playHeaders, dialTimeout, hsDeadline)
-	if err != nil {
-		return 0, fmt.Errorf("rtsp %s: PLAY failed: %w", s.displayHost, err)
-	}
-	if playResp.StatusCode != 200 {
-		return 0, fmt.Errorf("rtsp %s: PLAY status %d %s", s.displayHost, playResp.StatusCode, playResp.StatusText)
-	}
-	s.playURI = playURI
+	// 4. PLAY aggregate presentation URI with adaptive Scale / Rate-Control negotiation.
+	for i := startPlanIdx; i < len(plans); i++ {
+		plan := plans[i]
+		playHeaders := map[string]string{
+			"Range": "npt=0.000-",
+		}
+		if s.sessionID != "" {
+			playHeaders["Session"] = s.sessionID
+		}
+		if plan.scale > 1.01 {
+			playHeaders["Scale"] = fmt.Sprintf("%.1f", plan.scale)
+		}
+		if plan.rateControlNo {
+			playHeaders["Rate-Control"] = "no"
+		}
 
-	if sessTimeout <= 0 {
-		sessTimeout = defaultRTSPSessionTimeout
+		playResp, playErr := s.doHandshakeRequest(ctx, "PLAY", playURI, playHeaders, dialTimeout, hsDeadline)
+		if playErr != nil {
+			if i > startPlanIdx && i < len(plans) {
+				// Connection dropped after a previous Scale rejection -> ask caller to re-dial at plan i.
+				return i, 0, fmt.Errorf("rtsp %s: PLAY failed: %w", s.displayHost, playErr)
+			}
+			return startPlanIdx, 0, fmt.Errorf("rtsp %s: PLAY failed: %w", s.displayHost, playErr)
+		}
+		if playResp.StatusCode == 200 {
+			s.playURI = playURI
+			if plan.scale > 1.01 {
+				s.negotiatedScale = plan.scale
+			} else {
+				s.negotiatedScale = 1.0
+			}
+			s.usedRateControlNo = plan.rateControlNo
+			if sessTimeout <= 0 {
+				sessTimeout = defaultRTSPSessionTimeout
+			}
+			return i, sessTimeout, nil
+		}
+
+		// Step down automatically on bandwidth cap or unsupported fast-play status codes.
+		// Hikvision NVRs invalidate the RTSP session state upon rejecting PLAY (e.g.
+		// 453 Not Enough Bandwidth causes any subsequent PLAY on the same socket to
+		// cascade into 455 Method Not Valid In This State). Always return i+1 so the
+		// outer loop closes the invalidated socket and re-dials cleanly at the next
+		// ladder step (~25ms on LAN).
+		canStepDown := i+1 < len(plans) && (plan.scale > 1.01 || plan.rateControlNo)
+		switch playResp.StatusCode {
+		case 453:
+			if canStepDown {
+				s.scaleRejected453 = true
+				return i + 1, 0, fmt.Errorf("rtsp %s: PLAY status %d %s", s.displayHost, playResp.StatusCode, playResp.StatusText)
+			}
+		case 455, 501, 400, 451, 457:
+			if canStepDown {
+				s.scaleRejectedPerm = true
+				return i + 1, 0, fmt.Errorf("rtsp %s: PLAY status %d %s", s.displayHost, playResp.StatusCode, playResp.StatusText)
+			}
+		case 454:
+			if canStepDown {
+				return i + 1, 0, fmt.Errorf("rtsp %s: PLAY status %d %s", s.displayHost, playResp.StatusCode, playResp.StatusText)
+			}
+		}
+		return startPlanIdx, 0, fmt.Errorf("rtsp %s: PLAY status %d %s", s.displayHost, playResp.StatusCode, playResp.StatusText)
 	}
-	return sessTimeout, nil
+	return startPlanIdx, 0, fmt.Errorf("rtsp %s: PLAY exhausted all scale plans", s.displayHost)
 }
 
 func (s *RTSPSource) doHandshakeRequest(ctx context.Context, method, uri string, extra map[string]string, dialTimeout time.Duration, hsDeadline time.Time) (*rtspResponse, error) {
@@ -1049,6 +1219,9 @@ func resolveRTSPControlURI(base, control string) string {
 	}
 	if strings.HasSuffix(base, "/") {
 		return base + control
+	}
+	if basePart, queryPart, hasQ := strings.Cut(base, "?"); hasQ {
+		return strings.TrimRight(basePart, "/") + "/" + control + "?" + queryPart
 	}
 	return base + "/" + control
 }

@@ -101,9 +101,12 @@ type nvrBridge struct {
 	hostSemMu  sync.Mutex
 	hostSems   map[string]chan struct{}
 	activeMu   sync.Mutex
-	activePins map[string]int
-	rtspPortMu sync.Mutex
-	rtspPorts  map[string]int
+	activePins        map[string]int
+	rtspPortMu        sync.Mutex
+	rtspPorts         map[string]int
+	hostCaps          *hostCapsCache
+	hls               *clipSessionManager
+	hlsIngestOverride func(ctx context.Context, tgt resolvedBridgeTarget, start, end time.Time) (clipFrameReader, error)
 }
 
 func detectSystemRAMMB() int64 {
@@ -173,7 +176,9 @@ func newNVRBridge(s *Server) *nvrBridge {
 		hostSems:   make(map[string]chan struct{}),
 		activePins: make(map[string]int),
 		rtspPorts:  make(map[string]int),
+		hostCaps:   newHostCapsCache(),
 	}
+	b.hls = newClipSessionManager(b)
 	b.cleanStaleWorkDirs()
 	b.evictSpool(0)
 	go b.janitorLoop()
@@ -185,6 +190,9 @@ func (b *nvrBridge) Close() {
 	case <-b.stopCh:
 	default:
 		close(b.stopCh)
+	}
+	if b.hls != nil {
+		b.hls.Close()
 	}
 }
 
@@ -207,8 +215,9 @@ func (b *nvrBridge) cleanStaleWorkDirs() {
 		return
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".work-") || strings.HasSuffix(e.Name(), ".tmp") {
-			_ = os.RemoveAll(filepath.Join(b.spoolDir, e.Name()))
+		name := e.Name()
+		if strings.HasPrefix(name, ".work-") || strings.HasSuffix(name, ".tmp") || strings.HasPrefix(name, "hls-") {
+			_ = os.RemoveAll(filepath.Join(b.spoolDir, name))
 		}
 	}
 }
@@ -233,14 +242,32 @@ func (b *nvrBridge) isPinned(path string) bool {
 	return b.activePins[path] > 0
 }
 
-// evictSpool enforces ClipTTL and LRU byte cap (maxSpoolB - reserveBytes).
+func dirTotalBytes(dir string) int64 {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	var sum int64
+	for _, e := range entries {
+		if fi, err := e.Info(); err == nil && !fi.IsDir() {
+			sum += fi.Size()
+		}
+	}
+	return sum
+}
+
+// evictSpool enforces ClipTTL and LRU byte cap (maxSpoolB - reserveBytes)
+// across both legacy .mp4 files and pure-Go HLS session directories (hls-*),
+// strictly pinning in-flight / actively-served sessions.
 func (b *nvrBridge) evictSpool(reserveBytes int64) int64 {
 	entries, err := os.ReadDir(b.spoolDir)
 	if err != nil {
 		return 0
 	}
 	type item struct {
+		name    string
 		path    string
+		isDir   bool
 		size    int64
 		modTime time.Time
 	}
@@ -250,10 +277,39 @@ func (b *nvrBridge) evictSpool(reserveBytes int64) int64 {
 
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".mp4") {
+		if strings.HasPrefix(name, ".") {
 			continue
 		}
 		full := filepath.Join(b.spoolDir, name)
+		if e.IsDir() {
+			if !strings.HasPrefix(name, "hls-") {
+				continue
+			}
+			fi, err := os.Stat(full)
+			if err != nil {
+				continue
+			}
+			sz := dirTotalBytes(full)
+			pinned := b.hls != nil && b.hls.isDirPinned(name)
+			lastAcc := fi.ModTime()
+			if b.hls != nil {
+				lastAcc = b.hls.dirLastAccess(name, lastAcc)
+			}
+			if now.Sub(lastAcc) > b.clipTTL && !pinned {
+				if b.hls != nil {
+					b.hls.onDirEvicted(name)
+				}
+				_ = os.RemoveAll(full)
+				continue
+			}
+			items = append(items, item{name: name, path: full, isDir: true, size: sz, modTime: lastAcc})
+			total += sz
+			continue
+		}
+
+		if !strings.HasSuffix(name, ".mp4") {
+			continue
+		}
 		fi, err := os.Stat(full)
 		if err != nil {
 			continue
@@ -262,7 +318,7 @@ func (b *nvrBridge) evictSpool(reserveBytes int64) int64 {
 			_ = os.Remove(full)
 			continue
 		}
-		items = append(items, item{path: full, size: fi.Size(), modTime: fi.ModTime()})
+		items = append(items, item{name: name, path: full, size: fi.Size(), modTime: fi.ModTime()})
 		total += fi.Size()
 	}
 
@@ -274,13 +330,25 @@ func (b *nvrBridge) evictSpool(reserveBytes int64) int64 {
 		return total
 	}
 
-	// Evict oldest modified files first.
+	// Evict oldest accessed/modified entries first.
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].modTime.Before(items[j].modTime)
 	})
 	for _, it := range items {
 		if total <= budget {
 			break
+		}
+		if it.isDir {
+			if b.hls != nil && b.hls.isDirPinned(it.name) {
+				continue
+			}
+			if b.hls != nil {
+				b.hls.onDirEvicted(it.name)
+			}
+			if err := os.RemoveAll(it.path); err == nil {
+				total -= it.size
+			}
+			continue
 		}
 		if b.isPinned(it.path) {
 			continue
@@ -862,25 +930,8 @@ func hikRTSPChunkPlan(isCamSD, lowRAMBox bool, durSec float64) (parallel, chunkS
 }
 
 func (b *nvrBridge) resolveHikRTSPPort(ctx context.Context, d config.Device) int {
-	b.rtspPortMu.Lock()
-	if p, ok := b.rtspPorts[d.Host]; ok && p > 0 {
-		b.rtspPortMu.Unlock()
-		return p
-	}
-	b.rtspPortMu.Unlock()
-
-	if d.Port > 0 && d.Port != 8000 {
-		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		cl := isapi.NewWithDialer(d.Host, d.Port, false, d.Username, d.Password, 4*time.Second, b.s.dialContextForDevice(d, 4*time.Second))
-		if p, err := cl.GetRTSPPort(pctx); err == nil && p > 0 {
-			b.rtspPortMu.Lock()
-			b.rtspPorts[d.Host] = p
-			b.rtspPortMu.Unlock()
-			return p
-		}
-	}
-	return 554
+	rp, _ := b.resolveHikPorts(ctx, d)
+	return rp
 }
 
 func buildRaysharpRTSPPlaybackURL(host, user, pass string, channel0Based int, start, end time.Time) string {
@@ -1416,6 +1467,13 @@ func (s *Server) handleBridgeRecordings(w http.ResponseWriter, r *http.Request) 
 
 // handleBridgeClipMP4 serves GET /api/v1/bridge/clip.mp4?mid=camera01&file=v_nvr_...
 // (or ?mid=camera01&start=...&end=...) via HTTP 206 Partial Content from /dev/shm.
+//
+// Fast zero-ffmpeg path: reuses any matching or enclosing ClipSession in
+// ClipSessionManager (or starts one on cold request for supported pure-Go
+// vendors) and serves a synthesized non-fragmented +faststart MP4 directly from
+// the cached CMAF .m4s segments via FaststartMP4Reader (0 ffmpeg, 0 extra NVR
+// pulls, 0 duplicate /dev/shm files). Falls back cleanly to pullAndRemuxZeroCPU
+// if pure-Go ingest is unavailable or errors.
 func (s *Server) handleBridgeClipMP4(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeBridge(r) {
 		writeErr(w, http.StatusUnauthorized, "unauthorized bridge key")
@@ -1425,52 +1483,67 @@ func (s *Server) handleBridgeClipMP4(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	q := r.URL.Query()
-	chStr := strings.TrimSpace(q.Get("channel"))
-	reqCh := 0
-	hasExplicitCh := false
-	if chStr != "" {
-		if v, err := strconv.Atoi(chStr); err == nil && v >= 0 {
-			reqCh = v
-			hasExplicitCh = true
-		}
-	}
-	tgt, ok := s.resolveBridgeTarget(q.Get("id"), q.Get("mid"), reqCh, hasExplicitCh)
-	if !ok {
-		writeErr(w, http.StatusNotFound, "camera/monitor not found in kspcam inventory")
+	tgt, start, end, dlFilename, code, msg := s.parseBridgeClipParams(r)
+	if code != http.StatusOK {
+		writeErr(w, code, msg)
 		return
 	}
 
-	var start, end time.Time
-	dlFilename := strings.TrimSpace(q.Get("file"))
-	if dlFilename != "" {
-		st, en, valid := ParseVirtualNVRFilename(dlFilename)
-		if !valid {
-			writeErr(w, http.StatusBadRequest, "invalid virtual NVR filename")
-			return
+	q := r.URL.Query()
+	jobID := strings.TrimSpace(q.Get("job"))
+	isDownload := q.Get("download") == "1" || q.Get("dl") == "1"
+
+	// 1. Existing legacy .mp4 already cached in spool -> serve directly.
+	spoolFile := filepath.Join(s.bridge.spoolDir, clipSpoolKey(tgt.Source.ID, tgt.Channel, start, end))
+	if fi, err := os.Stat(spoolFile); err == nil && !fi.IsDir() && fi.Size() > 1024 {
+		now := time.Now()
+		_ = os.Chtimes(spoolFile, now, now)
+		if jobID != "" {
+			setExportJob(jobID, func(j *exportJob) { j.Done, j.Total, j.Phase = 1, 1, "done" })
 		}
-		start, end = st, en
-	} else {
-		var err error
-		start, err = parseBridgeTime(q.Get("start"))
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		end, err = parseBridgeTime(q.Get("end"))
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		dlFilename = fmt.Sprintf("%s_%s.mp4", tgt.Mid, start.Format("20060102_150405"))
+		s.serveSpoolMP4File(w, r, spoolFile, dlFilename, isDownload)
+		return
 	}
 
-	spoolFile, err := s.bridge.getOrBuildClipMP4(r.Context(), tgt, start, end, strings.TrimSpace(q.Get("job")))
+	// 2. Reuse matching or enclosing pure-Go ClipSession (0 ffmpeg, 0 re-pull, 0 extra /dev/shm!).
+	if s.bridge.hls != nil {
+		if sess, relStart, relEnd, exact := s.bridge.hls.findEnclosingSession(tgt.Source.ID, tgt.Channel, start, end); sess != nil {
+			sess.attachJob(jobID)
+			if err := sess.waitForRange(r.Context(), relEnd, exact); err == nil {
+				if err := s.serveClipFromSession(w, r, sess, relStart, relEnd, dlFilename, isDownload); err == nil {
+					return
+				}
+			} else if r.Context().Err() != nil {
+				return
+			}
+		}
+
+		// 3. Cold request: prefer pure-Go ClipSessionManager (16x adaptive RTSP /
+		//    streaming ISAPI / Hik8000 / Dahua CGI+DVRIP -> zero ffmpeg!) and keep
+		//    pullAndRemuxZeroCPU below as a safe fallback if pure-Go ingest fails.
+		if len(s.bridge.buildIngestLanes(tgt, start, end)) > 0 {
+			if sess, err := s.bridge.hls.getOrStartSession(tgt, start, end, jobID); err == nil {
+				if werr := sess.waitForRange(r.Context(), 0, true); werr == nil {
+					if serr := s.serveClipFromSession(w, r, sess, 0, 0, dlFilename, isDownload); serr == nil {
+						return
+					}
+				} else if r.Context().Err() != nil {
+					return
+				}
+			}
+		}
+	}
+
+	// 4. Safe fallback: legacy pullAndRemuxZeroCPU into /dev/shm .mp4 spool.
+	builtFile, err := s.bridge.getOrBuildClipMP4(r.Context(), tgt, start, end, jobID)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	s.serveSpoolMP4File(w, r, builtFile, dlFilename, isDownload)
+}
 
+func (s *Server) serveSpoolMP4File(w http.ResponseWriter, r *http.Request, spoolFile, dlFilename string, isDownload bool) {
 	unpin := s.bridge.pinFile(spoolFile)
 	defer unpin()
 
@@ -1489,7 +1562,7 @@ func (s *Server) handleBridgeClipMP4(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Accept-Ranges", "bytes")
-	if q.Get("download") == "1" || q.Get("dl") == "1" {
+	if isDownload {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filepath.Base(dlFilename)))
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=600")

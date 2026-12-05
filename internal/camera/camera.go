@@ -323,6 +323,14 @@ type BinaryPlayback interface {
 	HasBinaryPlayback() bool
 }
 
+// BinaryFramePlayback extends BinaryPlayback with direct frame-by-frame pure-Go
+// VOD playback (e.g. Hikvision Port 8000/8443 GetFileByTime) yielding normalized
+// dahua.MediaFrame values without intermediate disk files or ffmpeg.
+type BinaryFramePlayback interface {
+	BinaryPlayback
+	OpenPlaybackFrames(ctx context.Context, channel int, start, end time.Time) (hik8000.FrameReader, io.Closer, error)
+}
+
 // PTZControl is implemented by cameras that support live pan/tilt/zoom.
 // Only dahuaCamera implements it (Dahua HTTP CGI); callers type-assert.
 type PTZControl interface {

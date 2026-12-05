@@ -205,25 +205,7 @@ func writeVideoTrak(w *boxWriter, cfg InitConfig) {
 	w.u32(1) // entry_count
 
 	// VisualSampleEntry: avc1 or hvc1
-	vse := w.start(cfg.VideoFourCC)
-	w.zeros(6)  // reserved
-	w.u16(1)    // data_reference_index
-	w.zeros(16) // pre_defined + reserved + pre_defined[3]
-	w.u16(uint16(cfg.Width))
-	w.u16(uint16(cfg.Height))
-	w.u32(0x00480000) // horizresolution 72 dpi
-	w.u32(0x00480000) // vertresolution 72 dpi
-	w.u32(0)          // reserved
-	w.u16(1)          // frame_count
-	w.zeros(32)       // compressorname
-	w.u16(0x0018)     // depth
-	w.u16(0xFFFF)     // pre_defined (-1)
-
-	cfgBox := w.start(cfg.VideoConfigTag)
-	w.bytes(cfg.VideoConfigData)
-	w.end(cfgBox)
-
-	w.end(vse)
+	writeVideoSampleEntry(w, cfg)
 	w.end(stsd)
 
 	writeEmptySampleTables(w)
@@ -286,6 +268,52 @@ func writeAudioTrak(w *boxWriter, cfg InitConfig) {
 	w.u32(1) // entry_count
 
 	// AudioSampleEntry: mp4a
+	writeAudioSampleEntry(w, cfg)
+	w.end(stsd)
+
+	writeEmptySampleTables(w)
+	w.end(stbl)
+	w.end(minf)
+	w.end(mdia)
+	w.end(trak)
+}
+
+// writeVideoSampleEntry writes the avc1/hvc1 VisualSampleEntry box including
+// its avcC/hvcC decoder configuration box and a 19-byte ISO-BMFF colr (nclx)
+// BT.709 TV-range box so iOS/OLED displays render Hikvision/Dahua yuvj420p
+// streams accurately without requiring an ffprobe/ffmpeg bitstream rewrite.
+func writeVideoSampleEntry(w *boxWriter, cfg InitConfig) {
+	vse := w.start(cfg.VideoFourCC)
+	w.zeros(6)  // reserved
+	w.u16(1)    // data_reference_index
+	w.zeros(16) // pre_defined + reserved + pre_defined[3]
+	w.u16(uint16(cfg.Width))
+	w.u16(uint16(cfg.Height))
+	w.u32(0x00480000) // horizresolution 72 dpi
+	w.u32(0x00480000) // vertresolution 72 dpi
+	w.u32(0)          // reserved
+	w.u16(1)          // frame_count
+	w.zeros(32)       // compressorname
+	w.u16(0x0018)     // depth
+	w.u16(0xFFFF)     // pre_defined (-1)
+
+	cfgBox := w.start(cfg.VideoConfigTag)
+	w.bytes(cfg.VideoConfigData)
+	w.end(cfgBox)
+
+	// 19-byte ISO/IEC 14496-12 colr box: nclx, BT.709 (1/1/1), TV/limited range (0).
+	colr := w.start("colr")
+	w.str("nclx")
+	w.u16(1) // colour_primaries = BT.709
+	w.u16(1) // transfer_characteristics = BT.709
+	w.u16(1) // matrix_coefficients = BT.709
+	w.u8(0)  // full_range_flag = 0 (TV/limited range) | 7 reserved 0 bits
+	w.end(colr)
+
+	w.end(vse)
+}
+
+func writeAudioSampleEntry(w *boxWriter, cfg InitConfig) {
 	ase := w.start("mp4a")
 	w.zeros(6)
 	w.u16(1) // data_reference_index
@@ -303,13 +331,6 @@ func writeAudioTrak(w *boxWriter, cfg InitConfig) {
 	writeESDS(w, cfg.AudioASC)
 
 	w.end(ase)
-	w.end(stsd)
-
-	writeEmptySampleTables(w)
-	w.end(stbl)
-	w.end(minf)
-	w.end(mdia)
-	w.end(trak)
 }
 
 func writeESDS(w *boxWriter, asc []byte) {
