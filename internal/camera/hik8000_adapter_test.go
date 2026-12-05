@@ -16,6 +16,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +29,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000/hik8000test"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
 )
 
@@ -1283,5 +1287,199 @@ func TestHik8000HybridLinkedIPCIgnoresNVRChannel(t *testing.T) {
 	}
 	if chans := hcDirect.binaryChannels(ctx); len(chans) != 1 || chans[0] != 12 {
 		t.Fatalf("binaryChannels direct NVR entry = %v, want [12]", chans)
+	}
+}
+
+// --- EZVIZ Port 8000 SD-card recording search & playback (binary mode) ---
+
+func startEZVIZRecordingFixture(t *testing.T) (*hik8000test.Server, *hik8000test.Fixture) {
+	t.Helper()
+	fx, err := hik8000test.GeneratePS(t.TempDir(), hik8000test.VideoH265, 3, 20)
+	if err != nil {
+		if errors.Is(err, hik8000test.ErrNoFFmpeg) {
+			t.Skipf("ffmpeg unavailable: %v", err)
+		}
+		t.Fatalf("GeneratePS: %v", err)
+	}
+	srv, err := hik8000test.NewServer()
+	if err != nil {
+		t.Fatalf("fake EZVIZ: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	srv.IMKH = fx.IMKH
+	srv.Clip = fx.PS
+	srv.ChunkSize = 9000
+	day := time.Date(2026, 12, 5, 0, 0, 0, 0, time.Local)
+	srv.Files = []hik8000test.FileEntry{
+		{Name: "ch01_00000000145000013", Start: day.Add(9*time.Hour + 30*time.Minute + 53*time.Second), End: day.Add(9*time.Hour + 51*time.Minute + 39*time.Second), Size: 265819823},
+		{Name: "ch01_00000000189000600", Start: day.Add(9*time.Hour + 51*time.Minute + 40*time.Second), End: day.Add(10*time.Hour + 15*time.Minute), Size: 50331648, StreamType: 0},
+		{Name: "ch01_00000000200000013", Start: day.Add(20 * time.Hour), End: day.Add(20*time.Hour + 10*time.Minute), Size: 1000},
+	}
+	withHik8000FallbackPort(t, srv.Port(), srv.Port())
+	return srv, fx
+}
+
+func probeStreams(t *testing.T, path string) (video, audio map[string]string) {
+	t.Helper()
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe unavailable")
+	}
+	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,codec_tag_string,width,height", "-of", "json", path).Output()
+	if err != nil {
+		t.Fatalf("ffprobe: %v", err)
+	}
+	var p struct {
+		Streams []map[string]any `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &p); err != nil {
+		t.Fatalf("ffprobe json: %v", err)
+	}
+	for _, s := range p.Streams {
+		m := map[string]string{}
+		for k, v := range s {
+			m[k] = fmt.Sprint(v)
+		}
+		switch m["codec_type"] {
+		case "video":
+			video = m
+		case "audio":
+			audio = m
+		}
+	}
+	return video, audio
+}
+
+func TestHik8000EZVIZFindRecordingsStreamNativeAndPlayback(t *testing.T) {
+	srv, fx := startEZVIZRecordingFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cam, err := Open(ctx, config.Device{Host: "127.0.0.1", Port: 8000, Vendor: config.VendorHikvision, Username: srv.Username, Password: srv.Password}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer cam.Close()
+	rec, ok := cam.(Recorder)
+	if !ok {
+		t.Fatal("hikCamera must implement Recorder")
+	}
+	if bp, ok := cam.(BinaryPlayback); !ok || !bp.HasBinaryPlayback() {
+		t.Fatal("Port 8000 hikCamera must report binary playback")
+	}
+
+	// 1. FindRecordings over FindFile_V30 (ISAPI search is unavailable on EZVIZ).
+	day := time.Date(2026, 12, 5, 0, 0, 0, 0, time.Local)
+	list, err := rec.FindRecordings(ctx, 0, day.Add(9*time.Hour), day.Add(12*time.Hour))
+	if err != nil {
+		t.Fatalf("FindRecordings: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 overlapping segments, got %d: %+v", len(list), list)
+	}
+	r0 := list[0]
+	if r0.Channel != 0 || r0.StartTime != "2026-12-05 09:30:53" || r0.EndTime != "2026-12-05 09:51:39" ||
+		r0.Duration != 1246 || r0.Length != 265819823 || r0.FilePath != "ch01_00000000145000013" ||
+		r0.Type != "ps" || r0.VideoStream != "Main" || len(r0.Events) != 1 || r0.Events[0] != "Event" {
+		t.Fatalf("unexpected first recording: %+v", r0)
+	}
+	if list[1].Events[0] != "Scheduled" {
+		t.Fatalf("expected scheduled type for suffix 00, got %+v", list[1])
+	}
+	if got := srv.STDXMLProbes.Load(); got != 1 {
+		t.Fatalf("STDXMLConfig should be probed once, got %d", got)
+	}
+	reqs := srv.TimeRequests()
+	if len(reqs) != 1 || reqs[0].Channel != 1 || reqs[0].Start != [6]uint32{2026, 12, 5, 9, 0, 0} {
+		t.Fatalf("unexpected FindFile request (channel/wall clock): %+v", reqs)
+	}
+
+	clipStart := day.Add(9*time.Hour + 33*time.Minute + 11*time.Second)
+	clipEnd := clipStart.Add(15 * time.Second)
+
+	// 2. StreamNative -> range-exact IMKH + MPEG-PS via GetFileByTime.
+	var native bytes.Buffer
+	if err := rec.StreamNative(ctx, &native, 0, clipStart, clipEnd); err != nil {
+		t.Fatalf("StreamNative: %v", err)
+	}
+	if !bytes.Equal(native.Bytes(), append(append([]byte(nil), fx.IMKH...), fx.PS...)) {
+		t.Fatalf("StreamNative output mismatch: %d bytes", native.Len())
+	}
+
+	// 3. StreamPlayback -> pure-Go fMP4 (hvc1 + mp4a), decodable with 0 errors.
+	mp4Path := filepath.Join(t.TempDir(), "playback.mp4")
+	f, err := os.Create(mp4Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	perr := rec.StreamPlayback(ctx, f, 0, clipStart, clipEnd)
+	_ = f.Close()
+	if perr != nil {
+		t.Fatalf("StreamPlayback: %v", perr)
+	}
+	head := make([]byte, 8)
+	if fh, err := os.Open(mp4Path); err == nil {
+		_, _ = io.ReadFull(fh, head)
+		_ = fh.Close()
+	}
+	if string(head[4:8]) != "ftyp" {
+		t.Fatalf("fMP4 must start with ftyp, got %q", head[4:8])
+	}
+	v, a := probeStreams(t, mp4Path)
+	if v["codec_name"] != "hevc" || v["codec_tag_string"] != "hvc1" || v["width"] != "320" || v["height"] != "240" {
+		t.Fatalf("unexpected video stream: %v", v)
+	}
+	if a["codec_name"] != "aac" {
+		t.Fatalf("unexpected audio stream: %v", a)
+	}
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-i", mp4Path, "-f", "null", "-").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("ffmpeg decode errors: %v %s", err, out)
+	}
+
+	// 4. StreamPlaybackFast uses the same ~8x Port 8000 path (no RTSP).
+	var fast bytes.Buffer
+	if err := rec.StreamPlaybackFast(ctx, &fast, 0, clipStart, clipEnd); err != nil {
+		t.Fatalf("StreamPlaybackFast: %v", err)
+	}
+	if fast.Len() < 1024 || string(fast.Bytes()[4:8]) != "ftyp" {
+		t.Fatalf("StreamPlaybackFast produced %d bytes", fast.Len())
+	}
+
+	for _, r := range srv.TimeRequests()[1:] {
+		if r.Cmd != 0x00030102 || r.Download != 1 || r.Channel != 1 ||
+			r.Start != [6]uint32{2026, 12, 5, 9, 33, 11} || r.End != [6]uint32{2026, 12, 5, 9, 33, 26} {
+			t.Fatalf("unexpected GetFileByTime request: %+v", r)
+		}
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for srv.PlayStops.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if srv.PlayStarts.Load() != 3 || srv.PlayStops.Load() != 3 {
+		t.Fatalf("PLAYSTART/PLAYSTOP = %d/%d, want 3/3", srv.PlayStarts.Load(), srv.PlayStops.Load())
+	}
+}
+
+func TestHik8000EZVIZPlaybackErrorsSurface(t *testing.T) {
+	srv, _ := startEZVIZRecordingFixture(t)
+	srv.PlaybackStatus = 13
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cam, err := Open(ctx, config.Device{Host: "127.0.0.1", Port: 8000, Vendor: config.VendorHikvision, Username: srv.Username, Password: srv.Password}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer cam.Close()
+	rec := cam.(Recorder)
+	start := time.Date(2026, 12, 5, 9, 33, 11, 0, time.Local)
+	// Port 8000 configured: NOSUPPORT must surface (never fall back to HTTP ISAPI on :8000).
+	if err := rec.StreamNative(ctx, io.Discard, 0, start, start.Add(10*time.Second)); !errors.Is(err, hik8000.ErrUnsupported) {
+		t.Fatalf("expected ErrUnsupported from StreamNative, got %v", err)
+	}
+	if err := rec.StreamPlayback(ctx, io.Discard, 0, start, start.Add(10*time.Second)); !errors.Is(err, hik8000.ErrUnsupported) {
+		t.Fatalf("expected ErrUnsupported from StreamPlayback, got %v", err)
+	}
+	srv.FindV30Status = 12 // NET_DVR_NODISK -> empty list, no error
+	if list, err := rec.FindRecordings(ctx, 0, start, start.Add(time.Hour)); err != nil || len(list) != 0 {
+		t.Fatalf("no-disk FindRecordings = (%v, %v), want empty", list, err)
 	}
 }

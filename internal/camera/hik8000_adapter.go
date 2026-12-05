@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"sort"
@@ -37,6 +38,7 @@ var (
 	_ DeviceTimeConfig   = (*hikCamera)(nil)
 	_ Recorder           = (*hikCamera)(nil)
 	_ PTZControl         = (*hikCamera)(nil)
+	_ BinaryPlayback     = (*hikCamera)(nil)
 )
 
 func newHik8000Camera(sdk *hik8000.Client, d config.Device, timeout time.Duration) *hikCamera {
@@ -804,6 +806,101 @@ func (h *hikCamera) binaryGetStorageInfo(ctx context.Context) ([]dahua.StorageDe
 	}
 	return out, nil
 }
+
+// binaryRecordingLayout matches hik/dahua deviceTimeLayout so the review UI's
+// shared timeline renders binary-mode recordings unchanged.
+const binaryRecordingLayout = "2006-01-02 15:04:05"
+
+func isHik8000Port(port int) bool {
+	return port == hik8000.DefaultPort || port == hik8000.DefaultTLSPort
+}
+
+// isHikSearchUnsupported reports whether an ISAPI-over-STDXML search failure
+// means the device lacks ISAPI ContentMgmt search (so binary FindFile should
+// be used instead).
+func isHikSearchUnsupported(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, hik8000.ErrUnsupported) {
+		return true
+	}
+	var he *isapi.HTTPStatusError
+	if errors.As(err, &he) {
+		switch he.StatusCode {
+		case 403, 404, 405, 501:
+			return true
+		}
+	}
+	return false
+}
+
+func (h *hikCamera) binaryPlaybackOptions() hik8000.PlaybackOptions {
+	return hik8000.PlaybackOptions{
+		Download:     true,
+		StreamSecret: h.device.Password,
+	}
+}
+
+func binaryStreamName(st uint8) string {
+	switch st {
+	case 1:
+		return "Extra1"
+	case 2:
+		return "Extra2"
+	default:
+		return "Main"
+	}
+}
+
+// binaryFindRecordings searches SD-card/HDD segments via FindFile_V30
+// (0x111040) and maps them onto the shared dahua.Recording shape. Times are
+// device-local wall clock (pseudo-Unix wire values decoded without any
+// timezone shift).
+func (h *hikCamera) binaryFindRecordings(ctx context.Context, channel int, start, end time.Time) ([]dahua.Recording, error) {
+	files, err := h.sdk.FindFiles(ctx, h.resolveChannel1(channel), start, end, hik8000.FindFilesOptions{Location: time.Local})
+	if err != nil {
+		if errors.Is(err, hik8000.ErrNoDisk) {
+			return []dahua.Recording{}, nil
+		}
+		return nil, fmt.Errorf("hik8000: find recordings: %w", err)
+	}
+	out := make([]dahua.Recording, 0, len(files))
+	for _, f := range files {
+		rec := dahua.Recording{
+			Channel:     channel,
+			StartTime:   f.Start.Format(binaryRecordingLayout),
+			EndTime:     f.End.Format(binaryRecordingLayout),
+			Duration:    int(f.Duration().Seconds()),
+			Type:        "ps",
+			VideoStream: binaryStreamName(f.StreamType),
+			Length:      f.Size,
+			FilePath:    f.FileName,
+		}
+		if f.FileType >= 0 {
+			rec.Events = []string{hik8000.RecordTypeName(f.FileType)}
+		}
+		out = append(out, rec)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].StartTime < out[j].StartTime })
+	return out, nil
+}
+
+// binaryStreamFMP4 exports [start,end] over Port 8000 GetFileByTime (~8×
+// realtime on EZVIZ CS-H6c) and remuxes it in pure Go into fragmented MP4.
+func (h *hikCamera) binaryStreamFMP4(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
+	sess, err := h.sdk.OpenPlaybackByTime(ctx, h.resolveChannel1(channel), start, end, h.binaryPlaybackOptions())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sess.Close() }()
+	return hik8000.WriteFMP4(ctx, w, sess)
+}
+
+// HasBinaryPlayback reports whether this camera can export recordings over
+// the pure-Go Port 8000/8443 VOD protocol (GetFileByTime). The NVR/Cam-SD
+// bridge uses it to avoid broken RTSP playback on EZVIZ cameras.
+func (h *hikCamera) HasBinaryPlayback() bool { return h.sdk != nil }
 
 func isValidJPEG(b []byte) bool {
 	return len(b) >= 2 && b[0] == 0xFF && b[1] == 0xD8

@@ -313,6 +313,15 @@ type Recorder interface {
 	StreamPlaybackFast(ctx context.Context, w io.Writer, channel int, start, end time.Time) error
 }
 
+// BinaryPlayback is implemented by Recorders that can export recordings over a
+// vendor binary SDK port (Hikvision/EZVIZ Port 8000/8443 GetFileByTime) when
+// HasBinaryPlayback reports true. In that mode StreamNative writes range-exact
+// IMKH + MPEG-PS and StreamPlayback writes pure-Go fragmented MP4, so callers
+// (the NVR/Cam-SD bridge) can skip RTSP playback, which EZVIZ firmware breaks.
+type BinaryPlayback interface {
+	HasBinaryPlayback() bool
+}
+
 // PTZControl is implemented by cameras that support live pan/tilt/zoom.
 // Only dahuaCamera implements it (Dahua HTTP CGI); callers type-assert.
 type PTZControl interface {
@@ -1154,31 +1163,61 @@ func (h *hikCamera) SetOSDLines(ctx context.Context, channel int, lines []string
 }
 
 // FindRecordings lists stored recording segments on a channel over a range
-// via ISAPI content search (see hik.Client.FindRecordings).
+// via ISAPI content search (see hik.Client.FindRecordings), or — on pure-Go
+// Port 8000/8443 sessions without STDXMLConfig (EZVIZ CS-H6c) or when ISAPI
+// search is unsupported — via binary FindFile_V30 (0x111040).
 func (h *hikCamera) FindRecordings(ctx context.Context, channel int, start, end time.Time) ([]dahua.Recording, error) {
-	if h.useBinary(ctx) {
-		return nil, fmt.Errorf("hik8000: recording search requires ISAPI/STDXMLConfig: %w", ErrUnsupported)
+	if h.sdk != nil {
+		if h.useBinary(ctx) {
+			return h.binaryFindRecordings(ctx, channel, start, end)
+		}
+		list, err := h.client.FindRecordings(ctx, h.resolveChannel1(channel), start, end)
+		if err == nil {
+			return list, nil
+		}
+		if isHikSearchUnsupported(err) {
+			return h.binaryFindRecordings(ctx, channel, start, end)
+		}
+		return nil, err
 	}
 	return h.client.FindRecordings(ctx, h.resolveChannel1(channel), start, end)
 }
 
 // StreamPlayback streams a channel's [start,end] recording to w as a
-// fragmented MP4, remuxed from Hikvision RTSP playback-by-time (see
-// hik.StreamPlayback) — accurate to the requested range, browser-playable.
+// fragmented MP4. Over HTTP ISAPI / STDXMLConfig it remuxes Hikvision RTSP
+// playback-by-time (see hik.StreamPlayback). On binary-mode Port 8000/8443
+// sessions (EZVIZ, whose RTSP /Streaming/tracks returns an audio-only SDP) it
+// pulls GetFileByTime (0x30102) and remuxes in pure Go (hvc1/avc1 + mp4a) —
+// accurate to the requested range, browser-playable, no ffmpeg.
 func (h *hikCamera) StreamPlayback(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
+	if h.useBinary(ctx) {
+		return h.binaryStreamFMP4(ctx, w, channel, start, end)
+	}
 	return hik.StreamPlayback(ctx, w, h.device.Host, h.device.Port, h.device.Username, h.device.Password, isapiChannel(channel), start, end)
 }
 
-// StreamPlaybackFast exports the range as MP4 via parallel RTSP chunks (~5×).
+// StreamPlaybackFast exports the range as MP4 via parallel RTSP chunks (~5×),
+// or via the ~8× realtime Port 8000 GetFileByTime path in binary mode.
 func (h *hikCamera) StreamPlaybackFast(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
+	if h.useBinary(ctx) {
+		return h.binaryStreamFMP4(ctx, w, channel, start, end)
+	}
 	return hik.StreamPlaybackFast(ctx, w, h.device.Host, h.device.Port, h.device.Username, h.device.Password, isapiChannel(channel), start, end)
 }
 
 // StreamNative streams a channel's [start,end] recording to w as Hikvision's
 // native proprietary container (magic "IMKH" — the Hik analog of Dahua's
-// .dav; see hik.StreamNative). Segment-coarse, not range-exact, but no
-// ffmpeg/remux — the fast option when precise cut boundaries don't matter.
+// .dav). Over HTTP ISAPI it is segment-coarse (see hik.StreamNative); over
+// Port 8000/8443 it is range-exact GetFileByTime (IMKH header + raw MPEG-PS).
 func (h *hikCamera) StreamNative(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
+	if h.sdk != nil {
+		_, err := h.sdk.DownloadByTime(ctx, w, h.resolveChannel1(channel), start, end, h.binaryPlaybackOptions())
+		if err == nil || !errors.Is(err, hik8000.ErrUnsupported) || isHik8000Port(h.device.Port) {
+			return err
+		}
+		// Device rejected the binary download before any byte was written:
+		// fall back to the HTTP ISAPI download on non-8000 configured ports.
+	}
 	return hik.StreamNative(ctx, w, h.device.Host, h.device.Port, h.device.Username, h.device.Password, isapiChannel(channel), start, end)
 }
 

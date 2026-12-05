@@ -9,9 +9,14 @@ import (
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hiksdk"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
 )
+
+// SetHik8000DialFuncForTest is a no-op in the hiksdk build (the cgo SDK owns
+// the Port 8000 transport); it exists so tests compile under both builds.
+func SetHik8000DialFuncForTest(_ hik8000.DialFunc) (restore func()) { return func() {} }
 
 // openHikCamera (hiksdk build) logs into the device on its proprietary port
 // (8000) via HCNetSDK and carries the exact same ISAPI XML over

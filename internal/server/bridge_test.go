@@ -1,16 +1,23 @@
 package server
 
 import (
+	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000/hik8000test"
 )
 
 func TestBridgeAuthAndTargetResolution(t *testing.T) {
@@ -252,5 +259,246 @@ func TestHikRTSPChunkPlan(t *testing.T) {
 		if p != tc.wantParallel || c != tc.wantChunkSec {
 			t.Fatalf("%s: got (%d, %d), want (%d, %d)", tc.name, p, c, tc.wantParallel, tc.wantChunkSec)
 		}
+	}
+}
+
+// topLevelBoxes lists the ISO-BMFF top-level box types in order.
+func topLevelBoxes(t *testing.T, b []byte) []string {
+	t.Helper()
+	var out []string
+	for off := 0; off+8 <= len(b); {
+		size := int64(binary.BigEndian.Uint32(b[off : off+4]))
+		typ := string(b[off+4 : off+8])
+		hdr := int64(8)
+		if size == 1 && off+16 <= len(b) {
+			size = int64(binary.BigEndian.Uint64(b[off+8 : off+16]))
+			hdr = 16
+		} else if size == 0 {
+			size = int64(len(b) - off)
+		}
+		if size < hdr || int64(off)+size > int64(len(b)) {
+			t.Fatalf("malformed box %q at %d (size %d)", typ, off, size)
+		}
+		out = append(out, typ)
+		off += int(size)
+	}
+	return out
+}
+
+func indexOf(list []string, s string) int {
+	for i, v := range list {
+		if v == s {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestBridgeEZVIZPort8000CamSDRecordingsAndFaststartClip(t *testing.T) {
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe unavailable")
+	}
+	fx, err := hik8000test.GeneratePS(t.TempDir(), hik8000test.VideoH265, 4, 20)
+	if err != nil {
+		if errors.Is(err, hik8000test.ErrNoFFmpeg) {
+			t.Skipf("ffmpeg unavailable: %v", err)
+		}
+		t.Fatalf("GeneratePS: %v", err)
+	}
+	dev, err := hik8000test.NewServer()
+	if err != nil {
+		t.Fatalf("fake EZVIZ: %v", err)
+	}
+	defer func() { _ = dev.Close() }()
+	dev.IMKH = fx.IMKH
+	dev.Clip = fx.PS
+	day := time.Date(2026, 12, 5, 0, 0, 0, 0, time.Local)
+	dev.Files = []hik8000test.FileEntry{
+		{Name: "ch01_00000000189000613", Start: day.Add(9*time.Hour + 33*time.Minute + 1*time.Second), End: day.Add(9*time.Hour + 37*time.Minute + 10*time.Second), Size: 50331648},
+		{Name: "ch01_00000000190000613", Start: day.Add(9*time.Hour + 37*time.Minute + 11*time.Second), End: day.Add(9*time.Hour + 41*time.Minute + 20*time.Second), Size: 50331648},
+	}
+	// Redirect the camera's Port 8000 dial (TEST-NET host) to the loopback fake device.
+	restore := camera.SetHik8000DialFuncForTest(func(ctx context.Context, addr string, useTLS bool) (net.Conn, error) {
+		if useTLS {
+			return nil, errors.New("tls disabled in test")
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", dev.Addr())
+	})
+	defer restore()
+
+	t.Setenv("KSPCAM_KEY", "bridge-test-crypto-key")
+	tmp := t.TempDir()
+	inv, err := config.LoadInventory(filepath.Join(tmp, "cameras.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = inv.Upsert(config.Device{
+		ID:       "192.0.2.30:8000",
+		Name:     "Camera01",
+		Host:     "192.0.2.30",
+		Port:     8000,
+		Vendor:   config.VendorHikvision,
+		Username: dev.Username,
+		Password: dev.Password,
+	})
+	cfg := config.Default()
+	cfg.Bridge.Enabled = true
+	cfg.Bridge.APIKey = strings.Repeat("e7", 8)
+	cfg.Bridge.SpoolDir = filepath.Join(tmp, "spool")
+	cfg.Bridge.MaxSpoolMB = 64
+	cfg.Events.Enabled = false
+	srv, err := New(cfg, inv)
+	if err != nil {
+		t.Fatalf("New server: %v", err)
+	}
+	defer srv.Close()
+
+	do := func(path, rng string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:2028"+path, nil)
+		req.RemoteAddr = "127.0.0.1:50123"
+		req.Header.Set("X-Kspcam-Key", cfg.Bridge.APIKey)
+		if rng != "" {
+			req.Header.Set("Range", rng)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Recording search: standalone EZVIZ resolves as [Cam-SD] and lists SD segments via FindFile_V30.
+	rr := do("/api/v1/bridge/recordings?mid=camera01&start=2026-12-05T09:00:00&end=2026-12-05T10:00:00", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("recordings: %d %s", rr.Code, rr.Body.String())
+	}
+	var recResp struct {
+		OK         bool `json:"ok"`
+		IsCamSD    bool `json:"isCamSd"`
+		Recordings []struct {
+			StartTime string `json:"startTime"`
+			EndTime   string `json:"endTime"`
+			FilePath  string `json:"filePath"`
+			Length    int64  `json:"length"`
+		} `json:"recordings"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &recResp); err != nil {
+		t.Fatalf("recordings JSON: %v", err)
+	}
+	if !recResp.OK || !recResp.IsCamSD || len(recResp.Recordings) != 2 ||
+		recResp.Recordings[0].StartTime != "2026-12-05 09:33:01" || recResp.Recordings[0].FilePath != "ch01_00000000189000613" {
+		t.Fatalf("unexpected recordings response: %s", rr.Body.String())
+	}
+
+	// 2. Clip extraction: Port 8000 GetFileByTime -> stream-copy faststart MP4 (moov before mdat, hvc1).
+	clipPath := "/api/v1/bridge/clip.mp4?mid=camera01&start=2026-12-05T09:33:11&end=2026-12-05T09:33:15"
+	full := do(clipPath, "")
+	if full.Code != http.StatusOK {
+		t.Fatalf("clip: %d %s", full.Code, full.Body.String())
+	}
+	if ct := full.Header().Get("Content-Type"); ct != "video/mp4" {
+		t.Fatalf("clip Content-Type = %q", ct)
+	}
+	body := full.Body.Bytes()
+	boxes := topLevelBoxes(t, body)
+	moov, mdat := indexOf(boxes, "moov"), indexOf(boxes, "mdat")
+	if boxes[0] != "ftyp" || moov < 0 || mdat < 0 || moov > mdat || indexOf(boxes, "moof") >= 0 {
+		t.Fatalf("expected progressive faststart MP4 (ftyp, moov before mdat), got boxes %v", boxes)
+	}
+	mp4File := filepath.Join(tmp, "clip.mp4")
+	if err := os.WriteFile(mp4File, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,codec_tag_string,width,height", "-of", "json", mp4File).Output()
+	if err != nil {
+		t.Fatalf("ffprobe clip: %v", err)
+	}
+	var probe struct {
+		Streams []struct {
+			CodecType string `json:"codec_type"`
+			CodecName string `json:"codec_name"`
+			CodecTag  string `json:"codec_tag_string"`
+			Width     int    `json:"width"`
+		} `json:"streams"`
+	}
+	_ = json.Unmarshal(out, &probe)
+	var vOK, aOK bool
+	for _, s := range probe.Streams {
+		if s.CodecType == "video" && s.CodecName == "hevc" && s.CodecTag == "hvc1" && s.Width == 320 {
+			vOK = true
+		}
+		if s.CodecType == "audio" && s.CodecName == "aac" {
+			aOK = true
+		}
+	}
+	if !vOK || !aOK {
+		t.Fatalf("unexpected clip streams: %s", out)
+	}
+	if dec, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-i", mp4File, "-f", "null", "-").CombinedOutput(); err != nil || strings.TrimSpace(string(dec)) != "" {
+		t.Fatalf("ffmpeg decode errors: %v %s", err, dec)
+	}
+
+	// 3. HTTP 206 Range served from the RAM spool without re-pulling from the camera.
+	vodBefore := dev.VODRequests.Load()
+	part := do(clipPath, "bytes=0-1023")
+	if part.Code != http.StatusPartialContent || part.Body.Len() != 1024 || part.Header().Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("expected 206 with 1024 bytes, got %d (%d bytes)", part.Code, part.Body.Len())
+	}
+	if dev.VODRequests.Load() != vodBefore {
+		t.Fatal("Range request must be served from spool cache")
+	}
+	reqs := dev.TimeRequests()
+	var sawVOD bool
+	for _, r := range reqs {
+		if r.Cmd == 0x00030102 {
+			sawVOD = true
+			if r.Download != 1 || r.Channel != 1 || r.Start != [6]uint32{2026, 12, 5, 9, 33, 11} || r.End != [6]uint32{2026, 12, 5, 9, 33, 15} {
+				t.Fatalf("unexpected GetFileByTime request: %+v", r)
+			}
+		}
+	}
+	if !sawVOD {
+		t.Fatal("expected the clip to be pulled via Port 8000 GetFileByTime")
+	}
+}
+
+func TestBridgeHik8000BinaryUnavailableFallsThrough(t *testing.T) {
+	// HTTP-configured Cam-SD whose HTTP and Port 8000 are both closed: the binary
+	// step must report errNoBinaryPlayback so the bridge falls through to RTSP.
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := closed.Addr().(*net.TCPAddr).Port
+	_ = closed.Close()
+	restore := camera.SetHik8000DialFuncForTest(func(ctx context.Context, addr string, useTLS bool) (net.Conn, error) {
+		return nil, errors.New("connection refused")
+	})
+	defer restore()
+
+	t.Setenv("KSPCAM_KEY", "bridge-test-crypto-key")
+	tmp := t.TempDir()
+	inv, err := config.LoadInventory(filepath.Join(tmp, "cameras.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Bridge.SpoolDir = filepath.Join(tmp, "spool")
+	cfg.Events.Enabled = false
+	srv, err := New(cfg, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	tgt := resolvedBridgeTarget{
+		Mid:     "camera01",
+		Source:  config.Device{ID: "127.0.0.1:x", Host: "127.0.0.1", Port: port, Vendor: config.VendorHikvision, Username: "admin", Password: "x"},
+		IsCamSD: true,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	start := time.Date(2026, 12, 5, 9, 0, 0, 0, time.Local)
+	err = srv.bridge.pullHik8000Binary(ctx, tgt, start, start.Add(10*time.Second), tmp, filepath.Join(tmp, "out.mp4"))
+	if !errors.Is(err, errNoBinaryPlayback) {
+		t.Fatalf("expected errNoBinaryPlayback, got %v", err)
 	}
 }

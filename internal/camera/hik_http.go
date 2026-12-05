@@ -32,6 +32,22 @@ func getHik8000FallbackConfig() (plainPort, tlsPort int, dialFn hik8000.DialFunc
 	return hik8000FallbackPort, hik8000FallbackTLSPort, hik8000CustomDialFunc
 }
 
+// SetHik8000DialFuncForTest installs a custom Port 8000/8443 dialer used by
+// openHikCamera (e.g. to redirect "host:8000" to a loopback fake device in
+// tests of other packages) and returns a func restoring the previous one.
+// Production code must never call it.
+func SetHik8000DialFuncForTest(fn hik8000.DialFunc) (restore func()) {
+	hik8000TestMu.Lock()
+	prev := hik8000CustomDialFunc
+	hik8000CustomDialFunc = fn
+	hik8000TestMu.Unlock()
+	return func() {
+		hik8000TestMu.Lock()
+		hik8000CustomDialFunc = prev
+		hik8000TestMu.Unlock()
+	}
+}
+
 // openHikCamera (default pure-Go CGO_ENABLED=0 build) implements runtime
 // auto-negotiation for Hikvision and EZVIZ devices:
 //   - Port 8000 or 8443: connects directly via pure-Go hik8000.Dial (AutoTLS=true;

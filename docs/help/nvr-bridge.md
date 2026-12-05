@@ -29,6 +29,12 @@ Khi Edge Box không gắn thẻ nhớ `/media/usb1` hoặc thẻ nhớ gặp s�
 - **Kho đệm RAM `/dev/shm/kspcam-clips`**: Clip được trích xuất qua mạng dây LAN với tốc độ cao vào bộ nhớ RAM `/dev/shm`, tự động giới hạn dung lượng LRU (`120 MB` trên box RAM 1 GB, `240 MB` trên box RAM 2–4 GB) và tự dọn sau `10 phút`.
 - **Bảo vệ phần cứng đầu ghi & thẻ nhớ camera**: Giới hạn tối đa `2` luồng trích xuất đồng thời trên mỗi địa chỉ IP đầu ghi NVR (`max_per_nvr: 2`), và khóa cứng `1` luồng tuần tự đối với camera IP lẻ chạy thẻ nhớ riêng.
 
+## Camera EZVIZ / Hikvision thẻ nhớ qua cổng 8000
+
+- Camera EZVIZ (ví dụ `CS-H6c`) không hỗ trợ phát lại RTSP theo thời gian (RTSP chỉ trả về luồng âm thanh). Cầu nối tự động tìm bản ghi và trích xuất clip trực tiếp qua **cổng 8000** của camera, nhanh khoảng `8x` thời gian thực.
+- Clip trả về vẫn là MP4 chuẩn `+faststart` (`moov` trước `mdat`, thẻ `hvc1`), phục vụ `HTTP 206 Partial Content` như mọi nguồn khác — `go-shinobi-ksp` và `redbida-go` dùng được ngay, không cần cấu hình thêm.
+- Camera Hikvision chỉ mở HTTP (cổng 80) vẫn dùng đường RTSP như trước; đầu ghi Dahua và đầu ghi Hikvision HTTP không thay đổi.
+
 ## Cấu hình xác thực `X-Kspcam-Key`
 
 Cấu hình trong `/opt/ksp-cam/config.yaml`:

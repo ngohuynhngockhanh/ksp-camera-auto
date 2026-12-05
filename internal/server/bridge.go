@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -1113,14 +1114,36 @@ func (b *nvrBridge) pullAndRemuxZeroCPU(ctx context.Context, tgt resolvedBridgeT
 			}
 		}
 
-		// 2. RTSP Playback stream-copy, auto-discovering custom RTSP ports (e.g. 1554).
+		// 2. Pure-Go Port 8000/8443 VOD (GetFileByTime 0x30102, ~8x realtime) for
+		//    standalone [Cam-SD] cameras and SDK-port devices. Mandatory on EZVIZ
+		//    (CS-H6c), whose RTSP /Streaming/tracks playback returns an audio-only
+		//    SDP. HTTP-only Hikvision IPCs report no binary playback and fall
+		//    straight through to RTSP below.
+		var binErr error
+		if tgt.IsCamSD || d.Port == 8000 || d.Port == 8443 {
+			binErr = b.pullHik8000Binary(ctx, tgt, start, end, workDir, outMP4)
+			if binErr == nil {
+				return nil
+			}
+			if errors.Is(binErr, errNoBinaryPlayback) {
+				binErr = nil
+			} else if ctx.Err() != nil {
+				return binErr
+			}
+		}
+
+		// 3. RTSP Playback stream-copy, auto-discovering custom RTSP ports (e.g. 1554).
 		rtspPort := b.resolveHikRTSPPort(ctx, d)
 		parallel, chunkSec := hikRTSPChunkPlan(tgt.IsCamSD, b.lowRAMBox, durSec)
 		// Pass true (-an) on first pass so G.711 pcm_mulaw/pcm_alaw tracks on Hikvision NVRs
 		// never fail/retry chunk fetches or waste RTSP sessions.
-		return mediaexport.FastMP4RangeToFile(ctx, outMP4, start, end, chunkSec, func(cs, ce time.Time) string {
+		rtspErr := mediaexport.FastMP4RangeToFile(ctx, outMP4, start, end, chunkSec, func(cs, ce time.Time) string {
 			return buildHikRTSPURL(d.Host, rtspPort, d.Username, d.Password, hikCh, cs, ce)
 		}, true, parallel)
+		if rtspErr != nil && binErr != nil {
+			return fmt.Errorf("port 8000 playback: %v; rtsp playback: %w", binErr, rtspErr)
+		}
+		return rtspErr
 
 	case config.VendorTiandy:
 		cam, err := camera.Open(ctx, d, 30*time.Second)
@@ -1177,6 +1200,77 @@ func (b *nvrBridge) pullAndRemuxZeroCPU(ctx context.Context, tgt resolvedBridgeT
 	default:
 		return fmt.Errorf("unsupported vendor %q for NVR bridge", d.Vendor)
 	}
+}
+
+// errNoBinaryPlayback marks a Hikvision source that has no Port 8000/8443
+// VOD session (HTTP-only ISAPI device): the caller falls through to RTSP.
+var errNoBinaryPlayback = errors.New("bridge: device has no Port 8000 binary playback")
+
+// bridgeHik8000Timeout bounds the Port 8000 login used for binary playback.
+const bridgeHik8000Timeout = 20 * time.Second
+
+// pullHik8000Binary exports [start,end] over the pure-Go Hikvision/EZVIZ Port
+// 8000/8443 VOD protocol (range-exact GetFileByTime, IMKH + MPEG-PS) and
+// remuxes it with 100% stream copy into a +faststart MP4 (moov before mdat,
+// hvc1 tag) — identical output contract to every other bridge path. If the
+// ffmpeg remux is unavailable or fails, it falls back to the pure-Go
+// fragmented MP4 writer (moov init segment first, zero ffmpeg).
+func (b *nvrBridge) pullHik8000Binary(ctx context.Context, tgt resolvedBridgeTarget, start, end time.Time, workDir, outMP4 string) error {
+	d := tgt.Source
+	cam, err := camera.Open(ctx, d, bridgeHik8000Timeout)
+	if err != nil {
+		if tgt.IsCamSD && !(d.Port == 8000 || d.Port == 8443) {
+			// HTTP-configured Cam-SD that cannot be opened at all: let RTSP try.
+			return fmt.Errorf("%w: %v", errNoBinaryPlayback, err)
+		}
+		return err
+	}
+	defer cam.Close()
+	bp, okBP := cam.(camera.BinaryPlayback)
+	rec, okRec := cam.(camera.Recorder)
+	if !okBP || !okRec || !bp.HasBinaryPlayback() {
+		return errNoBinaryPlayback
+	}
+	durSec := end.Sub(start).Seconds()
+
+	psPath := filepath.Join(workDir, "range8000.imkh")
+	f, err := os.Create(psPath)
+	if err != nil {
+		return fmt.Errorf("bridge: create %s: %w", psPath, err)
+	}
+	dlErr := rec.StreamNative(ctx, f, tgt.Channel, start, end)
+	_ = f.Close()
+	if dlErr != nil {
+		_ = os.Remove(psPath)
+		return fmt.Errorf("port 8000 GetFileByTime: %w", dlErr)
+	}
+	fi, stErr := os.Stat(psPath)
+	if stErr != nil || fi.Size() <= 1024 {
+		_ = os.Remove(psPath)
+		return fmt.Errorf("port 8000 GetFileByTime: no recording in range")
+	}
+	remuxErr := remuxCopyFileToFaststartMP4(ctx, "mpeg", psPath, outMP4, 0, durSec)
+	_ = os.Remove(psPath)
+	if remuxErr == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	// Pure-Go fallback: fragmented MP4 straight from the VOD session.
+	_ = os.Remove(outMP4)
+	out, err := os.Create(outMP4)
+	if err != nil {
+		return fmt.Errorf("bridge: create %s: %w", outMP4, err)
+	}
+	fmp4Err := rec.StreamPlayback(ctx, out, tgt.Channel, start, end)
+	_ = out.Close()
+	if fmp4Err != nil {
+		_ = os.Remove(outMP4)
+		return fmt.Errorf("port 8000 remux: %v; pure-Go fMP4: %w", remuxErr, fmp4Err)
+	}
+	return nil
 }
 
 // handleBridgeStatus serves GET /api/v1/bridge/status.
