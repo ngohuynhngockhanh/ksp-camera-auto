@@ -26,6 +26,7 @@ import (
 const (
 	hlsMinWaitSegments     = 2
 	hlsMinInitialBufferSec = 2.0
+	hlsMinGraceBufferSec   = 0.5
 	hlsFirstSegGraceWindow = 1500 * time.Millisecond
 	hlsAbandonedIdleWindow = 4 * time.Second
 	hlsMaxGOPFrames        = 600
@@ -256,17 +257,21 @@ func (s *clipSession) waitForInitialPlaylist(ctx context.Context) error {
 			if s.state == "ready" || s.state == "error" {
 				return nil
 			}
-			elapsed := time.Since(s.firstSegAt)
-			if elapsed >= hlsFirstSegGraceWindow {
-				return nil
-			}
-			if graceTimer == nil {
-				rem := hlsFirstSegGraceWindow - elapsed
-				graceTimer = time.AfterFunc(rem, func() {
-					s.mu.Lock()
-					s.cond.Broadcast()
-					s.mu.Unlock()
-				})
+			// Never release a tiny sub-0.5s stub segment alone on grace-window expiry
+			// while seg_001 is still being ingested (avoids 0.04s 1-frame playlists).
+			if s.bufferedSec >= hlsMinGraceBufferSec {
+				elapsed := time.Since(s.firstSegAt)
+				if elapsed >= hlsFirstSegGraceWindow {
+					return nil
+				}
+				if graceTimer == nil {
+					rem := hlsFirstSegGraceWindow - elapsed
+					graceTimer = time.AfterFunc(rem, func() {
+						s.mu.Lock()
+						s.cond.Broadcast()
+						s.mu.Unlock()
+					})
+				}
 			}
 		} else if s.state == "ready" || s.state == "error" {
 			if s.err != nil {
@@ -486,6 +491,78 @@ func makeClipSID(key string, gen uint64) string {
 	return hex.EncodeToString(sum[:6]) + "-" + strconv.FormatUint(gen, 36)
 }
 
+// spoolDirExists reports whether this session's backing /dev/shm spool directory
+// (and its first published segment once any segment has been written) still
+// exists on disk. External tmpfs cleanups or operator cache flushes can delete
+// s.dir behind clipSessionManager's back, leaving a zombie cache entry that
+// serves HTTP 200 playlists/init.mp4 followed by permanent HTTP 404 on segments.
+func (s *clipSession) spoolDirExists() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	if s.evicted || s.preempted {
+		s.mu.Unlock()
+		return false
+	}
+	dir := s.dir
+	firstSeg := ""
+	if len(s.segments) > 0 {
+		firstSeg = s.segments[0].filename
+	}
+	s.mu.Unlock()
+
+	if dir == "" {
+		return false
+	}
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	if firstSeg != "" {
+		sfi, serr := os.Stat(filepath.Join(dir, firstSeg))
+		if serr != nil || sfi.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+// evictSession invalidates a session whose backing spool directory or segments
+// were removed from disk, removing it from byKey/bySID, marking evicted=true,
+// waking any waiters, and canceling any lingering ingest goroutine.
+func (m *clipSessionManager) evictSession(s *clipSession) {
+	if s == nil {
+		return
+	}
+	m.mu.Lock()
+	if cur, ok := m.bySID[s.sid]; ok && cur == s {
+		delete(m.bySID, s.sid)
+	}
+	if cur, ok := m.byKey[s.key]; ok && cur == s {
+		delete(m.byKey, s.key)
+	}
+	m.mu.Unlock()
+
+	s.mu.Lock()
+	s.evicted = true
+	if s.state == "streaming" {
+		s.state = "error"
+		if s.err == nil {
+			s.err = os.ErrNotExist
+			s.errMsg = "spool session evicted from disk"
+		}
+		s.updateJobsLocked("error", s.errMsg)
+	}
+	if s.cond != nil {
+		s.cond.Broadcast()
+	}
+	s.mu.Unlock()
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
+
 func (m *clipSessionManager) getBySID(sid string) *clipSession {
 	if sid == "" {
 		return nil
@@ -493,15 +570,20 @@ func (m *clipSessionManager) getBySID(sid string) *clipSession {
 	m.mu.Lock()
 	s := m.bySID[sid]
 	m.mu.Unlock()
-	if s != nil {
-		s.mu.Lock()
-		bad := s.evicted || s.preempted
-		s.mu.Unlock()
-		if bad {
-			return nil
-		}
-		s.touchAccess()
+	if s == nil {
+		return nil
 	}
+	s.mu.Lock()
+	bad := s.evicted || s.preempted
+	s.mu.Unlock()
+	if bad {
+		return nil
+	}
+	if !s.spoolDirExists() {
+		m.evictSession(s)
+		return nil
+	}
+	s.touchAccess()
 	return s
 }
 
@@ -518,6 +600,10 @@ func (m *clipSessionManager) getByKey(key string) *clipSession {
 	if bad {
 		return nil
 	}
+	if !s.spoolDirExists() {
+		m.evictSession(s)
+		return nil
+	}
 	return s
 }
 
@@ -527,23 +613,31 @@ func (m *clipSessionManager) getByKey(key string) *clipSession {
 func (m *clipSessionManager) findEnclosingSession(sourceID string, channel int, start, end time.Time) (sess *clipSession, relStartSec, relEndSec float64, exact bool) {
 	exactKey := clipSessionKey(sourceID, channel, start, end)
 
+	var zombies []*clipSession
 	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	if s := m.byKey[exactKey]; s != nil {
 		s.mu.Lock()
 		ok := !s.evicted && !s.preempted && s.state != "error"
 		s.mu.Unlock()
 		if ok {
-			s.touchAccess()
-			return s, 0, 0, true
+			if s.spoolDirExists() {
+				s.touchAccess()
+				m.mu.Unlock()
+				return s, 0, 0, true
+			}
+			delete(m.byKey, exactKey)
+			if cur, ok := m.bySID[s.sid]; ok && cur == s {
+				delete(m.bySID, s.sid)
+			}
+			zombies = append(zombies, s)
 		}
 	}
 
 	var best *clipSession
 	var bestReady bool
 	var bestDur time.Duration
-	for _, s := range m.byKey {
+	for k, s := range m.byKey {
 		if s.sourceID != sourceID || s.channel != channel {
 			continue
 		}
@@ -557,6 +651,14 @@ func (m *clipSessionManager) findEnclosingSession(sourceID string, channel int, 
 		if !ok {
 			continue
 		}
+		if !s.spoolDirExists() {
+			delete(m.byKey, k)
+			if cur, ok := m.bySID[s.sid]; ok && cur == s {
+				delete(m.bySID, s.sid)
+			}
+			zombies = append(zombies, s)
+			continue
+		}
 		span := s.end.Sub(s.start)
 		if best == nil || (isReady && !bestReady) || (isReady == bestReady && span < bestDur) {
 			best = s
@@ -564,10 +666,17 @@ func (m *clipSessionManager) findEnclosingSession(sourceID string, channel int, 
 			bestDur = span
 		}
 	}
+	if best != nil {
+		best.touchAccess()
+	}
+	m.mu.Unlock()
+
+	for _, z := range zombies {
+		m.evictSession(z)
+	}
 	if best == nil {
 		return nil, 0, 0, false
 	}
-	best.touchAccess()
 	relStart := start.Sub(best.start).Seconds()
 	if relStart < 0 {
 		relStart = 0
@@ -621,18 +730,27 @@ func (m *clipSessionManager) getOrStartSession(tgt resolvedBridgeTarget, start, 
 
 	key := clipSessionKey(tgt.Source.ID, tgt.Channel, start, end)
 
+	var zombie *clipSession
 	m.mu.Lock()
 	if existing, ok := m.byKey[key]; ok {
 		existing.mu.Lock()
 		reusable := !existing.evicted && !existing.preempted && existing.state != "error" && time.Since(existing.lastAccessTime()) < m.bridge.clipTTL
 		existing.mu.Unlock()
 		if reusable {
-			m.mu.Unlock()
-			existing.touchAccess()
-			existing.attachJob(jobID)
-			return existing, nil
+			if existing.spoolDirExists() {
+				m.mu.Unlock()
+				existing.touchAccess()
+				existing.attachJob(jobID)
+				return existing, nil
+			}
+			// Backing spool dir or segment vanished externally: evict zombie
+			// from both maps and transparently create a fresh session.
+			if cur, ok := m.bySID[existing.sid]; ok && cur == existing {
+				delete(m.bySID, existing.sid)
+			}
+			zombie = existing
 		}
-		// Replace stale/errored entry.
+		// Replace stale/errored/zombie entry.
 		delete(m.byKey, key)
 	}
 
@@ -641,6 +759,9 @@ func (m *clipSessionManager) getOrStartSession(tgt resolvedBridgeTarget, start, 
 	dir := filepath.Join(m.bridge.spoolDir, dirName)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		m.mu.Unlock()
+		if zombie != nil {
+			m.evictSession(zombie)
+		}
 		return nil, fmt.Errorf("bridge hls: create session dir: %w", err)
 	}
 
@@ -679,6 +800,10 @@ func (m *clipSessionManager) getOrStartSession(tgt resolvedBridgeTarget, start, 
 	m.byKey[key] = sess
 	m.bySID[sid] = sess
 	m.mu.Unlock()
+
+	if zombie != nil {
+		m.evictSession(zombie)
+	}
 
 	go sess.runIngest(tgt)
 	return sess, nil
@@ -804,17 +929,9 @@ func (m *clipSessionManager) onDirEvicted(dirName string) {
 	sid := strings.TrimPrefix(dirName, "hls-")
 	m.mu.Lock()
 	s := m.bySID[sid]
-	if s != nil {
-		delete(m.bySID, sid)
-		if cur, ok := m.byKey[s.key]; ok && cur == s {
-			delete(m.byKey, s.key)
-		}
-	}
 	m.mu.Unlock()
 	if s != nil {
-		s.mu.Lock()
-		s.evicted = true
-		s.mu.Unlock()
+		m.evictSession(s)
 	}
 }
 
@@ -873,19 +990,25 @@ func (s *clipSession) runIngest(tgt resolvedBridgeTarget) {
 		_ = reader.Close()
 
 		if ingestErr == nil {
+			if !s.spoolDirExists() {
+				s.failIngest(os.ErrNotExist)
+				return
+			}
 			s.finishIngest()
 			return
 		}
 		if publishedAny {
 			// We already emitted valid segments and reached an error mid-stream:
-			// if we already buffered meaningful video (>0 segments) and were NOT
-			// preempted/canceled, close cleanly as ready so the viewer finishes
-			// watching buffered segments rather than crashing mid-playback!
+			// if we already buffered meaningful video (>0 segments), were NOT
+			// preempted/evicted/canceled, and our backing spool dir is still
+			// intact, close cleanly as ready so the viewer finishes watching
+			// buffered segments rather than crashing mid-playback!
 			s.mu.Lock()
 			wasPreempted := s.preempted
+			wasEvicted := s.evicted
 			segCount := len(s.segments)
 			s.mu.Unlock()
-			if !wasPreempted && segCount > 0 && s.ctx.Err() == nil {
+			if !wasPreempted && !wasEvicted && segCount > 0 && s.ctx.Err() == nil && s.spoolDirExists() {
 				s.finishIngest()
 				return
 			}
@@ -945,16 +1068,18 @@ func (s *clipSession) finishIngest() {
 func (s *clipSession) ingestFromReader(reader clipFrameReader) (publishedAny bool, err error) {
 	mux := fmp4.NewMuxer()
 	var (
-		curGOP         []dahua.MediaFrame
-		curGOPVideoCnt int
-		curGOPStartMs  int64
-		hasGOP         bool
-		leadSkipped    int
-		segIdx         int
-		bytesSinceEvic int64
-		cachedVPS      []byte
-		cachedSPS      []byte
-		cachedPPS      []byte
+		curGOP              []dahua.MediaFrame
+		curGOPVideoCnt      int
+		curGOPStartMs       int64
+		lastVideoPayload    []byte
+		lastRawVideoPayload []byte
+		hasGOP              bool
+		leadSkipped         int
+		segIdx              int
+		bytesSinceEvic      int64
+		cachedVPS           []byte
+		cachedSPS           []byte
+		cachedPPS           []byte
 	)
 
 	s.mu.Lock()
@@ -1089,6 +1214,7 @@ func (s *clipSession) ingestFromReader(reader clipFrameReader) (publishedAny boo
 				}
 				continue
 			}
+			rawLeadPayload := f.Payload
 			if !hasVideoParamSets(f) {
 				// Prepend any cached parameter sets received on an immediately preceding AU.
 				f = prependCachedParamSets(f, cachedVPS, cachedSPS, cachedPPS)
@@ -1104,6 +1230,8 @@ func (s *clipSession) ingestFromReader(reader clipFrameReader) (publishedAny boo
 			curGOP = append(curGOP[:0], f)
 			curGOPVideoCnt = 1
 			curGOPStartMs = f.TimestampMs
+			lastVideoPayload = f.Payload
+			lastRawVideoPayload = rawLeadPayload
 			continue
 		}
 
@@ -1111,6 +1239,26 @@ func (s *clipSession) ingestFromReader(reader clipFrameReader) (publishedAny boo
 		case dahua.FrameVideo:
 			if len(f.Payload) == 0 {
 				continue
+			}
+			// Guard against duplicate / back-to-back boundary IDRs with 0 P-frames
+			// between them (e.g. Imou IPC-SD emitting the exact same IDR twice at
+			// clip start 0.000s/0.040s and mid-clip .dav seams):
+			//  - Drop byte-for-byte identical back-to-back IDRs so we never flush a
+			//    1-frame 0.04s stub segment (which would also freeze init.mp4 as
+			//    video-only before AAC audio frames arrive!).
+			//  - Keep distinct back-to-back IDRs arriving <500ms after a 1-frame IDR
+			//    in the current GOP instead of emitting 40ms micro-segments.
+			if f.IsKeyframe && curGOPVideoCnt == 1 {
+				if bytes.Equal(lastVideoPayload, f.Payload) || bytes.Equal(lastRawVideoPayload, f.Payload) {
+					continue
+				}
+				if f.TimestampMs-curGOPStartMs < 500 {
+					curGOP = append(curGOP, f)
+					curGOPVideoCnt++
+					lastVideoPayload = f.Payload
+					lastRawVideoPayload = f.Payload
+					continue
+				}
 			}
 			isNewGOP := f.IsKeyframe && curGOPVideoCnt > 0 && (f.TimestampMs > curGOPStartMs || curGOPVideoCnt >= 5)
 			if isNewGOP || curGOPVideoCnt >= hlsMaxGOPFrames {
@@ -1120,9 +1268,13 @@ func (s *clipSession) ingestFromReader(reader clipFrameReader) (publishedAny boo
 				curGOP = append(curGOP[:0], f)
 				curGOPVideoCnt = 1
 				curGOPStartMs = f.TimestampMs
+				lastVideoPayload = f.Payload
+				lastRawVideoPayload = f.Payload
 			} else {
 				curGOP = append(curGOP, f)
 				curGOPVideoCnt++
+				lastVideoPayload = f.Payload
+				lastRawVideoPayload = f.Payload
 			}
 
 		case dahua.FrameAudio:
@@ -1283,6 +1435,10 @@ func (r *segFileReader) Close() {
 // from a ClipSession's cached .m4s segments via FaststartMP4Reader with exact
 // Content-Length, HTTP 206 Range support, zero ffmpeg, and zero /dev/shm copy.
 func (s *Server) serveClipFromSession(w http.ResponseWriter, r *http.Request, sess *clipSession, relStartSec, relEndSec float64, dlFilename string, isDownload bool) error {
+	if !sess.spoolDirExists() {
+		s.bridge.hls.evictSession(sess)
+		return os.ErrNotExist
+	}
 	unpin := sess.pinReader()
 	defer unpin()
 
@@ -1541,6 +1697,9 @@ func (s *Server) serveHLSSegmentByIdx(w http.ResponseWriter, r *http.Request, id
 
 	f, err := os.Open(filepath.Join(sess.dir, segMeta.filename))
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.bridge.hls.evictSession(sess)
+		}
 		writeErr(w, http.StatusNotFound, "segment file evicted")
 		return
 	}

@@ -1025,7 +1025,7 @@ func isDahuaCGIPermanentFail(err error) bool {
 }
 
 func shouldCacheDahuaDVRIPFailure(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
 	if strings.Contains(strings.ToLower(err.Error()), "no recording in range") {
@@ -1192,7 +1192,7 @@ func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.T
 				lanes = append(lanes, ingestLane{
 					name: "dahua-dvrip",
 					open: func(ctx context.Context) (clipFrameReader, error) {
-						return b.openDahuaDVRIPLane(ctx, d, tgt.Channel, start, end, clipDurMs, 12*time.Second, false)
+						return b.openDahuaDVRIPLane(ctx, d, tgt.Channel, start, end, clipDurMs, 6*time.Second, true)
 					},
 				})
 			}
@@ -1770,11 +1770,14 @@ func (b *nvrBridge) openDahuaDVRIPLane(
 	cacheFailOnZeroFrames bool,
 ) (clipFrameReader, error) {
 	if firstFrameTimeout <= 0 {
-		firstFrameTimeout = 12 * time.Second
+		firstFrameTimeout = 6 * time.Second
 	}
-	dialTimeout := firstFrameTimeout
-	if dialTimeout < 5*time.Second {
-		dialTimeout = 5 * time.Second
+	dialTimeout := firstFrameTimeout / 2
+	if dialTimeout < 2*time.Second {
+		dialTimeout = 2 * time.Second
+	}
+	if dialTimeout > 4*time.Second {
+		dialTimeout = 4 * time.Second
 	}
 	pipeCtx, cancel := context.WithCancel(b.s.proxyContextForDevice(ctx, d))
 	pr, pw := io.Pipe()

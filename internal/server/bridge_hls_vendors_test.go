@@ -1224,3 +1224,357 @@ func TestBridgeCamSDRecordingsNotBlockedByActiveHLSIngest(t *testing.T) {
 		t.Fatalf("stale-on-error response missing cached recording: %s", recStale.Body.String())
 	}
 }
+
+// TestBridgeHLSDuplicateBoundaryIDRsPreserveAudioAndFullGOP reproduces the
+// 77.88.204.31 Imou IPC-SD .dav boundary bug where an identical IDR keyframe is
+// emitted back-to-back at clip start (0.000s/0.040s) and mid-clip seams:
+//  1. Must drop duplicate back-to-back IDRs so seg_000 is a full GOP (not 0.04s)
+//     and mid-clip boundaries emit zero 40ms micro-segments.
+//  2. Must preserve AAC audio track in init.mp4 (not freeze video-only on stub).
+//  3. waitForInitialPlaylist must not release a <0.5s stub segment on grace expiry.
+func TestBridgeHLSDuplicateBoundaryIDRsPreserveAudioAndFullGOP(t *testing.T) {
+	h265Key := hlsMustB64(t, hlsTestH265KeyB64)
+	h265P := hlsMustB64(t, hlsTestH265PB64)
+	// Valid 16kHz mono AAC-LC ADTS frame (7B header + minimal payload).
+	adts := []byte{0xFF, 0xF1, 0x60, 0x40, 0x01, 0x3F, 0xFC, 0x21, 0x10}
+
+	cam := config.Device{
+		ID: "imou-asap-dup-idr", Name: "Camera02", Host: "192.168.1.31", Port: 37777,
+		Vendor: config.VendorDahua, Username: "admin", Password: "pw",
+	}
+	srv, key, _ := newTestBridgeServer(t, config.Device{}, cam, 2)
+
+	var stream []dahua.MediaFrame
+	// GOP #0: duplicate identical IDR at 0ms and 40ms, followed by AAC + 29 P-frames (2.0s @ 15fps).
+	stream = append(stream,
+		dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 0, Payload: append([]byte(nil), h265Key...)},
+		dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 40, Payload: append([]byte(nil), h265Key...)},
+		dahua.MediaFrame{Kind: dahua.FrameAudio, Codec: dahua.CodecAAC, TimestampMs: 64, SampleRate: 16000, Channels: 1, Payload: adts},
+	)
+	for i := 1; i <= 29; i++ {
+		ts := int64(40 + i*67)
+		stream = append(stream, dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: false, TimestampMs: ts, Payload: h265P})
+		if i%2 == 0 {
+			stream = append(stream, dahua.MediaFrame{Kind: dahua.FrameAudio, Codec: dahua.CodecAAC, TimestampMs: ts, SampleRate: 16000, Channels: 1, Payload: adts})
+		}
+	}
+	// GOP #1 (mid-clip .dav seam): duplicate identical IDR at 2050ms and 2117ms, then 29 P-frames.
+	stream = append(stream,
+		dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 2050, Payload: append([]byte(nil), h265Key...)},
+		dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 2117, Payload: append([]byte(nil), h265Key...)},
+		dahua.MediaFrame{Kind: dahua.FrameAudio, Codec: dahua.CodecAAC, TimestampMs: 2130, SampleRate: 16000, Channels: 1, Payload: adts},
+	)
+	for i := 1; i <= 29; i++ {
+		ts := int64(2117 + i*67)
+		stream = append(stream, dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: false, TimestampMs: ts, Payload: h265P})
+	}
+
+	srv.bridge.hlsIngestOverride = func(ctx context.Context, tgt resolvedBridgeTarget, start, end time.Time) (clipFrameReader, error) {
+		return &blockingTestFrameReader{frames: stream, holdAfter: -1}, nil
+	}
+
+	pl := doBridgeReq(srv, key, http.MethodGet,
+		"/api/v1/bridge/hls/playlist.m3u8?mid=camera02&file=v_nvr_2026-12-06T03-55-00_300.mp4", "")
+	if pl.Code != http.StatusOK {
+		t.Fatalf("playlist failed: status=%d body=%s", pl.Code, pl.Body.String())
+	}
+	sid := pl.Header().Get("X-Clip-Session")
+	sess := srv.bridge.hls.getBySID(sid)
+	if sess == nil {
+		t.Fatal("expected active session")
+	}
+	// Wait briefly for ingest to reach ready.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		sess.mu.Lock()
+		st := sess.state
+		sess.mu.Unlock()
+		if st == "ready" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	sess.mu.Lock()
+	segs := append([]clipSegMeta(nil), sess.segments...)
+	hasAudio := sess.initCfg.HasAudio
+	initBytes := append([]byte(nil), sess.initBytes...)
+	sess.mu.Unlock()
+
+	if len(segs) != 2 {
+		t.Fatalf("expected exactly 2 full GOP segments (0 stub segments), got %d: %+v", len(segs), segs)
+	}
+	if segs[0].durSec < 1.5 {
+		t.Fatalf("seg_000 duration = %.3fs, expected full ~2.0s GOP (not 0.04s stub)", segs[0].durSec)
+	}
+	if segs[1].durSec < 1.5 {
+		t.Fatalf("seg_001 duration = %.3fs, expected full ~2.0s GOP (not 0.04s mid-clip stub)", segs[1].durSec)
+	}
+	if !hasAudio || !bytes.Contains(initBytes, []byte("mp4a")) {
+		t.Fatalf("expected init.mp4 to preserve AAC audio track (HasAudio=%v, initLen=%d)", hasAudio, len(initBytes))
+	}
+
+	// Verify waitForInitialPlaylist refuses to release a sub-0.5s stub segment alone
+	// on grace-window expiry while still streaming!
+	sStub := &clipSession{
+		state:       "streaming",
+		segments:    []clipSegMeta{{idx: 0, durSec: 0.04}},
+		bufferedSec: 0.04,
+		firstSegAt:  time.Now().Add(-5 * time.Second), // already past 1500ms grace!
+	}
+	sStub.cond = sync.NewCond(&sStub.mu)
+	wCtx, wCancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer wCancel()
+	if err := sStub.waitForInitialPlaylist(wCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waitForInitialPlaylist must NOT release a 0.04s stub segment alone on grace expiry, got err=%v", err)
+	}
+}
+
+// TestBridgeHLSZombieSessionSelfHealsAfterSpoolDirRemoved reproduces the
+// Wave 3A Node #12 (77.88.201.237) zombie clipSession cache bug where external
+// removal of /dev/shm/kspcam-clips/hls-<sid> left byKey/bySID pointing at a
+// dead session whose playlist.m3u8 + init.mp4 kept returning HTTP 200 while
+// seg_000.m4s returned HTTP 404 forever.
+func TestBridgeHLSZombieSessionSelfHealsAfterSpoolDirRemoved(t *testing.T) {
+	h265Key := hlsMustB64(t, hlsTestH265KeyB64)
+	h265P := hlsMustB64(t, hlsTestH265PB64)
+
+	cam := config.Device{
+		ID: "imou-zombie-selfheal", Name: "Camera01", Host: "192.168.1.237", Port: 37777,
+		Vendor: config.VendorDahua, Username: "admin", Password: "pw",
+	}
+	srv, key, _ := newTestBridgeServer(t, config.Device{}, cam, 1)
+
+	makeStream := func() []dahua.MediaFrame {
+		var out []dahua.MediaFrame
+		// Two clean 2.0s GOPs so seg_000.m4s and seg_001.m4s both exist.
+		for g := 0; g < 2; g++ {
+			base := int64(g * 2000)
+			out = append(out, dahua.MediaFrame{
+				Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true,
+				TimestampMs: base, Payload: append([]byte(nil), h265Key...),
+			})
+			for i := 1; i < 30; i++ {
+				out = append(out, dahua.MediaFrame{
+					Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: false,
+					TimestampMs: base + int64(i*67), Payload: h265P,
+				})
+			}
+		}
+		return out
+	}
+
+	var ingestRuns atomic.Int32
+	srv.bridge.hlsIngestOverride = func(ctx context.Context, tgt resolvedBridgeTarget, start, end time.Time) (clipFrameReader, error) {
+		ingestRuns.Add(1)
+		return &blockingTestFrameReader{frames: makeStream(), holdAfter: -1}, nil
+	}
+
+	waitReady := func(sess *clipSession) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			sess.mu.Lock()
+			st := sess.state
+			segs := len(sess.segments)
+			sess.mu.Unlock()
+			if st == "ready" && segs >= 2 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("session %s did not reach ready with 2 segments in time", sess.sid)
+	}
+
+	clipQuery := "mid=camera01&file=v_nvr_2026-12-06T03-55-00_300.mp4"
+
+	// 1. Initial request creates sid1 and reaches ready cleanly.
+	pl1 := doBridgeReq(srv, key, http.MethodGet, "/api/v1/bridge/hls/playlist.m3u8?"+clipQuery, "")
+	if pl1.Code != http.StatusOK {
+		t.Fatalf("initial playlist failed: %d %s", pl1.Code, pl1.Body.String())
+	}
+	sid1 := pl1.Header().Get("X-Clip-Session")
+	sess1 := srv.bridge.hls.getBySID(sid1)
+	if sess1 == nil {
+		t.Fatalf("expected active session %q", sid1)
+	}
+	waitReady(sess1)
+
+	if seg := doBridgeReq(srv, key, http.MethodGet, "/api/v1/bridge/hls/seg_000.m4s?sid="+sid1+"&"+clipQuery, ""); seg.Code != http.StatusOK {
+		t.Fatalf("initial seg_000 failed: %d %s", seg.Code, seg.Body.String())
+	}
+
+	// 2. Simulate external tmpfs cleanup / rm -rf /dev/shm/kspcam-clips/* wiping sess1.dir.
+	if err := os.RemoveAll(sess1.dir); err != nil {
+		t.Fatalf("remove spool dir: %v", err)
+	}
+
+	// getByKey / getBySID must immediately detect the missing spool dir and evict the zombie.
+	if got := srv.bridge.hls.getByKey(sess1.key); got != nil {
+		t.Fatalf("getByKey returned zombie session %s after spool dir removal", got.sid)
+	}
+	if got := srv.bridge.hls.getBySID(sid1); got != nil {
+		t.Fatalf("getBySID returned zombie session %s after spool dir removal", got.sid)
+	}
+
+	// Subsequent playlist.m3u8 must self-heal transparently with a fresh sid2 != sid1.
+	pl2 := doBridgeReq(srv, key, http.MethodGet, "/api/v1/bridge/hls/playlist.m3u8?"+clipQuery, "")
+	if pl2.Code != http.StatusOK {
+		t.Fatalf("self-healed playlist failed: %d %s", pl2.Code, pl2.Body.String())
+	}
+	sid2 := pl2.Header().Get("X-Clip-Session")
+	if sid2 == "" || sid2 == sid1 {
+		t.Fatalf("expected fresh sid != %q after spool deletion, got %q", sid1, sid2)
+	}
+	sess2 := srv.bridge.hls.getBySID(sid2)
+	if sess2 == nil {
+		t.Fatalf("expected active fresh session %q", sid2)
+	}
+	waitReady(sess2)
+
+	if initRes := doBridgeReq(srv, key, http.MethodGet, "/api/v1/bridge/hls/init.mp4?sid="+sid2+"&"+clipQuery, ""); initRes.Code != http.StatusOK {
+		t.Fatalf("self-healed init.mp4 failed: %d %s", initRes.Code, initRes.Body.String())
+	}
+	if segRes := doBridgeReq(srv, key, http.MethodGet, "/api/v1/bridge/hls/seg_000.m4s?sid="+sid2+"&"+clipQuery, ""); segRes.Code != http.StatusOK {
+		t.Fatalf("self-healed seg_000.m4s failed: %d %s", segRes.Code, segRes.Body.String())
+	}
+
+	// 3. Delete sess2.dir and hit seg_000.m4s directly with stale sid2 + mid/file:
+	//    resolveOrEnsureHLSSession must evict sid2 and transparently start sid3 -> HTTP 200!
+	if err := os.RemoveAll(sess2.dir); err != nil {
+		t.Fatalf("remove sess2 spool dir: %v", err)
+	}
+	segHealed := doBridgeReq(srv, key, http.MethodGet, "/api/v1/bridge/hls/seg_000.m4s?sid="+sid2+"&"+clipQuery, "")
+	if segHealed.Code != http.StatusOK {
+		t.Fatalf("direct seg_000 with stale sid failed to self-heal: %d %s", segHealed.Code, segHealed.Body.String())
+	}
+	sid3 := segHealed.Header().Get("X-Clip-Session")
+	if sid3 == "" || sid3 == sid2 {
+		t.Fatalf("expected direct seg_000 self-heal to mint fresh sid != %q, got %q", sid2, sid3)
+	}
+	sess3 := srv.bridge.hls.getBySID(sid3)
+	if sess3 == nil {
+		t.Fatalf("expected active session %q", sid3)
+	}
+	waitReady(sess3)
+
+	// 4. Delete ONLY seg_001.m4s (leaving dir & seg_000.m4s intact):
+	//    serveHLSSegmentByIdx hits os.ErrNotExist on os.Open, returns 404 ONCE,
+	//    and MUST evict sess3 so the very next playlist.m3u8 self-heals to sid4!
+	if err := os.Remove(filepath.Join(sess3.dir, "seg_001.m4s")); err != nil {
+		t.Fatalf("remove seg_001.m4s: %v", err)
+	}
+	segMissing := doBridgeReq(srv, key, http.MethodGet, "/api/v1/bridge/hls/seg_001.m4s?sid="+sid3, "")
+	if segMissing.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when seg_001.m4s deleted directly, got %d", segMissing.Code)
+	}
+	if got := srv.bridge.hls.getBySID(sid3); got != nil {
+		t.Fatalf("serveHLSSegmentByIdx failed to evict session %s after os.ErrNotExist", sid3)
+	}
+
+	pl4 := doBridgeReq(srv, key, http.MethodGet, "/api/v1/bridge/hls/playlist.m3u8?"+clipQuery, "")
+	if pl4.Code != http.StatusOK {
+		t.Fatalf("post-404 self-healed playlist failed: %d %s", pl4.Code, pl4.Body.String())
+	}
+	sid4 := pl4.Header().Get("X-Clip-Session")
+	if sid4 == "" || sid4 == sid3 {
+		t.Fatalf("expected fresh sid != %q after seg_001 eviction, got %q", sid3, sid4)
+	}
+	sess4 := srv.bridge.hls.getBySID(sid4)
+	if sess4 == nil {
+		t.Fatalf("expected active session %q", sid4)
+	}
+	waitReady(sess4)
+
+	if seg4 := doBridgeReq(srv, key, http.MethodGet, "/api/v1/bridge/hls/seg_001.m4s?sid="+sid4+"&"+clipQuery, ""); seg4.Code != http.StatusOK {
+		t.Fatalf("rebuilt seg_001.m4s failed: %d %s", seg4.Code, seg4.Body.String())
+	}
+
+	// 5. findEnclosingSession (used by /clip.mp4 reuse) must also evict zombies cleanly.
+	if err := os.RemoveAll(sess4.dir); err != nil {
+		t.Fatalf("remove sess4 spool dir: %v", err)
+	}
+	if got, _, _, _ := srv.bridge.hls.findEnclosingSession(sess4.sourceID, sess4.channel, sess4.start, sess4.end); got != nil {
+		t.Fatalf("findEnclosingSession returned zombie session %s after spool dir removal", got.sid)
+	}
+	if got := srv.bridge.hls.getBySID(sid4); got != nil {
+		t.Fatalf("findEnclosingSession did not evict zombie session %s from bySID", sid4)
+	}
+
+	if runs := ingestRuns.Load(); runs < 4 {
+		t.Fatalf("expected at least 4 fresh ingest runs across self-heals, got %d", runs)
+	}
+}
+
+// TestBridgeHLSDahuaNVRDVRIPFailureCachedAcrossClips reproduces the Wave 3A
+// Node #15 (77.88.205.43 Konoha Premium, camera02) bug where buildIngestLanes
+// passed cacheFailOnZeroFrames=false into openDahuaDVRIPLane for !IsCamSD
+// targets, making markDahuaDVRIPFailed dead code and causing a 12s DVRIP
+// timeout on every clip and every seek.
+func TestBridgeHLSDahuaNVRDVRIPFailureCachedAcrossClips(t *testing.T) {
+	// Immediate-EOF TCP listener simulating a device whose DVRIP port rejects
+	// or closes without returning DHAV frames (fails fast without 6s wait).
+	eofLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer eofLn.Close()
+	go func() {
+		for {
+			c, err := eofLn.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	eofPort := eofLn.Addr().(*net.TCPAddr).Port
+
+	nvr := config.Device{
+		ID: "imou-misflagged-nvr", Name: "Camera02-NVR", Host: "127.0.0.1", Port: eofPort,
+		Vendor: config.VendorDahua, Username: "admin", Password: "pw", IsNVR: true,
+	}
+	srv, _, _ := newTestBridgeServer(t, nvr, config.Device{}, 1)
+	// Simulate dahua-cgi already failed & cached on clip #1 (as observed on 205.43).
+	srv.bridge.hostCaps.markDahuaCGIFailed(nvr.Host)
+
+	tgt := resolvedBridgeTarget{
+		Mid: "camera02", Source: nvr, Channel: 0, IsCamSD: false,
+	}
+	start := time.Now().Add(-5 * time.Minute)
+	end := time.Now()
+
+	// 1. Cold !IsCamSD target tries dahua-dvrip -> dahua-rtsp.
+	lanes1 := srv.bridge.buildIngestLanes(tgt, start, end)
+	if got := strings.Join(laneNames(lanes1), ","); got != "dahua-dvrip,dahua-rtsp" {
+		t.Fatalf("clip #1 lanes = %q, want dahua-dvrip,dahua-rtsp", got)
+	}
+
+	// 2. Context cancellation during DVRIP probe must NOT poison the cache.
+	if shouldCacheDahuaDVRIPFailure(context.Canceled) {
+		t.Fatal("shouldCacheDahuaDVRIPFailure must return false for context.Canceled")
+	}
+	cancelCtx, cancelFn := context.WithCancel(context.Background())
+	cancelFn()
+	if _, err := lanes1[0].open(cancelCtx); err == nil {
+		t.Fatal("expected canceled DVRIP open to fail")
+	}
+	if srv.bridge.hostCaps.isDahuaDVRIPFailed(nvr.Host) {
+		t.Fatal("canceled context must NOT cache dahuaDVRIPFailed")
+	}
+
+	// 3. Real 0-frame DVRIP failure via the actual buildIngestLanes closure MUST
+	//    mark hostCaps.isDahuaDVRIPFailed(host) == true so clip #2 / ?seek= skips
+	//    dahua-dvrip in 0ms and goes straight to dahua-rtsp!
+	if _, err := lanes1[0].open(context.Background()); err == nil {
+		t.Fatal("expected EOF DVRIP lane to fail with 0 frames")
+	}
+	if !srv.bridge.hostCaps.isDahuaDVRIPFailed(nvr.Host) {
+		t.Fatal("buildIngestLanes !IsCamSD dahua-dvrip failure did NOT set dahuaDVRIPFailed in hostCaps")
+	}
+
+	lanes2 := srv.bridge.buildIngestLanes(tgt, start.Add(150*time.Second), end)
+	if got := strings.Join(laneNames(lanes2), ","); got != "dahua-rtsp" {
+		t.Fatalf("clip #2 (?seek=150) lanes = %q, want dahua-rtsp (0ms skip of dahua-dvrip)", got)
+	}
+}
