@@ -418,14 +418,26 @@ func (d *DHAVDemuxer) unwrapTimestamp(epochSec uint32, ptsMs uint16) int64 {
 	}
 
 	var epDelta int64
-	if epochSec > 0 && d.lastEpoch > 0 {
+	hasEpoch := epochSec > 0 && d.lastEpoch > 0
+	if hasEpoch {
 		epDelta = int64(epochSec) - int64(d.lastEpoch)
 	}
 
+	frameStepMs := int64(40)
+	if d.fps >= 1 && d.fps <= 120 {
+		frameStepMs = int64(1000 / d.fps)
+		if frameStepMs < 1 {
+			frameStepMs = 1
+		}
+	}
+
 	switch {
-	case epDelta > 30 || epDelta < -30:
-		// Clock jump or long gap exceeding signed 16-bit ms range.
+	case epDelta > 30:
+		// Long recording gap exceeding signed 16-bit ms range.
 		d.unwrappedMs += epDelta * 1000
+	case epDelta < -30:
+		// Backward clock jump across file boundary: never step unwrappedMs backward.
+		d.unwrappedMs += frameStepMs
 	case !d.sawPTS16Over999 && epDelta > 0 && int(d.lastPTS16)-int(ptsMs) > 500:
 		// Firmware emitting 0..999 ms-within-second wrapping forward on second tick.
 		d.unwrappedMs += epDelta*1000 + int64(ptsMs) - int64(d.lastPTS16)
@@ -434,8 +446,22 @@ func (d *DHAVDemuxer) unwrapTimestamp(epochSec uint32, ptsMs uint16) int64 {
 		d.unwrappedMs += epDelta*1000 + int64(ptsMs) - int64(d.lastPTS16)
 	default:
 		// Standard Dahua 16-bit wrapping millisecond counter (0..65535) or
-		// small A/V interleave jitter without wrapping.
-		d.unwrappedMs += int64(int16(ptsMs - d.lastPTS16))
+		// small A/V interleave jitter without wrapping. Detect .dav file-boundary
+		// PTS counter resets (e.g. Imou/Dahua SD segments resetting ptsMs to 0
+		// while epochSec only advanced 0..30s) so multi-file clips stay strictly
+		// monotonic without -20s backward or +20s forward jumps.
+		ptsDelta := int64(int16(ptsMs - d.lastPTS16))
+		if hasEpoch && (ptsDelta-epDelta*1000 > 2500 || epDelta*1000-ptsDelta > 2500) {
+			step := epDelta * 1000
+			if step <= 0 {
+				step = frameStepMs
+			}
+			d.unwrappedMs += step
+		} else if !hasEpoch && (ptsDelta < -2500 || ptsDelta > 10000) {
+			d.unwrappedMs += frameStepMs
+		} else {
+			d.unwrappedMs += ptsDelta
+		}
 	}
 
 	d.lastPTS16 = ptsMs

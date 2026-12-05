@@ -425,8 +425,10 @@ func Open(ctx context.Context, d config.Device, timeout time.Duration) (Camera, 
 		// whole internal/hik config surface is reused. Neither constructor
 		// touches the network, so Open always succeeds (errors surface on first
 		// real call), matching hik.Dial.
+		cl := tiandy.New(d.Host, d.Username, d.Password, timeout)
+		cl.SetDialContext(rd.DialContext)
 		return &tiandyCamera{
-			client:  tiandy.New(d.Host, d.Username, d.Password, timeout),
+			client:  cl,
 			cfg:     &hikCamera{client: hik.NewWithClient(tiandy.NewISAPIClientWithDialer(d.Host, d.Username, d.Password, timeout, rd.DialContext), nil), device: d, timeout: timeout, globalProxy: globalCfg},
 			device:  d,
 			timeout: timeout,
@@ -1850,7 +1852,7 @@ func (t *tiandyCamera) Snapshot(ctx context.Context, channel, stream int) ([]byt
 // FindRecordings returns Tiandy's (synthetic) recording index for the window —
 // see tiandy.Client.FindRecordings for why it degrades.
 func (t *tiandyCamera) FindRecordings(ctx context.Context, channel int, start, end time.Time) ([]dahua.Recording, error) {
-	return t.client.FindRecordings(channel, start, end)
+	return t.client.FindRecordingsContext(ctx, channel, start, end)
 }
 
 // StreamPlayback streams a channel's [start,end] recording to w as a fragmented

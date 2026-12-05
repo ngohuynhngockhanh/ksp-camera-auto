@@ -3,6 +3,7 @@ package tiandy
 import (
 	"bytes"
 	"context"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -63,14 +64,39 @@ func TestXMLField(t *testing.T) {
 }
 
 func TestFindRecordingsSynthetic(t *testing.T) {
-	c := New("h", "u", "p", time.Second)
+	// 1. Reachable RTSP port (:554) returns synthetic recording span.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	c := New("192.168.1.222", "u", "p", time.Second)
+	var dialedAddr string
+	c.SetDialContext(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialedAddr = addr
+		var d net.Dialer
+		return d.DialContext(ctx, network, ln.Addr().String())
+	})
 
 	// A fully-past window yields exactly one segment spanning it.
 	start := time.Now().Add(-2 * time.Hour)
 	end := time.Now().Add(-1 * time.Hour)
-	recs, err := c.FindRecordings(3, start, end)
+	recs, err := c.FindRecordingsContext(context.Background(), 3, start, end)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if dialedAddr != "192.168.1.222:554" {
+		t.Fatalf("expected reachability probe to 192.168.1.222:554, got %q", dialedAddr)
 	}
 	if len(recs) != 1 {
 		t.Fatalf("want 1 recording, got %d", len(recs))
@@ -82,7 +108,7 @@ func TestFindRecordingsSynthetic(t *testing.T) {
 		t.Errorf("duration = %d, want 3600", recs[0].Duration)
 	}
 
-	// The window is echoed verbatim (no now-clamp — see FindRecordings): a
+	// The window is echoed verbatim (no now-clamp — see FindRecordingsContext): a
 	// 70-minute span yields a single 70-minute segment.
 	recs, err = c.FindRecordings(0, time.Now().Add(-10*time.Minute), time.Now().Add(time.Hour))
 	if err != nil {
@@ -92,10 +118,49 @@ func TestFindRecordingsSynthetic(t *testing.T) {
 		t.Errorf("window not echoed verbatim: %+v", recs)
 	}
 
-	// An empty/inverted window yields no segments.
-	recs, _ = c.FindRecordings(0, time.Now(), time.Now().Add(-time.Hour))
-	if len(recs) != 0 {
-		t.Errorf("want 0 recordings for inverted window, got %d", len(recs))
+	// An empty/inverted window yields no segments (without touching network).
+	recs, err = c.FindRecordings(0, time.Now(), time.Now().Add(-time.Hour))
+	if err != nil || len(recs) != 0 {
+		t.Errorf("want 0 recordings & nil err for inverted window, got %d err=%v", len(recs), err)
+	}
+
+	// 2. Unreachable/offline camera MUST return an error promptly (<2.5s)
+	//    instead of fabricating 288 ghost virtual clips!
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := closedLn.Addr().String()
+	_ = closedLn.Close()
+
+	cOff := New("192.168.1.222", "u", "p", 5*time.Second)
+	cOff.SetDialContext(func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, closedAddr)
+	})
+	t0 := time.Now()
+	recs, err = cOff.FindRecordingsContext(context.Background(), 0, start, end)
+	if err == nil {
+		t.Fatalf("expected error for offline Tiandy camera, got %d ghost recordings", len(recs))
+	}
+	if elapsed := time.Since(t0); elapsed > 2500*time.Millisecond {
+		t.Fatalf("offline Tiandy probe took %v, expected < 2.5s", elapsed)
+	}
+
+	// 3. Hanging/blackholed dial must respect the 2s rtspProbeTimeout cap.
+	cHang := New("192.168.1.222", "u", "p", 30*time.Second)
+	cHang.SetDialContext(func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	t1 := time.Now()
+	_, err = cHang.FindRecordingsContext(context.Background(), 0, start, end)
+	elapsedHang := time.Since(t1)
+	if err == nil {
+		t.Fatal("expected timeout error for hanging Tiandy dial")
+	}
+	if elapsedHang > 2500*time.Millisecond {
+		t.Fatalf("hanging Tiandy probe took %v, expected <= 2.5s", elapsedHang)
 	}
 }
 

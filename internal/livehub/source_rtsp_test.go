@@ -463,6 +463,25 @@ func TestRTPHeaderParsingAndRollover(t *testing.T) {
 			t.Fatalf("rollover step %d (ts=0x%08x): got %dms, want %dms", i, ts, got, wantMs[i])
 		}
 	}
+
+	// SD-card file boundary RTP timestamp resets (large backward reset to 0 or huge forward jump):
+	// must advance monotonically by 40ms instead of resetting to 0 or jumping hours forward.
+	u2 := newRTPTimestampUnwrapper(90000)
+	seamTS := []uint32{
+		900000,       // 0ms (t=10s)
+		903600,       // 40ms
+		0,            // backward reset >3s -> synthetic +40ms (80ms)
+		3600,         // normal +40ms -> 120ms
+		3600 + 20*90000, // huge +20s forward jump (>10s) -> synthetic +40ms (160ms)
+		3600 + 20*90000 + 3600, // normal +40ms -> 200ms
+	}
+	wantSeamMs := []int64{0, 40, 80, 120, 160, 200}
+	for i, ts := range seamTS {
+		got := u2.Update(ts)
+		if got != wantSeamMs[i] {
+			t.Fatalf("sd seam step %d (ts=%d): got %dms, want %dms", i, ts, got, wantSeamMs[i])
+		}
+	}
 }
 
 func TestDepacketizerCorruptAndTruncatedFU(t *testing.T) {

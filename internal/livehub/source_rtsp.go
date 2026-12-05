@@ -55,9 +55,11 @@ type RTSPOptions struct {
 	DialContext       func(ctx context.Context, network, addr string) (net.Conn, error) // optional custom TCP dialer (e.g. outbound proxy)
 
 	// Playback / VOD extensions (zero values preserve exact live-stream behavior):
-	AudioAACOnly      bool      // when true, ONLY SETUP audio track if codec is AAC (never SETUP PCMU/PCMA)
-	PlayScaleLadder   []float64 // ordered Scale candidates for PLAY (e.g. [16, 8, 4, 2, 1]); steps down on 453/455/501/400
-	PlayRateControlNo bool      // send "Rate-Control: no" on PLAY (primary if PlayScaleLadder is empty, or fallback before 1.0)
+	AudioAACOnly        bool      // when true, ONLY SETUP audio track if codec is AAC (never SETUP PCMU/PCMA)
+	PlayScaleLadder     []float64 // ordered Scale candidates for PLAY (e.g. [16, 8, 4, 2, 1]); steps down on 453/455/501/400
+	PlaySpeed           float64   // RFC 2326 §12.35 "Speed: X" delivery rate header (e.g. 4.0 for x-Accept-Dynamic-Rate: 1)
+	PlayRateControlNo   bool      // send "Rate-Control: no" on PLAY (primary if PlayScaleLadder is empty, or fallback before 1.0)
+	PlayNoPlainFallback bool      // when true, do not auto-fallback to plain 1.0 inside NewRTSPSource after accelerated PLAY rejection
 }
 
 // RTSPSource is a zero-dependency pure-Go TCP-interleaved RTSP/1.0 StreamSource
@@ -76,6 +78,7 @@ type RTSPSource struct {
 
 	audioAACOnly      bool
 	negotiatedScale   float64
+	negotiatedSpeed   float64
 	usedRateControlNo bool
 	scaleRejected453  bool
 	scaleRejectedPerm bool
@@ -156,7 +159,7 @@ func NewRTSPSource(ctx context.Context, rawURL string, opts RTSPOptions) (*RTSPS
 		dialFn = proxy.DialContextWithTimeoutFunc(dialTimeout)
 	}
 
-	plans := buildRTSPPlayPlans(opts.PlayScaleLadder, opts.PlayRateControlNo)
+	plans := buildRTSPPlayPlans(opts.PlayScaleLadder, opts.PlaySpeed, opts.PlayRateControlNo, opts.PlayNoPlainFallback)
 	hsDeadline := time.Now().Add(handshakeTimeout)
 
 	var (
@@ -198,6 +201,7 @@ func NewRTSPSource(ctx context.Context, rawURL string, opts RTSPOptions) (*RTSPS
 			teardownTimeout: teardownTimeout,
 			audioAACOnly:    opts.AudioAACOnly,
 			negotiatedScale: 1.0,
+			negotiatedSpeed: 1.0,
 			pktBuf:          make([]byte, 65536),
 			auth: &rtspAuthState{
 				user: parsed.user,
@@ -292,7 +296,15 @@ func (s *RTSPSource) UsedRateControlNo() bool { return s != nil && s.usedRateCon
 // ScaleRejected453 reports whether a higher Scale was transiently rejected with 453 Not Enough Bandwidth.
 func (s *RTSPSource) ScaleRejected453() bool { return s != nil && s.scaleRejected453 }
 
-// ScaleRejectedPermanent reports whether a higher Scale was rejected with 455/501/400/451/457.
+// NegotiatedSpeed returns the accepted RFC 2326 Speed delivery rate (1.0 when plain).
+func (s *RTSPSource) NegotiatedSpeed() float64 {
+	if s == nil || s.negotiatedSpeed <= 0 {
+		return 1.0
+	}
+	return s.negotiatedSpeed
+}
+
+// ScaleRejectedPermanent reports whether a higher Scale/Speed was rejected with 455/501/400/451/457.
 func (s *RTSPSource) ScaleRejectedPermanent() bool { return s != nil && s.scaleRejectedPerm }
 
 // HasAudio reports whether an audio RTP track was negotiated in SETUP.
@@ -300,41 +312,54 @@ func (s *RTSPSource) HasAudio() bool { return s != nil && s.hasAudio }
 
 type rtspPlayPlan struct {
 	scale         float64
+	speed         float64
 	rateControlNo bool
 }
 
-func buildRTSPPlayPlans(ladder []float64, rateControlNo bool) []rtspPlayPlan {
+func buildRTSPPlayPlans(ladder []float64, speed float64, rateControlNo, noPlainFallback bool) []rtspPlayPlan {
 	if len(ladder) == 0 {
-		if rateControlNo {
-			return []rtspPlayPlan{
-				{scale: 0, rateControlNo: true},
-				{scale: 0, rateControlNo: false},
-			}
+		var plans []rtspPlayPlan
+		if speed > 1.01 {
+			plans = append(plans, rtspPlayPlan{speed: speed})
 		}
-		return []rtspPlayPlan{{scale: 0, rateControlNo: false}}
+		if rateControlNo {
+			plans = append(plans, rtspPlayPlan{rateControlNo: true})
+		}
+		if len(plans) == 0 || !noPlainFallback {
+			plans = append(plans, rtspPlayPlan{})
+		}
+		return plans
 	}
-	plans := make([]rtspPlayPlan, 0, len(ladder)+2)
+	plans := make([]rtspPlayPlan, 0, len(ladder)+3)
+	addedSpeed := false
 	addedRC := false
 	addedPlain := false
 	for _, sc := range ladder {
 		if sc > 1.01 {
 			plans = append(plans, rtspPlayPlan{scale: sc})
 		} else {
+			if speed > 1.01 && !addedSpeed {
+				plans = append(plans, rtspPlayPlan{speed: speed})
+				addedSpeed = true
+			}
 			if rateControlNo && !addedRC {
-				plans = append(plans, rtspPlayPlan{scale: 0, rateControlNo: true})
+				plans = append(plans, rtspPlayPlan{rateControlNo: true})
 				addedRC = true
 			}
-			if !addedPlain {
-				plans = append(plans, rtspPlayPlan{scale: 0, rateControlNo: false})
+			if !noPlainFallback && !addedPlain {
+				plans = append(plans, rtspPlayPlan{})
 				addedPlain = true
 			}
 		}
 	}
-	if rateControlNo && !addedRC {
-		plans = append(plans, rtspPlayPlan{scale: 0, rateControlNo: true})
+	if speed > 1.01 && !addedSpeed {
+		plans = append(plans, rtspPlayPlan{speed: speed})
 	}
-	if !addedPlain {
-		plans = append(plans, rtspPlayPlan{scale: 0, rateControlNo: false})
+	if rateControlNo && !addedRC {
+		plans = append(plans, rtspPlayPlan{rateControlNo: true})
+	}
+	if len(plans) == 0 || (!noPlainFallback && !addedPlain) {
+		plans = append(plans, rtspPlayPlan{})
 	}
 	return plans
 }
@@ -497,6 +522,9 @@ func (s *RTSPSource) handshake(ctx context.Context, baseURI string, dialTimeout 
 		if plan.scale > 1.01 {
 			playHeaders["Scale"] = fmt.Sprintf("%.1f", plan.scale)
 		}
+		if plan.speed > 1.01 {
+			playHeaders["Speed"] = fmt.Sprintf("%.1f", plan.speed)
+		}
 		if plan.rateControlNo {
 			playHeaders["Rate-Control"] = "no"
 		}
@@ -516,6 +544,11 @@ func (s *RTSPSource) handshake(ctx context.Context, baseURI string, dialTimeout 
 			} else {
 				s.negotiatedScale = 1.0
 			}
+			if plan.speed > 1.01 {
+				s.negotiatedSpeed = plan.speed
+			} else {
+				s.negotiatedSpeed = 1.0
+			}
 			s.usedRateControlNo = plan.rateControlNo
 			if sessTimeout <= 0 {
 				sessTimeout = defaultRTSPSessionTimeout
@@ -529,7 +562,7 @@ func (s *RTSPSource) handshake(ctx context.Context, baseURI string, dialTimeout 
 		// cascade into 455 Method Not Valid In This State). Always return i+1 so the
 		// outer loop closes the invalidated socket and re-dials cleanly at the next
 		// ladder step (~25ms on LAN).
-		canStepDown := i+1 < len(plans) && (plan.scale > 1.01 || plan.rateControlNo)
+		canStepDown := i+1 < len(plans) && (plan.scale > 1.01 || plan.speed > 1.01 || plan.rateControlNo)
 		switch playResp.StatusCode {
 		case 453:
 			if canStepDown {

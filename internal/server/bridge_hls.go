@@ -25,12 +25,28 @@ import (
 
 const (
 	hlsMinWaitSegments     = 2
+	hlsMinInitialBufferSec = 2.0
 	hlsFirstSegGraceWindow = 1500 * time.Millisecond
 	hlsAbandonedIdleWindow = 4 * time.Second
 	hlsMaxGOPFrames        = 600
 	hlsMaxLeadFrames       = 900
 	hlsIngestTimeout       = 4 * time.Minute
+	hlsMaxIngestTimeout    = 22 * time.Minute
 )
+
+// clipIngestTimeout scales the ingest context deadline with clip duration so
+// 5-20 minute 1x RTSP clips (TVT, Tiandy, Raysharp, or 1x Hikvision fallback)
+// never time out prematurely at 4 minutes.
+func clipIngestTimeout(dur time.Duration) time.Duration {
+	t := dur + 90*time.Second
+	if t < hlsIngestTimeout {
+		return hlsIngestTimeout
+	}
+	if t > hlsMaxIngestTimeout {
+		return hlsMaxIngestTimeout
+	}
+	return t
+}
 
 type clipSegMeta struct {
 	idx      int
@@ -233,7 +249,7 @@ func (s *clipSession) waitForInitialPlaylist(ctx context.Context) error {
 			return ctx.Err()
 		}
 		n := len(s.segments)
-		if n >= hlsMinWaitSegments {
+		if n >= hlsMinWaitSegments || (n >= 1 && s.bufferedSec >= hlsMinInitialBufferSec) {
 			return nil
 		}
 		if n >= 1 {
@@ -628,7 +644,7 @@ func (m *clipSessionManager) getOrStartSession(tgt resolvedBridgeTarget, start, 
 		return nil, fmt.Errorf("bridge hls: create session dir: %w", err)
 	}
 
-	sCtx, sCancel := context.WithTimeout(context.Background(), hlsIngestTimeout)
+	sCtx, sCancel := context.WithTimeout(context.Background(), clipIngestTimeout(dur))
 	now := time.Now()
 	sess := &clipSession{
 		mgr:       m,

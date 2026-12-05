@@ -234,6 +234,13 @@ func (s *semReadCloser) Close() error {
 // (~5-8 MB/s). The caller MUST close the returned ReadCloser to release the
 // underlying HTTP connection and Dahua playback semaphore slot.
 func OpenDavCGI(ctx context.Context, host string, port int, user, pass string, channel int, start, end time.Time) (io.ReadCloser, error) {
+	return OpenDavCGIWithTimeouts(ctx, host, port, user, pass, channel, start, end, 5*time.Second, 12*time.Second)
+}
+
+// OpenDavCGIWithTimeouts is like OpenDavCGI with configurable TCP dial and HTTP
+// response header timeouts (e.g. tight 3s caps for Cam-SD cameras whose port 80
+// accepts TCP SYN/ACK then blackholes HTTP requests).
+func OpenDavCGIWithTimeouts(ctx context.Context, host string, port int, user, pass string, channel int, start, end time.Time, dialTimeout, headerTimeout time.Duration) (io.ReadCloser, error) {
 	select {
 	case playbackSem <- struct{}{}:
 	case <-ctx.Done():
@@ -241,11 +248,17 @@ func OpenDavCGI(ctx context.Context, host string, port int, user, pass string, c
 	}
 	release := func() { <-playbackSem }
 
+	if dialTimeout <= 0 {
+		dialTimeout = 5 * time.Second
+	}
+	if headerTimeout <= 0 {
+		headerTimeout = 12 * time.Second
+	}
 	httpPort := resolveCGIHTTPPort(port)
 	baseTransport := &http.Transport{
 		Proxy:                 nil,
-		DialContext:           proxy.DialContextWithTimeoutFunc(5 * time.Second),
-		ResponseHeaderTimeout: 12 * time.Second,
+		DialContext:           proxy.DialContextWithTimeoutFunc(dialTimeout),
+		ResponseHeaderTimeout: headerTimeout,
 		IdleConnTimeout:       15 * time.Second,
 	}
 	client := &http.Client{

@@ -96,17 +96,20 @@ type nvrBridge struct {
 	stopCh     chan struct{}
 	recGroup   bridgeSingleflight
 	clipGroup  bridgeSingleflight
-	recMu      sync.RWMutex
-	recCache   map[string]recCacheEntry
-	hostSemMu  sync.Mutex
-	hostSems   map[string]chan struct{}
-	activeMu   sync.Mutex
+	recMu             sync.RWMutex
+	recCache          map[string]recCacheEntry
+	recStaleCache     map[string]recCacheEntry
+	hostSemMu         sync.Mutex
+	hostSems          map[string]chan struct{}
+	recHostSems       map[string]chan struct{}
+	activeMu          sync.Mutex
 	activePins        map[string]int
 	rtspPortMu        sync.Mutex
 	rtspPorts         map[string]int
 	hostCaps          *hostCapsCache
 	hls               *clipSessionManager
 	hlsIngestOverride func(ctx context.Context, tgt resolvedBridgeTarget, start, end time.Time) (clipFrameReader, error)
+	recFetchOverride  func(ctx context.Context, tgt resolvedBridgeTarget, start, end time.Time) ([]dahua.Recording, error)
 }
 
 func detectSystemRAMMB() int64 {
@@ -171,10 +174,12 @@ func newNVRBridge(s *Server) *nvrBridge {
 		clipTTL:    time.Duration(ttlSec) * time.Second,
 		maxPerNVR:  maxPerNVR,
 		lowRAMBox:  lowRAM,
-		stopCh:     make(chan struct{}),
-		recCache:   make(map[string]recCacheEntry),
-		hostSems:   make(map[string]chan struct{}),
-		activePins: make(map[string]int),
+		stopCh:        make(chan struct{}),
+		recCache:      make(map[string]recCacheEntry),
+		recStaleCache: make(map[string]recCacheEntry),
+		hostSems:      make(map[string]chan struct{}),
+		recHostSems:   make(map[string]chan struct{}),
+		activePins:    make(map[string]int),
 		rtspPorts:  make(map[string]int),
 		hostCaps:   newHostCapsCache(),
 	}
@@ -380,6 +385,30 @@ func (b *nvrBridge) acquireHostSlot(ctx context.Context, host string, isCamSD bo
 		return func() { <-sem }, nil
 	case <-ctx.Done():
 		return nil, fmt.Errorf("bridge: waiting for NVR/Cam slot %s: %w", host, ctx.Err())
+	}
+}
+
+// acquireMetadataHostSlot serializes lightweight FindRecordings metadata queries
+// per device IP (cap = 1) independently of media-stream hostSems so active
+// 100-300s HLS/MP4 pulls on [Cam-SD] cameras NEVER deadlock /api/dashboard/state
+// or /api/v1/bridge/recordings.
+func (b *nvrBridge) acquireMetadataHostSlot(ctx context.Context, host string) (func(), error) {
+	b.hostSemMu.Lock()
+	if b.recHostSems == nil {
+		b.recHostSems = make(map[string]chan struct{})
+	}
+	sem, ok := b.recHostSems[host]
+	if !ok {
+		sem = make(chan struct{}, 1)
+		b.recHostSems[host] = sem
+	}
+	b.hostSemMu.Unlock()
+
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("bridge: waiting for metadata slot %s: %w", host, ctx.Err())
 	}
 }
 
@@ -620,6 +649,8 @@ func (b *nvrBridge) FlushRecordingsCache() {
 	b.recMu.Unlock()
 }
 
+const recStaleMaxAge = 15 * time.Minute
+
 func (b *nvrBridge) getRecordingsCached(ctx context.Context, tgt resolvedBridgeTarget, start, end time.Time, forceFresh bool) ([]dahua.Recording, error) {
 	// Historical Hybrid tail queries (ending >2m in the past) change at most once
 	// per 5-minute segment rollover: quantize to 300s buckets with a 3-minute RAM TTL
@@ -634,6 +665,7 @@ func (b *nvrBridge) getRecordingsCached(ctx context.Context, tgt resolvedBridgeT
 		ttl = 3 * time.Minute
 	}
 	cacheKey := fmt.Sprintf("%s|%d|%d|%d", tgt.Source.ID, tgt.Channel, start.Unix()/bucketSec, end.Unix()/bucketSec)
+	staleKey := fmt.Sprintf("%s|%d", tgt.Source.ID, tgt.Channel)
 	if !forceFresh {
 		b.recMu.RLock()
 		if ent, ok := b.recCache[cacheKey]; ok && time.Since(ent.fetchedAt) < ttl {
@@ -643,6 +675,17 @@ func (b *nvrBridge) getRecordingsCached(ctx context.Context, tgt resolvedBridgeT
 		b.recMu.RUnlock()
 	}
 
+	storeRec := func(list []dahua.Recording) {
+		now := time.Now()
+		b.recMu.Lock()
+		b.recCache[cacheKey] = recCacheEntry{fetchedAt: now, list: list}
+		if b.recStaleCache == nil {
+			b.recStaleCache = make(map[string]recCacheEntry)
+		}
+		b.recStaleCache[staleKey] = recCacheEntry{fetchedAt: now, list: list}
+		b.recMu.Unlock()
+	}
+
 	val, err := b.recGroup.Do(cacheKey, func() (any, error) {
 		to := b.s.reqTimeout(30)
 		if to < 30*time.Second {
@@ -650,20 +693,27 @@ func (b *nvrBridge) getRecordingsCached(ctx context.Context, tgt resolvedBridgeT
 		}
 		cctx, cancel := context.WithTimeout(b.s.proxyContextForDevice(context.Background(), tgt.Source), to)
 		defer cancel()
-		release, slotErr := b.acquireHostSlot(cctx, tgt.Source.Host, tgt.IsCamSD)
+		release, slotErr := b.acquireMetadataHostSlot(cctx, tgt.Source.Host)
 		if slotErr != nil {
 			return nil, slotErr
 		}
 		defer release()
+
+		if b.recFetchOverride != nil {
+			list, ferr := b.recFetchOverride(cctx, tgt, start, end)
+			if ferr != nil {
+				return nil, ferr
+			}
+			storeRec(list)
+			return list, nil
+		}
 
 		if tgt.Source.Vendor == config.VendorDahua && !tgt.IsCamSD {
 			cgiCtx, cgiCancel := context.WithTimeout(cctx, 12*time.Second)
 			cgiList, cgiErr := dahua.FindRecordingsCGI(cgiCtx, tgt.Source.Host, tgt.Source.Port, tgt.Source.Username, tgt.Source.Password, tgt.Channel, start, end)
 			cgiCancel()
 			if cgiErr == nil {
-				b.recMu.Lock()
-				b.recCache[cacheKey] = recCacheEntry{fetchedAt: time.Now(), list: cgiList}
-				b.recMu.Unlock()
+				storeRec(cgiList)
 				return cgiList, nil
 			}
 		}
@@ -681,12 +731,19 @@ func (b *nvrBridge) getRecordingsCached(ctx context.Context, tgt resolvedBridgeT
 		if err != nil {
 			return nil, err
 		}
-		b.recMu.Lock()
-		b.recCache[cacheKey] = recCacheEntry{fetchedAt: time.Now(), list: list}
-		b.recMu.Unlock()
+		storeRec(list)
 		return list, nil
 	})
 	if err != nil {
+		// Stale-on-error fallback: if a single-session camera refuses a concurrent
+		// metadata login while actively streaming playback, serve the most recent
+		// cached recording list (<15m) instead of returning 502/timeout.
+		b.recMu.RLock()
+		ent, ok := b.recStaleCache[staleKey]
+		b.recMu.RUnlock()
+		if ok && time.Since(ent.fetchedAt) < recStaleMaxAge {
+			return ent.list, nil
+		}
 		return nil, err
 	}
 	list, _ := val.([]dahua.Recording)
@@ -1518,10 +1575,12 @@ func (s *Server) handleBridgeClipMP4(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 3. Cold request: prefer pure-Go ClipSessionManager (16x adaptive RTSP /
-		//    streaming ISAPI / Hik8000 / Dahua CGI+DVRIP -> zero ffmpeg!) and keep
-		//    pullAndRemuxZeroCPU below as a safe fallback if pure-Go ingest fails.
-		if len(s.bridge.buildIngestLanes(tgt, start, end)) > 0 {
+		// 3. Cold request: prefer pure-Go ClipSessionManager for faster-than-realtime
+		//    vendors (Hikvision, Dahua, Xiongmai) or short clips (<=45s). For 1x-only
+		//    RTSP vendors (TVT, Tiandy, Raysharp) on long cold MP4 downloads, fall
+		//    straight to parallel pullAndRemuxZeroCPU (3x-10x faster) while step 2
+		//    above still reuses any already-open HLS ClipSession with zero re-pull!
+		if preferColdHLSSessionForMP4(tgt.Source.Vendor, end.Sub(start)) && len(s.bridge.buildIngestLanes(tgt, start, end)) > 0 {
 			if sess, err := s.bridge.hls.getOrStartSession(tgt, start, end, jobID); err == nil {
 				if werr := sess.waitForRange(r.Context(), 0, true); werr == nil {
 					if serr := s.serveClipFromSession(w, r, sess, 0, 0, dlFilename, isDownload); serr == nil {
@@ -1541,6 +1600,24 @@ func (s *Server) handleBridgeClipMP4(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.serveSpoolMP4File(w, r, builtFile, dlFilename, isDownload)
+}
+
+// preferColdHLSSessionForMP4 reports whether a cold /api/v1/bridge/clip.mp4
+// request (with no existing/enclosing ClipSession) should start a pure-Go
+// ClipSession instead of calling pullAndRemuxZeroCPU directly. Faster-than-
+// realtime vendors (Hikvision, Dahua, Xiongmai) and short clips (<=45s) benefit
+// from zero-ffmpeg pure-Go ingest; 1x-only RTSP vendors (TVT, Tiandy, Raysharp)
+// use parallel RTSP in pullAndRemuxZeroCPU on cold long MP4 downloads.
+func preferColdHLSSessionForMP4(vendor config.Vendor, dur time.Duration) bool {
+	if dur <= 45*time.Second {
+		return true
+	}
+	switch vendor {
+	case config.VendorHikvision, config.VendorDahua, config.VendorXiongmai:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) serveSpoolMP4File(w http.ResponseWriter, r *http.Request, spoolFile, dlFilename string, isDownload bool) {

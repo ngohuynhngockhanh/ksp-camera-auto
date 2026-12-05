@@ -3,13 +3,16 @@ package fmp4
 import (
 	"encoding/binary"
 	"errors"
+	"sort"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 )
 
 const (
-	aacFrameSamples uint32 = 1024
-	maxFrameDeltaMs int64  = 2000
+	aacFrameSamples   uint32 = 1024
+	minFrameDeltaMs   int64  = 15
+	maxNominalDeltaMs int64  = 250
+	maxFrameDeltaMs   int64  = 2000
 )
 
 // IndexedSample records the exact byte location and timing metadata of a single
@@ -127,9 +130,38 @@ func BuildGOPSegment(
 		return GOPSegment{}, errors.New("fmp4: BuildGOPSegment: GOP contains no decodable video samples")
 	}
 
-	// Compute per-sample video durations in 90 kHz ticks.
+	// Compute per-sample video durations in 90 kHz ticks. Seed nominalDur from
+	// the median healthy in-range delta (15..250ms, i.e. 4..66fps) across the
+	// GOP so neither omitted SPS FPS, nor burst/duplicate frames (+0/+1ms), nor
+	// occasional dropped-frame gaps (e.g. 200ms) can distort frame cadence or
+	// emit sub-frame micro-durations ("non monotonically increasing dts").
+	minAbsTicks := uint32(minFrameDeltaMs * 90)
+	maxNominalTicks := uint32(maxNominalDeltaMs * 90)
+	nominalDur := defaultVideoDurTicks
+	if nominalDur < minAbsTicks {
+		nominalDur = VideoTimescale / 25
+	}
+	if nominalDur > maxNominalTicks {
+		nominalDur = maxNominalTicks
+	}
+	healthyDeltas := make([]int, 0, len(vSamples))
+	for i := 0; i+1 < len(vSamples); i++ {
+		d := vSamples[i+1].ptsMs - vSamples[i].ptsMs
+		if d >= minFrameDeltaMs && d <= maxNominalDeltaMs {
+			healthyDeltas = append(healthyDeltas, int(d))
+		}
+	}
+	if len(healthyDeltas) > 0 {
+		sort.Ints(healthyDeltas)
+		nominalDur = uint32(healthyDeltas[len(healthyDeltas)/2] * 90)
+	}
+
+	minFloorTicks := nominalDur / 2
+	if minFloorTicks < minAbsTicks {
+		minFloorTicks = minAbsTicks
+	}
+
 	var videoDurSum uint64
-	lastGoodDur := defaultVideoDurTicks
 	for i := range vSamples {
 		var deltaMs int64
 		if i+1 < len(vSamples) {
@@ -137,10 +169,12 @@ func BuildGOPSegment(
 		} else if nextVideoPTSMs > 0 {
 			deltaMs = nextVideoPTSMs - vSamples[i].ptsMs
 		}
-		dur := lastGoodDur
-		if deltaMs > 0 && deltaMs <= maxFrameDeltaMs {
-			dur = uint32(deltaMs * 90)
-			lastGoodDur = dur
+		dur := nominalDur
+		if deltaMs >= minFrameDeltaMs && deltaMs <= maxFrameDeltaMs {
+			cand := uint32(deltaMs * 90)
+			if cand >= minFloorTicks {
+				dur = cand
+			}
 		}
 		if dur == 0 {
 			dur = defaultVideoDurTicks

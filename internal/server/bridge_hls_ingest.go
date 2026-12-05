@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
@@ -16,6 +19,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
 
 var errPureGoIngestUnsupported = errors.New("bridge hls: pure-Go ingest unsupported for vendor")
@@ -43,12 +47,31 @@ type hostCapEntry struct {
 	isapiFailedAt        time.Time
 	isapiTimeRangeFailed bool
 
+	preferHik8000At time.Time
+	preferHik8000   bool
+
 	scaleCapAt           time.Time
 	maxLosslessRTSPScale float64
 
 	portsAt       time.Time
 	rtspPort      int
 	devManagePort int
+
+	dahuaCGIFailedAt time.Time
+	dahuaCGIFailed   bool
+
+	dahuaDVRIPFailedAt time.Time
+	dahuaDVRIPFailed   bool
+
+	dahuaRTSPModeAt  time.Time
+	dahuaRTSPModeSet bool
+	dahuaRTSPMode    dahuaRTSPMode
+
+	dahuaDVRIPPortAt time.Time
+	dahuaDVRIPPort   int
+
+	tvtLocAt time.Time
+	tvtLoc   *time.Location
 }
 
 type hostCapsCache struct {
@@ -131,6 +154,174 @@ func (c *hostCapsCache) setPorts(host string, rtspPort, devManagePort int) {
 	e.rtspPort = rtspPort
 	e.devManagePort = devManagePort
 	e.portsAt = time.Now()
+}
+
+func (c *hostCapsCache) isPreferHik8000(host string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e := c.entries[host]
+	if e == nil || !e.preferHik8000 {
+		return false
+	}
+	return time.Since(e.preferHik8000At) < hostCapsTTL
+}
+
+func (c *hostCapsCache) markPreferHik8000(host string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[host]
+	if e == nil {
+		e = &hostCapEntry{}
+		c.entries[host] = e
+	}
+	e.preferHik8000 = true
+	e.preferHik8000At = time.Now()
+}
+
+func (c *hostCapsCache) isDahuaCGIFailed(host string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e := c.entries[host]
+	if e == nil || !e.dahuaCGIFailed {
+		return false
+	}
+	return time.Since(e.dahuaCGIFailedAt) < hostCapsTTL
+}
+
+func (c *hostCapsCache) markDahuaCGIFailed(host string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[host]
+	if e == nil {
+		e = &hostCapEntry{}
+		c.entries[host] = e
+	}
+	e.dahuaCGIFailed = true
+	e.dahuaCGIFailedAt = time.Now()
+}
+
+func (c *hostCapsCache) isDahuaDVRIPFailed(host string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e := c.entries[host]
+	if e == nil || !e.dahuaDVRIPFailed {
+		return false
+	}
+	return time.Since(e.dahuaDVRIPFailedAt) < hostCapsTTL
+}
+
+func (c *hostCapsCache) markDahuaDVRIPFailed(host string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[host]
+	if e == nil {
+		e = &hostCapEntry{}
+		c.entries[host] = e
+	}
+	e.dahuaDVRIPFailed = true
+	e.dahuaDVRIPFailedAt = time.Now()
+}
+
+type dahuaRTSPMode struct {
+	kind  string  // "scale", "speed", "rc", "plain"
+	value float64 // e.g. 8.0, 4.0, 2.0 for scale/speed
+}
+
+func (c *hostCapsCache) getDahuaRTSPMode(host string) (dahuaRTSPMode, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e := c.entries[host]
+	if e == nil || !e.dahuaRTSPModeSet || time.Since(e.dahuaRTSPModeAt) >= hostCapsTTL {
+		return dahuaRTSPMode{}, false
+	}
+	return e.dahuaRTSPMode, true
+}
+
+func (c *hostCapsCache) setDahuaRTSPMode(host string, m dahuaRTSPMode) {
+	if m.kind == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[host]
+	if e == nil {
+		e = &hostCapEntry{}
+		c.entries[host] = e
+	}
+	e.dahuaRTSPMode = m
+	e.dahuaRTSPModeSet = true
+	e.dahuaRTSPModeAt = time.Now()
+}
+
+func (c *hostCapsCache) getDahuaDVRIPPort(host string) int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e := c.entries[host]
+	if e == nil || e.dahuaDVRIPPort <= 0 || time.Since(e.dahuaDVRIPPortAt) >= hostCapsTTL {
+		return 0
+	}
+	return e.dahuaDVRIPPort
+}
+
+func (c *hostCapsCache) setDahuaDVRIPPort(host string, port int) {
+	if port <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[host]
+	if e == nil {
+		e = &hostCapEntry{}
+		c.entries[host] = e
+	}
+	e.dahuaDVRIPPort = port
+	e.dahuaDVRIPPortAt = time.Now()
+}
+
+func (c *hostCapsCache) getTVTLocation(host string) (*time.Location, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e := c.entries[host]
+	if e == nil || e.tvtLoc == nil || time.Since(e.tvtLocAt) >= hostCapsTTL {
+		return nil, false
+	}
+	return e.tvtLoc, true
+}
+
+func (c *hostCapsCache) setTVTLocation(host string, loc *time.Location) {
+	if loc == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[host]
+	if e == nil {
+		e = &hostCapEntry{}
+		c.entries[host] = e
+	}
+	e.tvtLoc = loc
+	e.tvtLocAt = time.Now()
+}
+
+func (b *nvrBridge) resolveTVTTimezone(ctx context.Context, d config.Device) *time.Location {
+	if b.hostCaps != nil {
+		if loc, ok := b.hostCaps.getTVTLocation(d.Host); ok {
+			return loc
+		}
+	}
+	tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cl := tvt.New(d.Host, d.Port, d.Username, d.Password, 4*time.Second)
+	cl.SetDialContext(b.s.dialContextForDevice(d, 4*time.Second))
+	defer cl.Close()
+	loc := cl.GetNVRTimezoneLocation(tctx)
+	if loc == nil {
+		return time.Local
+	}
+	if b.hostCaps != nil {
+		b.hostCaps.setTVTLocation(d.Host, loc)
+	}
+	return loc
 }
 
 func (b *nvrBridge) resolveHikPorts(ctx context.Context, d config.Device) (rtspPort, devManagePort int) {
@@ -234,7 +425,11 @@ func (r *mpegPSFrameReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, er
 
 		stopCancel := context.AfterFunc(ctx, func() { _ = r.Close() })
 		n, readErr := r.rc.Read(r.readBuf)
-		stopCancel()
+		stopped := stopCancel()
+		if !stopped && ctx.Err() != nil {
+			_ = r.Close()
+			return dahua.MediaFrame{}, ctx.Err()
+		}
 
 		if n > 0 {
 			chunk := r.readBuf[:n]
@@ -374,7 +569,11 @@ func (r *dhavFrameReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, erro
 
 		stopCancel := context.AfterFunc(ctx, func() { _ = r.Close() })
 		n, readErr := r.rc.Read(r.readBuf)
-		stopCancel()
+		stopped := stopCancel()
+		if !stopped && ctx.Err() != nil {
+			_ = r.Close()
+			return dahua.MediaFrame{}, ctx.Err()
+		}
 
 		if n > 0 {
 			frames, derr := r.demux.Feed(r.readBuf[:n])
@@ -429,8 +628,9 @@ func (r *hik8000FrameReader) Close() error {
 func (r *hik8000FrameReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, error) {
 	f, err := r.src.ReadFrame(ctx)
 	if err != nil {
-		if errors.Is(err, io.EOF) {
+		if errors.Is(err, io.EOF) || (errors.Is(err, hik8000.ErrPlaybackTruncated) && r.hasFirstVideo) {
 			_ = r.Close()
+			return dahua.MediaFrame{}, io.EOF
 		}
 		return dahua.MediaFrame{}, err
 	}
@@ -632,7 +832,7 @@ func (b *nvrBridge) openHikAdaptiveRTSP(ctx context.Context, d config.Device, rt
 		// with zero added latency. On older firmware that enters I-frame-only
 		// trick play (>=3 consecutive IDRs with 0 P-frames or effective FPS < 5),
 		// record lower maxLosslessRTSPScale and cleanly restart at 2.0 -> 1.0!
-		probeBuf, hitEOF, trickPlay, probeErr := probeRTSPCadence(ctx, reader)
+		probeBuf, hitEOF, trickPlay, _, probeErr := probeRTSPCadence(ctx, reader, false)
 		if probeErr != nil {
 			_ = reader.Close()
 			return nil, probeErr
@@ -654,13 +854,20 @@ func (b *nvrBridge) openHikAdaptiveRTSP(ctx context.Context, d config.Device, rt
 	return nil, fmt.Errorf("bridge hls: hikvision adaptive RTSP exhausted cadence retries")
 }
 
-func probeRTSPCadence(ctx context.Context, r *rtspPlaybackFrameReader) (buf []dahua.MediaFrame, hitEOF bool, trickPlay bool, err error) {
+func probeRTSPCadence(ctx context.Context, r *rtspPlaybackFrameReader, checkSpeed bool) (buf []dahua.MediaFrame, hitEOF bool, trickPlay bool, slowIgnored bool, err error) {
 	const (
-		approvePFrames    = 5
-		maxProbeFrames    = 120
+		approvePFrames    = 3
+		maxProbeFrames    = 180
 		maxTrickPlayIDRs  = 3
 		minHealthyFPS     = 5.0
+		maxKeyOnlyDeltaMs = 1500
+		speedMinMediaSec  = 0.90
+		speedMinWallSec   = 0.75
+		speedMinRatio     = 1.45
 	)
+	probeCtx, probeCancel := context.WithTimeout(ctx, 8*time.Second)
+	defer probeCancel()
+
 	var (
 		idrsSeen          int
 		pFramesTotal      int
@@ -669,19 +876,22 @@ func probeRTSPCadence(ctx context.Context, r *rtspPlaybackFrameReader) (buf []da
 		videoFrames       int
 		hasFirstVideo     bool
 		firstVideoMs      int64
+		firstVideoWall    time.Time
 		lastVideoMs       int64
+		hasPrevKey        bool
+		prevKeyMs         int64
 	)
 
 	for len(buf) < maxProbeFrames {
-		f, rerr := r.ReadFrame(ctx)
+		f, rerr := r.ReadFrame(probeCtx)
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
 				if videoFrames == 0 {
-					return nil, true, false, fmt.Errorf("rtsp playback ended with 0 video frames")
+					return nil, true, false, false, fmt.Errorf("rtsp playback ended with 0 video frames")
 				}
-				return buf, true, false, nil
+				return buf, true, false, false, nil
 			}
-			return nil, false, false, rerr
+			return nil, false, false, false, rerr
 		}
 		buf = append(buf, f)
 
@@ -692,18 +902,28 @@ func probeRTSPCadence(ctx context.Context, r *rtspPlaybackFrameReader) (buf []da
 		if !hasFirstVideo {
 			hasFirstVideo = true
 			firstVideoMs = f.TimestampMs
+			firstVideoWall = time.Now()
 		}
 		lastVideoMs = f.TimestampMs
 		elapsedSec := float64(lastVideoMs-firstVideoMs) / 1000.0
 
 		if f.IsKeyframe {
-			if idrsSeen > 0 {
+			if hasPrevKey {
+				keyDeltaMs := f.TimestampMs - prevKeyMs
 				if pFramesInCurGOP == 0 {
+					// Two consecutive keyframes separated by >= 1.5s with ZERO
+					// P-frames in between is unambiguously I-frame-only trick play
+					// (e.g. Imou IPC-SD sending 1 IDR every 5-6s under Rate-Control: no).
+					if keyDeltaMs >= maxKeyOnlyDeltaMs {
+						return nil, false, true, false, nil
+					}
 					consecKeyOnlyGOPs++
 				} else {
 					consecKeyOnlyGOPs = 0
 				}
 			}
+			hasPrevKey = true
+			prevKeyMs = f.TimestampMs
 			idrsSeen++
 			pFramesInCurGOP = 0
 
@@ -711,30 +931,150 @@ func probeRTSPCadence(ctx context.Context, r *rtspPlaybackFrameReader) (buf []da
 				// 3+ consecutive IDRs with 0 P-frames between them: check FPS to
 				// avoid false positives on true all-I-frame cameras (>=5 fps).
 				if elapsedSec <= 0 || float64(videoFrames)/elapsedSec < minHealthyFPS {
-					return nil, false, true, nil
+					return nil, false, true, false, nil
 				}
 			}
 			if idrsSeen >= maxTrickPlayIDRs && elapsedSec >= 2.0 {
 				if float64(videoFrames)/elapsedSec < minHealthyFPS {
-					return nil, false, true, nil
+					return nil, false, true, false, nil
 				}
-				// Survived 3 GOPs with healthy FPS -> approved!
-				return buf, false, false, nil
+				if !checkSpeed {
+					return buf, false, false, false, nil
+				}
 			}
 		} else {
 			pFramesTotal++
 			pFramesInCurGOP++
 			if pFramesTotal >= approvePFrames {
-				if elapsedSec < 0.5 || float64(videoFrames)/elapsedSec >= minHealthyFPS {
-					return buf, false, false, nil
+				healthyFPS := elapsedSec < 0.5 || float64(videoFrames)/elapsedSec >= minHealthyFPS
+				if !checkSpeed {
+					if healthyFPS {
+						return buf, false, false, false, nil
+					}
+				} else if healthyFPS {
+					wallSec := time.Since(firstVideoWall).Seconds()
+					if elapsedSec >= speedMinMediaSec {
+						if wallSec < 0.05 || elapsedSec/wallSec >= speedMinRatio {
+							return buf, false, false, false, nil
+						}
+						return buf, false, false, true, nil
+					}
+					if wallSec >= speedMinWallSec {
+						if elapsedSec/wallSec < speedMinRatio {
+							return buf, false, false, true, nil
+						}
+					}
 				}
 			}
 		}
 	}
-	return buf, false, false, nil
+	if checkSpeed && hasFirstVideo {
+		elapsedSec := float64(lastVideoMs-firstVideoMs) / 1000.0
+		wallSec := time.Since(firstVideoWall).Seconds()
+		if wallSec >= speedMinWallSec && elapsedSec/wallSec < speedMinRatio {
+			return buf, false, false, true, nil
+		}
+	}
+	return buf, false, false, false, nil
 }
 
 // --- Vendor Ingest Lane Builder ---
+
+func isHikHTTPTransportUnreachable(ctx context.Context, err error) bool {
+	if err == nil || (ctx != nil && ctx.Err() != nil) {
+		return false
+	}
+	if errors.Is(err, isapi.ErrUnauthorized) {
+		return false
+	}
+	var he *isapi.HTTPStatusError
+	if errors.As(err, &he) {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	return false
+}
+
+func isDahuaCGIPermanentFail(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	s := err.Error()
+	for _, code := range []string{"HTTP 400", "HTTP 403", "HTTP 404", "HTTP 405", "HTTP 501"} {
+		if strings.Contains(s, code) {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldCacheDahuaDVRIPFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "no recording in range") {
+		return false
+	}
+	return true
+}
+
+func (b *nvrBridge) openHikISAPIDownloadLane(ctx context.Context, d config.Device, hikCh int, start, end time.Time, clipDurMs int64, dialTimeout time.Duration, markClosedAsHik8000 bool) (clipFrameReader, error) {
+	httpPort := d.Port
+	if httpPort <= 0 {
+		httpPort = 80
+	}
+	cl := isapi.NewWithDialer(d.Host, httpPort, false, d.Username, d.Password, dialTimeout, b.s.dialContextForDevice(d, dialTimeout))
+	rc, err := cl.OpenDownloadTimeRange(ctx, d.Host, httpPort, hikCh*100+1, start, end)
+	if err != nil {
+		var he *isapi.HTTPStatusError
+		if errors.As(err, &he) {
+			switch he.StatusCode {
+			case 400, 403, 404, 405, 501:
+				if b.hostCaps != nil {
+					b.hostCaps.markISAPITimeRangeFailed(d.Host)
+				}
+			}
+		} else if markClosedAsHik8000 && b.hostCaps != nil && isHikHTTPTransportUnreachable(ctx, err) {
+			b.hostCaps.markPreferHik8000(d.Host)
+		}
+		return nil, err
+	}
+	return newMPEGPSFrameReader(rc, uint8(hikCh), clipDurMs, "isapi-download"), nil
+}
+
+func (b *nvrBridge) openDahuaCGILane(ctx context.Context, d config.Device, channel int, start, end time.Time, clipDurMs int64, isCamSD bool) (clipFrameReader, error) {
+	dialTimeout, headerTimeout := 5*time.Second, 8*time.Second
+	if isCamSD {
+		// Imou / Dahua standalone IPCs frequently accept TCP SYN/ACK on :80 then
+		// blackhole GET requests; cap both dial and header waits to 3s and cache
+		// failures for 30m so subsequent clips pay 0ms.
+		dialTimeout, headerTimeout = 3*time.Second, 3*time.Second
+	}
+	rc, err := dahua.OpenDavCGIWithTimeouts(b.s.proxyContextForDevice(ctx, d), d.Host, d.Port, d.Username, d.Password, channel, start, end, dialTimeout, headerTimeout)
+	if err != nil {
+		if b.hostCaps != nil && ctx.Err() == nil && isDahuaCGIPermanentFail(err) {
+			b.hostCaps.markDahuaCGIFailed(d.Host)
+		}
+		return nil, err
+	}
+	return newDHAVFrameReader(rc, nil, clipDurMs, "dahua-cgi"), nil
+}
 
 func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.Time) []ingestLane {
 	d := tgt.Source
@@ -758,25 +1098,48 @@ func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.T
 		hikCh := tgt.Channel + 1
 		var lanes []ingestLane
 
-		// Standalone [Cam-SD] or Port 8000/8443 devices (e.g. EZVIZ CS-H6c):
-		// prioritize pure-Go Binary SDK (Lane C) first, then RTSP (Lane B).
-		if tgt.IsCamSD || d.Port == 8000 || d.Port == 8443 {
-			lanes = append(lanes, ingestLane{
+		// Explicit Port 8000/8443 devices (e.g. EZVIZ CS-H6c): go directly to pure-Go
+		// Binary SDK (GetFileByTime, ~8x) without touching closed port 80 or broken RTSP.
+		if d.Port == hik8000.DefaultPort || d.Port == hik8000.DefaultTLSPort {
+			return []ingestLane{{
 				name: "hik8000",
 				open: func(ctx context.Context) (clipFrameReader, error) {
 					return b.openHik8000CameraLane(ctx, tgt, start, end, clipDurMs)
 				},
-			})
-			if d.Port != 8000 && d.Port != 8443 {
+			}}
+		}
+
+		// Standalone [Cam-SD] Hikvision/EZVIZ configured with HTTP port (e.g. :80):
+		//  - If hostCaps already learned HTTP port is closed/unreachable, jump straight
+		//    to Port 8000 SDK (0ms hang on closed port 80!).
+		//  - Otherwise try fast-dial ISAPI download (3s connect cap), then direct Port 8000
+		//    SDK (protects Shinobi live RTSP on single-slot Cam-SD), then adaptive RTSP.
+		if tgt.IsCamSD {
+			preferSDK := b.hostCaps != nil && b.hostCaps.isPreferHik8000(d.Host)
+			if !preferSDK && (b.hostCaps == nil || !b.hostCaps.isISAPITimeRangeFailed(d.Host)) {
 				lanes = append(lanes, ingestLane{
-					name: "hik-rtsp",
+					name: "isapi-download",
 					open: func(ctx context.Context) (clipFrameReader, error) {
-						rtspPort, _ := b.resolveHikPorts(ctx, d)
-						u := buildHikRTSPURL(d.Host, rtspPort, d.Username, d.Password, hikCh, start, end)
-						return b.openHikAdaptiveRTSP(ctx, d, u, durSec)
+						return b.openHikISAPIDownloadLane(ctx, d, hikCh, start, end, clipDurMs, 3*time.Second, true)
 					},
 				})
 			}
+			lanes = append(lanes, ingestLane{
+				name: "hik8000",
+				open: func(ctx context.Context) (clipFrameReader, error) {
+					sdkTgt := tgt
+					sdkTgt.Source.Port = hik8000.DefaultPort
+					return b.openHik8000CameraLane(ctx, sdkTgt, start, end, clipDurMs)
+				},
+			})
+			lanes = append(lanes, ingestLane{
+				name: "hik-rtsp",
+				open: func(ctx context.Context) (clipFrameReader, error) {
+					rtspPort, _ := b.resolveHikPorts(ctx, d)
+					u := buildHikRTSPURL(d.Host, rtspPort, d.Username, d.Password, hikCh, start, end)
+					return b.openHikAdaptiveRTSP(ctx, d, u, durSec)
+				},
+			})
 			return lanes
 		}
 
@@ -786,25 +1149,7 @@ func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.T
 			lanes = append(lanes, ingestLane{
 				name: "isapi-download",
 				open: func(ctx context.Context) (clipFrameReader, error) {
-					httpPort := d.Port
-					if httpPort <= 0 {
-						httpPort = 80
-					}
-					cl := isapi.NewWithDialer(d.Host, httpPort, false, d.Username, d.Password, 15*time.Second, b.s.dialContextForDevice(d, 15*time.Second))
-					rc, err := cl.OpenDownloadTimeRange(ctx, d.Host, httpPort, hikCh*100+1, start, end)
-					if err != nil {
-						var he *isapi.HTTPStatusError
-						if errors.As(err, &he) {
-							switch he.StatusCode {
-							case 400, 403, 404, 405, 501:
-								if b.hostCaps != nil {
-									b.hostCaps.markISAPITimeRangeFailed(d.Host)
-								}
-							}
-						}
-						return nil, err
-					}
-					return newMPEGPSFrameReader(rc, uint8(hikCh), clipDurMs, "isapi-download"), nil
+					return b.openHikISAPIDownloadLane(ctx, d, hikCh, start, end, clipDurMs, 15*time.Second, false)
 				},
 			})
 		}
@@ -827,7 +1172,7 @@ func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.T
 				if devPort <= 0 {
 					devPort = hik8000.DefaultPort
 				}
-				return b.openHik8000DirectLane(ctx, d, devPort, hikCh, start, end, clipDurMs)
+				return b.openHik8000DirectLane(ctx, d, devPort, tgt.Channel, start, end, clipDurMs)
 			},
 		})
 		return lanes
@@ -835,50 +1180,50 @@ func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.T
 	case config.VendorDahua:
 		var lanes []ingestLane
 		if !tgt.IsCamSD {
-			lanes = append(lanes,
-				ingestLane{
+			if b.hostCaps == nil || !b.hostCaps.isDahuaCGIFailed(d.Host) {
+				lanes = append(lanes, ingestLane{
 					name: "dahua-cgi",
 					open: func(ctx context.Context) (clipFrameReader, error) {
-						rc, err := dahua.OpenDavCGI(b.s.proxyContextForDevice(ctx, d), d.Host, d.Port, d.Username, d.Password, tgt.Channel, start, end)
-						if err != nil {
-							return nil, err
-						}
-						return newDHAVFrameReader(rc, nil, clipDurMs, "dahua-cgi"), nil
+						return b.openDahuaCGILane(ctx, d, tgt.Channel, start, end, clipDurMs, false)
 					},
-				},
-				ingestLane{
+				})
+			}
+			if b.hostCaps == nil || !b.hostCaps.isDahuaDVRIPFailed(d.Host) {
+				lanes = append(lanes, ingestLane{
 					name: "dahua-dvrip",
 					open: func(ctx context.Context) (clipFrameReader, error) {
-						return b.openDahuaDVRIPLane(ctx, d, tgt.Channel, start, end, clipDurMs)
+						return b.openDahuaDVRIPLane(ctx, d, tgt.Channel, start, end, clipDurMs, 12*time.Second, false)
 					},
-				},
-			)
+				})
+			}
 		}
+		// Standalone Dahua/Imou [Cam-SD]: go straight to cadence-checked RTSP
+		// (Rate-Control: no -> Scale 8x/4x/2x -> plain 1x) because DVRIP 0xbb on
+		// Imou/Dahua IPC-SD frequently drops/truncates mid-clip or burns 5s timing
+		// out; fall back to fast-timeout dahua-cgi (3s cap) only if RTSP fails.
 		lanes = append(lanes, ingestLane{
 			name: "dahua-rtsp",
 			open: func(ctx context.Context) (clipFrameReader, error) {
-				u := buildDahuaRTSPURL(d.Host, d.Username, d.Password, tgt.Channel, start, end)
-				src, err := livehub.NewRTSPSource(ctx, u, livehub.RTSPOptions{
-					DialTimeout:       8 * time.Second,
-					HandshakeTimeout:  10 * time.Second,
-					ReadTimeout:       12 * time.Second,
-					AudioAACOnly:      true,
-					PlayRateControlNo: true,
-					DialContext:       b.s.dialContextForDevice(d, 8*time.Second),
-				})
-				if err != nil {
-					return nil, err
-				}
-				tr := "rtsp-1x"
-				sp := 1.0
-				if src.UsedRateControlNo() {
-					tr = "rtsp-fast"
-					sp = 7.0
-				}
-				return newRTSPPlaybackFrameReader(src, durSec, tr, sp), nil
+				return b.openChainedDahuaRTSPLane(ctx, d, tgt.Channel, start, end, durSec, tgt.IsCamSD)
 			},
 		})
+		if tgt.IsCamSD && (b.hostCaps == nil || !b.hostCaps.isDahuaCGIFailed(d.Host)) {
+			lanes = append(lanes, ingestLane{
+				name: "dahua-cgi",
+				open: func(ctx context.Context) (clipFrameReader, error) {
+					return b.openDahuaCGILane(ctx, d, tgt.Channel, start, end, clipDurMs, true)
+				},
+			})
+		}
 		return lanes
+
+	case config.VendorXiongmai:
+		return []ingestLane{{
+			name: "xiongmai-stream",
+			open: func(ctx context.Context) (clipFrameReader, error) {
+				return b.openXiongmaiFrameLane(ctx, d, tgt.Channel, start, end, clipDurMs)
+			},
+		}}
 
 	case config.VendorTiandy:
 		return []ingestLane{{
@@ -902,7 +1247,8 @@ func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.T
 		return []ingestLane{{
 			name: "tvt-rtsp",
 			open: func(ctx context.Context) (clipFrameReader, error) {
-				u := tvt.BuildRTSPPlaybackURL(d.Host, tvt.DefaultRTSPPort, d.Username, d.Password, tgt.Channel, start, end, time.Local)
+				loc := b.resolveTVTTimezone(ctx, d)
+				u := tvt.BuildRTSPPlaybackURL(d.Host, tvt.DefaultRTSPPort, d.Username, d.Password, tgt.Channel, start, end, loc)
 				return b.openPlainRTSPLane(ctx, d, u, durSec)
 			},
 		}}
@@ -917,7 +1263,7 @@ func buildTiandyRTSPPlaybackURL(host, user, pass string, channel0Based int, star
 	u := url.URL{
 		Scheme: "rtsp",
 		User:   url.UserPassword(user, pass),
-		Host:   fmt.Sprintf("%s:554", host),
+		Host:   net.JoinHostPort(host, "554"),
 		Path:   "/cam/playback",
 	}
 	u.RawQuery = fmt.Sprintf("channel=%d&starttime=%s&endtime=%s", channel0Based+1, start.Format(f), end.Format(f))
@@ -936,6 +1282,391 @@ func (b *nvrBridge) openPlainRTSPLane(ctx context.Context, d config.Device, rtsp
 		return nil, err
 	}
 	return newRTSPPlaybackFrameReader(src, durSec, "rtsp-1x", 1.0), nil
+}
+
+// chainedDahuaRTSPReader wraps Dahua/Imou RTSP playback (Rate-Control: no) and
+// transparently opens continuation sessions whenever a camera terminates early
+// at an onboard SD-card segment seam (e.g., 1-3 min Imou/Dahua .dav files) or
+// hits Dahua's ~30-60s fast-session drop timeout, stitching continuous monotonic
+// TimestampMs across boundaries.
+type chainedDahuaRTSPReader struct {
+	openSeg          func(ctx context.Context, segStart, segEnd time.Time) (*rtspPlaybackFrameReader, error)
+	clipStart        time.Time
+	clipEnd          time.Time
+	lastSegStart     time.Time
+	clipDurSec       float64
+	mu               sync.Mutex
+	cur              *rtspPlaybackFrameReader
+	prefetched       []dahua.MediaFrame
+	prefetchedEOF    bool
+	transport        string
+	speedX           float64
+	segCount         int
+	hasFirstVideo    bool
+	lastVideoMs      int64
+	frameStepMs      int64
+	segHasFirstVideo bool
+	segFirstVideoMs  int64
+	segBaseOffsetMs  int64
+	reachedEnd       bool
+	closeOnce        sync.Once
+}
+
+const maxDahuaRTSPContinuations = 8
+
+func newChainedDahuaRTSPReader(
+	first *rtspPlaybackFrameReader,
+	clipStart, clipEnd time.Time,
+	clipDurSec float64,
+	openSeg func(ctx context.Context, segStart, segEnd time.Time) (*rtspPlaybackFrameReader, error),
+) *chainedDahuaRTSPReader {
+	return newChainedDahuaRTSPReaderWithPrefetch(first, nil, false, clipStart, clipEnd, clipDurSec, openSeg)
+}
+
+func newChainedDahuaRTSPReaderWithPrefetch(
+	first *rtspPlaybackFrameReader,
+	prefetched []dahua.MediaFrame,
+	prefetchedEOF bool,
+	clipStart, clipEnd time.Time,
+	clipDurSec float64,
+	openSeg func(ctx context.Context, segStart, segEnd time.Time) (*rtspPlaybackFrameReader, error),
+) *chainedDahuaRTSPReader {
+	return &chainedDahuaRTSPReader{
+		openSeg:       openSeg,
+		clipStart:     clipStart,
+		clipEnd:       clipEnd,
+		lastSegStart:  clipStart,
+		clipDurSec:    clipDurSec,
+		cur:           first,
+		prefetched:    prefetched,
+		prefetchedEOF: prefetchedEOF,
+		transport:     first.Transport(),
+		speedX:        first.SpeedX(),
+		frameStepMs:   40,
+		segCount:      1,
+	}
+}
+
+func (r *chainedDahuaRTSPReader) Transport() string { return r.transport }
+func (r *chainedDahuaRTSPReader) SpeedX() float64   { return r.speedX }
+
+func (r *chainedDahuaRTSPReader) Close() error {
+	var err error
+	r.closeOnce.Do(func() {
+		r.mu.Lock()
+		cur := r.cur
+		r.cur = nil
+		r.mu.Unlock()
+		if cur != nil {
+			err = cur.Close()
+		}
+	})
+	return err
+}
+
+func (r *chainedDahuaRTSPReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, error) {
+	for {
+		r.mu.Lock()
+		cur := r.cur
+		r.mu.Unlock()
+		if r.reachedEnd || (cur == nil && len(r.prefetched) == 0 && !r.prefetchedEOF) {
+			return dahua.MediaFrame{}, io.EOF
+		}
+
+		var (
+			f   dahua.MediaFrame
+			err error
+		)
+		if len(r.prefetched) > 0 {
+			f = r.prefetched[0]
+			r.prefetched = r.prefetched[1:]
+		} else if r.prefetchedEOF {
+			r.prefetchedEOF = false
+			err = io.EOF
+		} else {
+			f, err = cur.ReadFrame(ctx)
+		}
+		if err == nil {
+			if f.Kind == dahua.FrameVideo {
+				if !r.segHasFirstVideo {
+					r.segHasFirstVideo = true
+					r.segFirstVideoMs = f.TimestampMs
+				}
+				relMs := f.TimestampMs - r.segFirstVideoMs
+				if relMs < 0 {
+					relMs = 0
+				}
+				outMs := r.segBaseOffsetMs + relMs
+				if r.hasFirstVideo {
+					step := r.frameStepMs
+					if step < 33 || step > 100 {
+						step = 40
+					}
+					delta := outMs - r.lastVideoMs
+					if delta < step/2 {
+						// Burst/duplicate RTP timestamp: advance by observed frameStepMs
+						// instead of +1ms so fMP4/MP4 never emits 1ms micro-durations.
+						outMs = r.lastVideoMs + step
+					} else if delta >= 20 && delta <= 200 {
+						obs := delta
+						if obs < 33 {
+							obs = 33
+						} else if obs > 100 {
+							obs = 100
+						}
+						r.frameStepMs = obs
+					}
+				}
+				r.hasFirstVideo = true
+				r.lastVideoMs = outMs
+				f.TimestampMs = outMs
+				if r.clipDurSec > 1.0 && float64(outMs)/1000.0 >= r.clipDurSec-0.25 {
+					r.reachedEnd = true
+					if cur != nil {
+						_ = cur.Close()
+					}
+				}
+			} else if r.segHasFirstVideo {
+				relMs := f.TimestampMs - r.segFirstVideoMs
+				if relMs < 0 {
+					relMs = 0
+				}
+				f.TimestampMs = r.segBaseOffsetMs + relMs
+			} else {
+				f.TimestampMs = r.segBaseOffsetMs
+			}
+			return f, nil
+		}
+
+		if ctx.Err() != nil {
+			if cur != nil {
+				_ = cur.Close()
+			}
+			return dahua.MediaFrame{}, ctx.Err()
+		}
+
+		emittedSec := float64(r.lastVideoMs) / 1000.0
+		canContinue := r.hasFirstVideo && r.segHasFirstVideo && r.segCount < maxDahuaRTSPContinuations &&
+			r.clipDurSec > 2.0 && emittedSec < r.clipDurSec-1.0
+		if cur != nil {
+			_ = cur.Close()
+		}
+		r.mu.Lock()
+		if r.cur == cur {
+			r.cur = nil
+		}
+		r.mu.Unlock()
+
+		if !canContinue {
+			if r.hasFirstVideo {
+				r.reachedEnd = true
+				return dahua.MediaFrame{}, io.EOF
+			}
+			return dahua.MediaFrame{}, err
+		}
+
+		nextStart := r.clipStart.Add(time.Duration(r.lastVideoMs) * time.Millisecond).Truncate(time.Second)
+		if !nextStart.After(r.lastSegStart) {
+			nextStart = r.lastSegStart.Add(time.Second)
+		}
+		if !nextStart.Before(r.clipEnd.Add(-1000 * time.Millisecond)) {
+			r.reachedEnd = true
+			return dahua.MediaFrame{}, io.EOF
+		}
+
+		nextCur, oerr := r.openSeg(ctx, nextStart, r.clipEnd)
+		if oerr != nil {
+			// Already emitted valid video frames: finish cleanly with buffered portion.
+			r.reachedEnd = true
+			return dahua.MediaFrame{}, io.EOF
+		}
+		r.segCount++
+		r.lastSegStart = nextStart
+		r.mu.Lock()
+		r.cur = nextCur
+		r.mu.Unlock()
+		step := r.frameStepMs
+		if step < 33 || step > 100 {
+			step = 40
+		}
+		r.segBaseOffsetMs = r.lastVideoMs + step
+		r.segHasFirstVideo = false
+		r.segFirstVideoMs = 0
+	}
+}
+
+func (b *nvrBridge) openChainedDahuaRTSPLane(ctx context.Context, d config.Device, channel int, start, end time.Time, durSec float64, isCamSD bool) (clipFrameReader, error) {
+	urlForSeg := func(segStart, segEnd time.Time) string {
+		return buildDahuaRTSPURL(d.Host, d.Username, d.Password, channel, segStart, segEnd)
+	}
+	return b.openChainedDahuaRTSPWithURL(ctx, d, urlForSeg, start, end, durSec, isCamSD)
+}
+
+func (b *nvrBridge) openChainedDahuaRTSPWithURL(
+	ctx context.Context,
+	d config.Device,
+	urlForSeg func(segStart, segEnd time.Time) string,
+	start, end time.Time,
+	durSec float64,
+	isCamSD bool,
+) (clipFrameReader, error) {
+	dialFn := b.s.dialContextForDevice(d, 8*time.Second)
+
+	openMode := func(sctx context.Context, segStart, segEnd time.Time, m dahuaRTSPMode, allowPlainFallback bool) (*rtspPlaybackFrameReader, dahuaRTSPMode, error) {
+		opts := livehub.RTSPOptions{
+			DialTimeout:         8 * time.Second,
+			HandshakeTimeout:    10 * time.Second,
+			ReadTimeout:         12 * time.Second,
+			AudioAACOnly:        true,
+			PlayNoPlainFallback: !allowPlainFallback,
+			DialContext:         dialFn,
+		}
+		switch m.kind {
+		case "scale":
+			opts.PlayScaleLadder = []float64{m.value}
+		case "speed":
+			opts.PlaySpeed = m.value
+		case "rc":
+			opts.PlayRateControlNo = true
+		}
+		src, err := livehub.NewRTSPSource(sctx, urlForSeg(segStart, segEnd), opts)
+		if err != nil {
+			return nil, dahuaRTSPMode{}, err
+		}
+		eff := dahuaRTSPMode{kind: "plain"}
+		tr := "rtsp-1x"
+		sp := 1.0
+		if src.UsedRateControlNo() {
+			eff = dahuaRTSPMode{kind: "rc"}
+			tr = "rtsp-fast"
+			sp = 7.0
+		} else if ns := src.NegotiatedSpeed(); ns > 1.01 {
+			eff = dahuaRTSPMode{kind: "speed", value: ns}
+			tr = fmt.Sprintf("rtsp-speed-%.0fx", ns)
+			sp = ns
+		} else if ns := src.NegotiatedScale(); ns > 1.01 {
+			eff = dahuaRTSPMode{kind: "scale", value: ns}
+			tr = fmt.Sprintf("rtsp-%.0fx", ns)
+			sp = ns
+		}
+		segDur := segEnd.Sub(segStart).Seconds()
+		if segDur <= 0 {
+			segDur = 1.0
+		}
+		return newRTSPPlaybackFrameReader(src, segDur, tr, sp), eff, nil
+	}
+
+	makeContOpener := func(m dahuaRTSPMode) func(context.Context, time.Time, time.Time) (*rtspPlaybackFrameReader, error) {
+		return func(sctx context.Context, segStart, segEnd time.Time) (*rtspPlaybackFrameReader, error) {
+			r, _, err := openMode(sctx, segStart, segEnd, m, true)
+			return r, err
+		}
+	}
+
+	// Fast-path: reuse cached per-host winning Dahua/Imou RTSP mode (30m TTL)
+	// with 0ms wasted probing on clip #2..N!
+	if b.hostCaps != nil {
+		if cached, ok := b.hostCaps.getDahuaRTSPMode(d.Host); ok {
+			r, eff, err := openMode(ctx, start, end, cached, true)
+			if err == nil {
+				return newChainedDahuaRTSPReader(r, start, end, durSec, makeContOpener(eff)), nil
+			}
+			// Cached mode failed handshake -> fall through to full probe below.
+		}
+	}
+
+	// Ordered adaptive probe sequence:
+	//  - Cam-SD starts at Scale: 4.0 (proven 3x+ lossless on Imou; skips ignored/
+	//    slideshow 8.0), then Scale: 2.0 (only if 4.0 was rejected/slideshow),
+	//    then RFC 2326 Speed: 4.0 (for x-Accept-Dynamic-Rate: 1 IPCs that ignore
+	//    Scale), then Rate-Control: no, then plain 1x.
+	//  - NVR tries Scale: 8.0 first before 4.0.
+	// Every accelerated mode runs probeRTSPCadence(..., checkSpeed=true) to reject
+	// BOTH I-frame-only slideshows AND silently-ignored headers pacing <1.45x!
+	var candidates []dahuaRTSPMode
+	if !isCamSD {
+		candidates = append(candidates, dahuaRTSPMode{kind: "scale", value: 8.0})
+	}
+	candidates = append(candidates,
+		dahuaRTSPMode{kind: "scale", value: 4.0},
+		dahuaRTSPMode{kind: "scale", value: 2.0},
+		dahuaRTSPMode{kind: "speed", value: 4.0},
+		dahuaRTSPMode{kind: "rc"},
+		dahuaRTSPMode{kind: "plain"},
+	)
+
+	var lastErr error
+	skipScale2 := false
+	for idx, cand := range candidates {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if skipScale2 && cand.kind == "scale" && cand.value <= 2.01 {
+			continue
+		}
+		isLastPlain := cand.kind == "plain"
+		first, eff, err := openMode(ctx, start, end, cand, isLastPlain)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if eff.kind == "plain" {
+			if b.hostCaps != nil {
+				b.hostCaps.setDahuaRTSPMode(d.Host, eff)
+			}
+			return newChainedDahuaRTSPReader(first, start, end, durSec, makeContOpener(eff)), nil
+		}
+
+		probeBuf, hitEOF, trickPlay, slowIgnored, probeErr := probeRTSPCadence(ctx, first, true)
+		if probeErr != nil {
+			_ = first.Close()
+			lastErr = probeErr
+			continue
+		}
+		if !trickPlay && !slowIgnored {
+			// Verified lossless AND genuinely accelerated (>=1.45x)!
+			if b.hostCaps != nil {
+				b.hostCaps.setDahuaRTSPMode(d.Host, eff)
+			}
+			return newChainedDahuaRTSPReaderWithPrefetch(first, probeBuf, hitEOF, start, end, durSec, makeContOpener(eff)), nil
+		}
+		if slowIgnored && !trickPlay {
+			// Camera returned 200 OK with lossless I+P frames, but silently ignored
+			// the fast header and paced at ~1.0x realtime.
+			if cand.kind == "scale" && cand.value <= 4.01 {
+				// No point testing Scale: 2.0 when Scale: 4.0 was silently ignored.
+				skipScale2 = true
+			}
+			// Check if any accelerated candidate remains after idx; if only "plain"
+			// remains, KEEP this already-open lossless 1x session (zero wasted GOP!)
+			// and cache "plain" for future clips!
+			hasMoreFast := false
+			for j := idx + 1; j < len(candidates); j++ {
+				if candidates[j].kind == "plain" {
+					continue
+				}
+				if skipScale2 && candidates[j].kind == "scale" && candidates[j].value <= 2.01 {
+					continue
+				}
+				hasMoreFast = true
+				break
+			}
+			if !hasMoreFast {
+				plainMode := dahuaRTSPMode{kind: "plain"}
+				if b.hostCaps != nil {
+					b.hostCaps.setDahuaRTSPMode(d.Host, plainMode)
+				}
+				first.transport = "rtsp-1x"
+				first.speedX = 1.0
+				return newChainedDahuaRTSPReaderWithPrefetch(first, probeBuf, hitEOF, start, end, durSec, makeContOpener(plainMode)), nil
+			}
+		}
+		_ = first.Close()
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("bridge hls: dahua adaptive RTSP exhausted cadence retries")
 }
 
 func (b *nvrBridge) openHik8000CameraLane(ctx context.Context, tgt resolvedBridgeTarget, start, end time.Time, clipDurMs int64) (clipFrameReader, error) {
@@ -961,11 +1692,27 @@ func (b *nvrBridge) openHik8000CameraLane(ctx context.Context, tgt resolvedBridg
 	}, nil
 }
 
-func (b *nvrBridge) openHik8000DirectLane(ctx context.Context, d config.Device, port, hikCh int, start, end time.Time, clipDurMs int64) (clipFrameReader, error) {
+func resolveHik8000Channel(info hik8000.DeviceInfo, ch0 int) int {
+	if ch0 < 0 {
+		ch0 = 0
+	}
+	if info.AnalogChanNum == 0 && info.IPChanNum > 0 && info.StartDChan > 0 {
+		return int(info.StartDChan) + ch0
+	}
+	if info.StartChan > 0 {
+		return int(info.StartChan) + ch0
+	}
+	return ch0 + 1
+}
+
+func (b *nvrBridge) openHik8000DirectLane(ctx context.Context, d config.Device, port, ch0 int, start, end time.Time, clipDurMs int64) (clipFrameReader, error) {
 	dialFn := b.s.dialContextForDevice(d, 10*time.Second)
 	cli, err := hik8000.Dial(ctx, hik8000.Options{
 		Host:     d.Host,
 		Port:     port,
+		TLSPort:  hik8000.DefaultTLSPort,
+		UseTLS:   port == hik8000.DefaultTLSPort,
+		AutoTLS:  true,
 		Username: d.Username,
 		Password: d.Password,
 		Timeout:  10 * time.Second,
@@ -974,6 +1721,7 @@ func (b *nvrBridge) openHik8000DirectLane(ctx context.Context, d config.Device, 
 	if err != nil {
 		return nil, err
 	}
+	hikCh := resolveHik8000Channel(cli.DeviceInfo(), ch0)
 	sess, err := cli.OpenPlaybackByTime(ctx, hikCh, start, end, hik8000.PlaybackOptions{
 		Download:     true,
 		StreamSecret: d.Password,
@@ -989,19 +1737,197 @@ func (b *nvrBridge) openHik8000DirectLane(ctx context.Context, d config.Device, 
 	}, nil
 }
 
-func (b *nvrBridge) openDahuaDVRIPLane(ctx context.Context, d config.Device, channel int, start, end time.Time, clipDurMs int64) (clipFrameReader, error) {
+type countingPipeWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingPipeWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func (b *nvrBridge) resolveDahuaDVRIPPort(d config.Device) int {
+	if b.hostCaps != nil {
+		if cached := b.hostCaps.getDahuaDVRIPPort(d.Host); cached > 0 {
+			return cached
+		}
+	}
+	if d.Port <= 0 || d.Port == 80 || d.Port == 443 || d.Port == 554 {
+		return 37777
+	}
+	return d.Port
+}
+
+func (b *nvrBridge) openDahuaDVRIPLane(
+	ctx context.Context,
+	d config.Device,
+	channel int,
+	start, end time.Time,
+	clipDurMs int64,
+	firstFrameTimeout time.Duration,
+	cacheFailOnZeroFrames bool,
+) (clipFrameReader, error) {
+	if firstFrameTimeout <= 0 {
+		firstFrameTimeout = 12 * time.Second
+	}
+	dialTimeout := firstFrameTimeout
+	if dialTimeout < 5*time.Second {
+		dialTimeout = 5 * time.Second
+	}
 	pipeCtx, cancel := context.WithCancel(b.s.proxyContextForDevice(ctx, d))
 	pr, pw := io.Pipe()
-	opts := b.s.dahuaDialOptions(d, 15*time.Second)
+	opts := b.s.dahuaDialOptions(d, dialTimeout)
+	dvripPort := b.resolveDahuaDVRIPPort(d)
 	go func() {
-		err := dahua.StreamDavWithOptions(pipeCtx, pw, d.Host, d.Port, d.Username, d.Password, channel, start, end, opts)
+		cw := &countingPipeWriter{w: pw}
+		err := dahua.StreamDavWithOptions(pipeCtx, cw, d.Host, dvripPort, d.Username, d.Password, channel, start, end, opts)
+		if err != nil && cw.n == 0 && dvripPort != 8888 && errors.Is(err, dahua.ErrDialUnreachable) && pipeCtx.Err() == nil {
+			// KBVision OEM NVRs configured on HTTP :80 or default :37777 often serve DVRIP on :8888.
+			cw2 := &countingPipeWriter{w: pw}
+			err2 := dahua.StreamDavWithOptions(pipeCtx, cw2, d.Host, 8888, d.Username, d.Password, channel, start, end, opts)
+			if err2 == nil || cw2.n > 0 {
+				if b.hostCaps != nil {
+					b.hostCaps.setDahuaDVRIPPort(d.Host, 8888)
+				}
+				err = err2
+			}
+		}
 		if err != nil {
 			_ = pw.CloseWithError(err)
 			return
 		}
 		_ = pw.Close()
 	}()
-	return newDHAVFrameReader(pr, cancel, clipDurMs, "dahua-dvrip"), nil
+
+	dr := newDHAVFrameReader(pr, cancel, clipDurMs, "dahua-dvrip")
+	probeCtx, probeCancel := context.WithTimeout(ctx, firstFrameTimeout)
+	defer probeCancel()
+
+	var buf []dahua.MediaFrame
+	const maxLeadingNonVideo = 64
+	for len(buf) < maxLeadingNonVideo {
+		f, err := dr.ReadFrame(probeCtx)
+		if err != nil {
+			_ = dr.Close()
+			if cacheFailOnZeroFrames && b.hostCaps != nil && ctx.Err() == nil && shouldCacheDahuaDVRIPFailure(err) {
+				b.hostCaps.markDahuaDVRIPFailed(d.Host)
+			}
+			return nil, fmt.Errorf("dahua-dvrip first frame: %w", err)
+		}
+		if probeCtx.Err() != nil {
+			_ = dr.Close()
+			if cacheFailOnZeroFrames && b.hostCaps != nil && ctx.Err() == nil {
+				b.hostCaps.markDahuaDVRIPFailed(d.Host)
+			}
+			return nil, fmt.Errorf("dahua-dvrip first frame: %w", probeCtx.Err())
+		}
+		buf = append(buf, f)
+		if f.Kind == dahua.FrameVideo {
+			return &prefetchedFrameReader{buf: buf, inner: dr}, nil
+		}
+	}
+	_ = dr.Close()
+	if cacheFailOnZeroFrames && b.hostCaps != nil && ctx.Err() == nil {
+		b.hostCaps.markDahuaDVRIPFailed(d.Host)
+	}
+	return nil, fmt.Errorf("dahua-dvrip: no video frame within %d leading frames", maxLeadingNonVideo)
+}
+
+// xiongmaiFrameReader streams demuxed H.264/H.265 frames directly from Xiongmai
+// HTTP CGI WebSocket (/websocket-bin/Type=HttpPlayBack) or Sofia TCP (:34567)
+// into ClipSessionManager with zero ffmpeg and zero disk temp files.
+type xiongmaiFrameReader struct {
+	framesCh      chan dahua.MediaFrame
+	doneCh        chan error
+	cancel        context.CancelFunc
+	transport     string
+	clipDurMs     int64
+	hasFirstVideo bool
+	firstVideoMs  int64
+	eof           bool
+	closeOnce     sync.Once
+}
+
+func (r *xiongmaiFrameReader) Transport() string { return r.transport }
+func (r *xiongmaiFrameReader) SpeedX() float64   { return 0 }
+
+func (r *xiongmaiFrameReader) Close() error {
+	r.closeOnce.Do(func() {
+		if r.cancel != nil {
+			r.cancel()
+		}
+	})
+	return nil
+}
+
+func (r *xiongmaiFrameReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, error) {
+	if r.eof {
+		return dahua.MediaFrame{}, io.EOF
+	}
+	select {
+	case f, ok := <-r.framesCh:
+		if !ok {
+			r.eof = true
+			if err := <-r.doneCh; err != nil && !r.hasFirstVideo {
+				return dahua.MediaFrame{}, err
+			}
+			return dahua.MediaFrame{}, io.EOF
+		}
+		if r.clipDurMs > 0 && f.Kind == dahua.FrameVideo {
+			if !r.hasFirstVideo {
+				r.hasFirstVideo = true
+				r.firstVideoMs = f.TimestampMs
+			} else if f.TimestampMs-r.firstVideoMs >= r.clipDurMs+2000 {
+				r.eof = true
+				_ = r.Close()
+				return dahua.MediaFrame{}, io.EOF
+			}
+		}
+		return f, nil
+	case <-ctx.Done():
+		_ = r.Close()
+		return dahua.MediaFrame{}, ctx.Err()
+	}
+}
+
+func (b *nvrBridge) openXiongmaiFrameLane(ctx context.Context, d config.Device, channel int, start, end time.Time, clipDurMs int64) (clipFrameReader, error) {
+	cl := xiongmai.New(d.Host, d.Port, d.Username, d.Password, 20*time.Second)
+	cl.SetDialContext(b.s.dialContextForDevice(d, 20*time.Second))
+
+	tr, err := cl.Transport(ctx)
+	if err != nil {
+		_ = cl.Close()
+		return nil, err
+	}
+	trName := "xiongmai-" + tr.Name()
+
+	streamCtx, cancel := context.WithCancel(b.s.proxyContextForDevice(ctx, d))
+	framesCh := make(chan dahua.MediaFrame, 64)
+	doneCh := make(chan error, 1)
+
+	go func() {
+		defer close(framesCh)
+		defer cl.Close()
+		serr := cl.StreamFrames(streamCtx, channel, start, end, func(f dahua.MediaFrame) error {
+			select {
+			case framesCh <- f:
+				return nil
+			case <-streamCtx.Done():
+				return streamCtx.Err()
+			}
+		})
+		doneCh <- serr
+	}()
+
+	return &xiongmaiFrameReader{
+		framesCh:  framesCh,
+		doneCh:    doneCh,
+		cancel:    cancel,
+		transport: trName,
+		clipDurMs: clipDurMs,
+	}, nil
 }
 
 func hasVideoParamSets(f dahua.MediaFrame) bool {

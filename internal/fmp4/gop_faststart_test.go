@@ -501,3 +501,84 @@ func TestNormalizeSPSFullRangeToTVRange(t *testing.T) {
 		})
 	}
 }
+
+// TestBuildGOPSegmentBurstDuplicateTimestampsNoMicroDurations reproduces the
+// exact Imou 15fps burst pattern (298200, 298267, 298268, 298269, 298335) where
+// +1ms deltas previously triggered `non monotonically increasing dts to muxer
+// in stream 0: 21 >= 21` in ffmpeg -f null -.
+func TestBuildGOPSegmentBurstDuplicateTimestampsNoMicroDurations(t *testing.T) {
+	key, p := mustB64(t, testH265KeyB64), mustB64(t, testH265PExact)
+	vps, sps, pps := ExtractH265ParamSets(key)
+	m := NewMuxer()
+	if err := m.ConfigureVideoH265(vps, sps, pps, 15); err != nil {
+		t.Fatalf("ConfigureVideoH265: %v", err)
+	}
+
+	// Simulate 15fps stream with duplicate +1ms burst in the middle and an outlier 200ms drop.
+	ptsList := []int64{
+		0, 67, 134, 200,
+		267, 268, 269, // duplicate burst (+1ms, +1ms)
+		335, 402, 468,
+		668,      // outlier 200ms gap
+		735, 801, // normal 15fps resumes (must NOT be stretched to 200ms!)
+	}
+	frames := make([]dahua.MediaFrame, 0, len(ptsList))
+	for i, ts := range ptsList {
+		// Alternate IDR (POC=0) and P (POC=1) so the synthetic HEVC stream has
+		// strictly valid POC ordering while testing real 15fps burst timestamps.
+		isKey := i%2 == 0
+		payload := p
+		if isKey {
+			payload = key
+		}
+		frames = append(frames, dahua.MediaFrame{
+			Kind:        dahua.FrameVideo,
+			Codec:       dahua.CodecH265,
+			IsKeyframe:  isKey,
+			TimestampMs: ts,
+			Payload:     payload,
+		})
+	}
+
+	gs, err := m.BuildGOPSegment(0, frames, 868)
+	if err != nil {
+		t.Fatalf("BuildGOPSegment: %v", err)
+	}
+	if len(gs.Samples) != len(ptsList) {
+		t.Fatalf("expected %d samples, got %d", len(ptsList), len(gs.Samples))
+	}
+	for i, s := range gs.Samples {
+		// No micro-durations (< 3000 ticks = 33.3ms for 15fps)!
+		if s.DurTicks < 3000 {
+			t.Fatalf("sample[%d] has micro-duration %d ticks (%.1fms), want >=3000 ticks", i, s.DurTicks, float64(s.DurTicks)/90.0)
+		}
+	}
+	// Verify post-outlier frame (idx 11: 735->801 = 66ms = 5940 ticks) was NOT stretched to 200ms!
+	if got := gs.Samples[11].DurTicks; got > 6500 {
+		t.Fatalf("sample[11] after 200ms gap stretched to %d ticks, want ~5940", got)
+	}
+
+	// Verify FaststartMP4Reader output passes `ffmpeg -v error -f null -` with ZERO DTS errors!
+	if ffmpegPath, err := exec.LookPath("ffmpeg"); err == nil {
+		fsr, err := NewFaststartMP4Reader(m.InitConfig(), gs.Samples, func(_ int, dst []byte, off int64) (int, error) {
+			if off >= int64(len(gs.Bytes)) {
+				return 0, io.EOF
+			}
+			return copy(dst, gs.Bytes[off:]), nil
+		})
+		if err != nil {
+			t.Fatalf("NewFaststartMP4Reader: %v", err)
+		}
+		mp4Bytes, err := io.ReadAll(fsr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fsPath := filepath.Join(t.TempDir(), "burst_15fps.mp4")
+		if err := os.WriteFile(fsPath, mp4Bytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if dec, err := exec.Command(ffmpegPath, "-nostdin", "-v", "error", "-i", fsPath, "-f", "null", "-").CombinedOutput(); err != nil || len(dec) > 0 {
+			t.Fatalf("ffmpeg decode burst MP4 failed: err=%v stderr=%s", err, dec)
+		}
+	}
+}

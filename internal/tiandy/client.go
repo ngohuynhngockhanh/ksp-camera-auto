@@ -21,7 +21,11 @@
 // Tiandy-specific branch beyond dispatch.
 package tiandy
 
-import "time"
+import (
+	"context"
+	"net"
+	"time"
+)
 
 // rtspPort is the fixed media port. Device.Port is not used for media/config —
 // RTSP is always :554 and config/ISAPI is always :8081 (see configPort).
@@ -41,10 +45,11 @@ func (e errorString) Error() string { return string(e) }
 // (same property as hik.Dial). The config plane is a separate isapi.Client
 // built by NewISAPIClient.
 type Client struct {
-	host    string
-	user    string
-	pass    string
-	timeout time.Duration
+	host        string
+	user        string
+	pass        string
+	timeout     time.Duration
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // New builds a Client for host with the given credentials. host is the bare
@@ -54,6 +59,11 @@ func New(host, user, pass string, timeout time.Duration) *Client {
 		timeout = 15 * time.Second
 	}
 	return &Client{host: host, user: user, pass: pass, timeout: timeout}
+}
+
+// SetDialContext sets an optional custom TCP dialer (e.g. outbound proxy or test stub).
+func (c *Client) SetDialContext(fn func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	c.dialContext = fn
 }
 
 // Close is a no-op (no persistent connection); present for symmetry.

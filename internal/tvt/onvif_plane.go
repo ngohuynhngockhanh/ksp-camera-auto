@@ -493,11 +493,13 @@ func (c *Client) getRemoteDevicesONVIF(ctx context.Context) ([]dahua.RemoteChann
 // findRecordingsONVIF queries ONVIF Profile G (/onvif/SearchRecording):
 //  1. Calls GetRecordingInformation(Record_<ch>_0) in 1 roundtrip (~25ms) to verify
 //     [EarliestRecording, LatestRecording] overlap.
-//  2. For windows <= 6h (timeline / CheckVAR inspection), runs FindEvents filtered
-//     strictly to tns1:RecordingHistory/Recording/State for second-accurate motion/continuous intervals.
-//  3. For wide multi-day windows (> 6h, such as 72h Hybrid NVR virtual slicing),
-//     emits clamped 1-hour segments across [max(start, Earliest), min(end, Latest)]
-//     in O(1) latency without paging thousands of motion transitions.
+//  2. Uses real ONVIF FindEvents (filtered strictly to
+//     tns1:RecordingHistory/Recording/State) across the entire requested window
+//     (in 24h reverse-chronological chunks when > 24h so the newest recordings
+//     always return first) — NEVER fabricating fake hourly blocks across motion
+//     recording gaps.
+//  3. Falls back to sliceHourlyRecordings ONLY when FindEvents itself is
+//     unsupported/errored by the NVR (or for extreme > 7-day queries).
 func (c *Client) findRecordingsONVIF(ctx context.Context, channel0Based int, start, end time.Time) ([]dahua.Recording, error) {
 	ch1 := channel0Based + 1
 	recToken := fmt.Sprintf("Record_%d_0", ch1)
@@ -538,12 +540,61 @@ func (c *Client) findRecordingsONVIF(ctx context.Context, channel0Based int, sta
 		return nil, nil
 	}
 
-	// Fast O(1) path for wide multi-day Hybrid NVR queries (> 6h).
-	if winEnd.Sub(winStart) > 6*time.Hour {
+	// Only degrade to hourly slicing on extreme > 7-day windows.
+	if winEnd.Sub(winStart) > 7*24*time.Hour {
 		return sliceHourlyRecordings(ch1, winStart, winEnd), nil
 	}
 
-	// Fine-grained FindEvents path for <= 6h windows.
+	// Query real FindEvents in <= 24h reverse-chronological chunks (newest first)
+	// so wide 24h-72h Hybrid queries return real motion/continuous intervals
+	// without fabricating ghost clips across empty motion gaps.
+	const chunkSpan = 24 * time.Hour
+	var (
+		allRecs       []dahua.Recording
+		anyChunkOK    bool
+		chunksAttempt int
+	)
+	for curEnd := winEnd; curEnd.After(winStart); {
+		curStart := curEnd.Add(-chunkSpan)
+		if curStart.Before(winStart) {
+			curStart = winStart
+		}
+		// Keep a 4s safety budget when paging multi-day chunks so we always return
+		// the freshest recordings already fetched rather than timing out the caller.
+		if anyChunkOK {
+			if dl, ok := ctx.Deadline(); ok && time.Until(dl) < 4*time.Second {
+				break
+			}
+		}
+		chunksAttempt++
+		recs, validResp, ferr := c.findRecordingsONVIFChunk(ctx, channel0Based, recToken, curStart, curEnd)
+		if ferr == nil && validResp {
+			anyChunkOK = true
+			allRecs = append(allRecs, recs...)
+		} else if !anyChunkOK && chunksAttempt == 1 {
+			// If the newest chunk itself failed (FindEvents unsupported on this NVR),
+			// fall back to clamped hourly slicing instead of spinning across older chunks.
+			return sliceHourlyRecordings(ch1, winStart, winEnd), nil
+		}
+		curEnd = curStart
+	}
+
+	if !anyChunkOK {
+		return sliceHourlyRecordings(ch1, winStart, winEnd), nil
+	}
+	if len(allRecs) == 0 {
+		return nil, nil
+	}
+	sort.Slice(allRecs, func(i, j int) bool {
+		if allRecs[i].StartTime != allRecs[j].StartTime {
+			return allRecs[i].StartTime < allRecs[j].StartTime
+		}
+		return allRecs[i].EndTime < allRecs[j].EndTime
+	})
+	return coalesceRecordings(allRecs), nil
+}
+
+func (c *Client) findRecordingsONVIFChunk(ctx context.Context, channel0Based int, recToken string, winStart, winEnd time.Time) ([]dahua.Recording, bool, error) {
 	findBody := fmt.Sprintf(`<tse:FindEvents><tse:StartPoint>%s</tse:StartPoint><tse:EndPoint>%s</tse:EndPoint><tse:Scope><tt:IncludedRecordings>%s</tt:IncludedRecordings></tse:Scope><tse:SearchFilter><tt:TopicExpression Dialect="http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet">tns1:RecordingHistory/Recording/State</tt:TopicExpression></tse:SearchFilter><tse:IncludeStartState>true</tse:IncludeStartState><tse:KeepAliveTime>PT10S</tse:KeepAliveTime></tse:FindEvents>`,
 		winStart.UTC().Format("2006-01-02T15:04:05Z"),
 		winEnd.UTC().Format("2006-01-02T15:04:05Z"),
@@ -551,7 +602,7 @@ func (c *Client) findRecordingsONVIF(ctx context.Context, channel0Based int, sta
 	)
 	feData, err := c.soapCall(ctx, "/onvif/SearchRecording", findBody)
 	if err != nil {
-		return sliceHourlyRecordings(ch1, winStart, winEnd), nil
+		return nil, false, err
 	}
 	var feEnv struct {
 		Body struct {
@@ -561,7 +612,7 @@ func (c *Client) findRecordingsONVIF(ctx context.Context, channel0Based int, sta
 		} `xml:"Body"`
 	}
 	if xml.Unmarshal(feData, &feEnv) != nil || strings.TrimSpace(feEnv.Body.Resp.SearchToken) == "" {
-		return sliceHourlyRecordings(ch1, winStart, winEnd), nil
+		return nil, false, fmt.Errorf("tvt onvif FindEvents missing SearchToken")
 	}
 	searchTok := strings.TrimSpace(feEnv.Body.Resp.SearchToken)
 	defer func() {
@@ -574,8 +625,15 @@ func (c *Client) findRecordingsONVIF(ctx context.Context, channel0Based int, sta
 		at          time.Time
 		isRecording bool
 	}
-	var events []stateEv
-	for page := 0; page < 20; page++ {
+	var (
+		events       []stateEv
+		gotValidPage bool
+		startedAt    = time.Now()
+	)
+	for page := 0; page < 40; page++ {
+		if page > 0 && time.Since(startedAt) > 10*time.Second {
+			break
+		}
 		resBody := fmt.Sprintf(`<tse:GetEventSearchResults><tse:SearchToken>%s</tse:SearchToken><tse:MinResults>1</tse:MinResults><tse:MaxResults>200</tse:MaxResults><tse:WaitTime>PT2S</tse:WaitTime></tse:GetEventSearchResults>`,
 			xmlEscapeText(searchTok))
 		rData, err := c.soapCall(ctx, "/onvif/SearchRecording", resBody)
@@ -610,6 +668,7 @@ func (c *Client) findRecordingsONVIF(ctx context.Context, channel0Based int, sta
 		if xml.Unmarshal(rData, &rEnv) != nil {
 			break
 		}
+		gotValidPage = true
 		for _, item := range rEnv.Body.Resp.List.Results {
 			if !strings.Contains(item.Event.Topic, "Recording/State") {
 				continue
@@ -627,13 +686,19 @@ func (c *Client) findRecordingsONVIF(ctx context.Context, channel0Based int, sta
 				}
 			}
 		}
-		if strings.EqualFold(strings.TrimSpace(rEnv.Body.Resp.List.State), "Completed") {
+		st := strings.TrimSpace(rEnv.Body.Resp.List.State)
+		if strings.EqualFold(st, "Completed") || strings.EqualFold(st, "Unknown") || (st == "" && len(rEnv.Body.Resp.List.Results) == 0) {
 			break
 		}
 	}
 
+	if !gotValidPage {
+		return nil, false, fmt.Errorf("tvt onvif GetEventSearchResults returned no valid pages")
+	}
 	if len(events) == 0 {
-		return sliceHourlyRecordings(ch1, winStart, winEnd), nil
+		// FindEvents completed cleanly with 0 recording events -> empty interval,
+		// do NOT fabricate fake hourly blocks!
+		return nil, true, nil
 	}
 
 	sort.Slice(events, func(i, j int) bool { return events[i].at.Before(events[j].at) })
@@ -663,7 +728,7 @@ func (c *Client) findRecordingsONVIF(ctx context.Context, channel0Based int, sta
 	if recording && winEnd.After(curStart) {
 		out = append(out, makeDahuaRecording(channel0Based, curStart, winEnd, 0))
 	}
-	return coalesceRecordings(out), nil
+	return coalesceRecordings(out), true, nil
 }
 
 func makeDahuaRecording(ch0 int, start, end time.Time, length int64) dahua.Recording {

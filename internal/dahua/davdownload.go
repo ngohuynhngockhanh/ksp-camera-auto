@@ -55,7 +55,9 @@ func StreamDavWithOptions(ctx context.Context, w io.Writer, host string, port in
 	if err != nil {
 		return fmt.Errorf("dahua: dav %s: login: %w", host, err)
 	}
+	stopC0 := context.AfterFunc(ctx, func() { c0.Close() })
 	recs, err := c0.FindRecordings(channel, start, end)
+	stopC0()
 	c0.Close()
 	if err != nil {
 		return fmt.Errorf("dahua: dav %s: find: %w", host, err)
@@ -109,7 +111,11 @@ func davChunk(ctx context.Context, w io.Writer, host string, port int, user, pas
 	if err != nil {
 		return fmt.Errorf("login: %w", err)
 	}
-	defer c.Close()
+	stopC := context.AfterFunc(ctx, func() { c.Close() })
+	defer func() {
+		stopC()
+		c.Close()
+	}()
 
 	// Allocate a passive control connection (data sub-channel) and send AckSubChannel.
 	sub, err := openPassiveSubChannel(ctx, c, subChannelOptions{
@@ -137,9 +143,13 @@ func davChunk(ctx context.Context, w io.Writer, host string, port int, user, pas
 			c.nextTxID(), ch, sub.connID))
 	}
 	// Always release the sub-channel so the camera frees the session promptly.
+	// When ctx is already canceled/timed out, skip blocking control calls because
+	// closing c & sub.conn already tears down the device-side session immediately.
 	defer func() {
-		stop()
-		sub.deleteObject(2 * time.Second)
+		if ctx.Err() == nil {
+			stop()
+			sub.deleteObject(2 * time.Second)
+		}
 	}()
 
 	// Start this chunk's download (ch is 1-based for PlayBack.download).

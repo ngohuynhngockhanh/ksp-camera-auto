@@ -117,6 +117,16 @@ func (u *rtpTimestampUnwrapper) Update(rtpTS uint32) int64 {
 	}
 	delta := int64(int32(rtpTS - u.lastRTP))
 	u.lastRTP = rtpTS
+	// Guard against RTP timestamp discontinuities at SD-card segment seams
+	// (e.g. Imou/Dahua resetting RTP TS to 0 or a new base across 1-3 min files)
+	// without interfering with normal 32-bit wraparound or 2s trick-play GOPs.
+	if delta < -3*u.clockRate || delta > 10*u.clockRate {
+		step := u.clockRate / 25
+		if step < 1 {
+			step = 1
+		}
+		delta = step
+	}
 	u.accumTicks += delta
 	if u.accumTicks < 0 {
 		u.accumTicks = 0

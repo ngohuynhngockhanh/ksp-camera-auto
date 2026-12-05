@@ -645,9 +645,11 @@ func (c *CGITransport) snapshotViaWSRealplay(ctx context.Context, channel int) (
 	return nil, fmt.Errorf("ws HttpRealplay snapshot unavailable")
 }
 
-// DownloadRecordFile streams recorded H.264/H.265 media over Xiongmai's native
-// RFC 6455 WebSocket /websocket-bin/Type=HttpPlayBack + /cgi-bin/websocket.cgi.
-func (c *CGITransport) DownloadRecordFile(ctx context.Context, w io.Writer, channel int, file RecordFile, start, end time.Time) error {
+// StreamRecordFileChunks streams raw XMHead binary playback chunks for one
+// RecordFile to onChunk over Xiongmai's native RFC 6455 WebSocket
+// /websocket-bin/Type=HttpPlayBack + /cgi-bin/websocket.cgi. Returning
+// ErrXMStopTimeReached from onChunk stops the stream cleanly.
+func (c *CGITransport) StreamRecordFileChunks(ctx context.Context, channel int, file RecordFile, start, end time.Time, onChunk func([]byte) error) error {
 	if _, err := c.Login(ctx); err != nil {
 		return err
 	}
@@ -661,10 +663,18 @@ func (c *CGITransport) DownloadRecordFile(ctx context.Context, w io.Writer, chan
 	}
 	defer wsConn.Close()
 
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = wsConn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
+
 	// Expect initial text frame: {"Ret":100,"State":"Begin"}
 	_ = wsConn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	opCode, initMsg, err := readWSFrame(br, wsConn)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("xiongmai ws playback init read: %w", err)
 	}
 	if opCode == 1 {
@@ -700,7 +710,7 @@ func (c *CGITransport) DownloadRecordFile(ctx context.Context, w io.Writer, chan
 		return err
 	}
 
-	ext := NewXMStreamExtractor(w, start, end)
+	var receivedBytes int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -708,7 +718,10 @@ func (c *CGITransport) DownloadRecordFile(ctx context.Context, w io.Writer, chan
 		_ = wsConn.SetReadDeadline(time.Now().Add(15 * time.Second))
 		op, payload, err := readWSFrame(br, wsConn)
 		if err != nil {
-			if ext.WroteBytes() > 0 {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if receivedBytes > 0 {
 				break
 			}
 			return err
@@ -723,12 +736,26 @@ func (c *CGITransport) DownloadRecordFile(ctx context.Context, w io.Writer, chan
 			continue
 		}
 		if op == 2 && len(payload) > 0 { // Binary media frame
-			if err := ext.Feed(payload); err != nil {
+			receivedBytes += int64(len(payload))
+			if err := onChunk(payload); err != nil {
 				if errors.Is(err, ErrXMStopTimeReached) {
-					break
+					return ErrXMStopTimeReached
 				}
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// DownloadRecordFile streams recorded H.264/H.265 media over Xiongmai's native
+// RFC 6455 WebSocket /websocket-bin/Type=HttpPlayBack + /cgi-bin/websocket.cgi.
+func (c *CGITransport) DownloadRecordFile(ctx context.Context, w io.Writer, channel int, file RecordFile, start, end time.Time) error {
+	ext := NewXMStreamExtractor(w, start, end)
+	err := c.StreamRecordFileChunks(ctx, channel, file, start, end, ext.Feed)
+	if err != nil && !errors.Is(err, ErrXMStopTimeReached) {
+		if ext.WroteBytes() == 0 || ctx.Err() != nil {
+			return err
 		}
 	}
 	if err := ext.Finish(); err != nil {

@@ -483,9 +483,10 @@ func (t *SofiaTCPTransport) Snapshot(ctx context.Context, channel int) ([]byte, 
 	return nil, fmt.Errorf("xiongmai sofia OPSnap did not return JPEG")
 }
 
-// DownloadRecordFile opens a dedicated secondary Sofia TCP data connection
-// (Claim -> DownloadStart) and streams elementary video frames to w.
-func (t *SofiaTCPTransport) DownloadRecordFile(ctx context.Context, w io.Writer, channel int, file RecordFile, start, end time.Time) error {
+// StreamRecordFileChunks opens a dedicated secondary Sofia TCP data connection
+// (Claim -> DownloadStart) and streams raw XMHead media chunks to onChunk.
+// Returning ErrXMStopTimeReached from onChunk stops the stream cleanly.
+func (t *SofiaTCPTransport) StreamRecordFileChunks(ctx context.Context, channel int, file RecordFile, start, end time.Time, onChunk func([]byte) error) error {
 	info, err := t.Login(ctx)
 	if err != nil {
 		return err
@@ -506,6 +507,11 @@ func (t *SofiaTCPTransport) DownloadRecordFile(ctx context.Context, w io.Writer,
 		return err
 	}
 	defer dataConn.Close()
+
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = dataConn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
 
 	claimParam := map[string]any{
 		"Action": "Claim",
@@ -571,7 +577,7 @@ func (t *SofiaTCPTransport) DownloadRecordFile(ctx context.Context, w io.Writer,
 		return err
 	}
 
-	ext := NewXMStreamExtractor(w, start, end)
+	var receivedBytes int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -579,7 +585,10 @@ func (t *SofiaTCPTransport) DownloadRecordFile(ctx context.Context, w io.Writer,
 		_ = dataConn.SetReadDeadline(time.Now().Add(15 * time.Second))
 		dh, err := readSofiaHeader(dataConn)
 		if err != nil {
-			if errors.Is(err, io.EOF) && ext.WroteBytes() > 0 {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.Is(err, io.EOF) && receivedBytes > 0 {
 				break
 			}
 			return err
@@ -590,6 +599,9 @@ func (t *SofiaTCPTransport) DownloadRecordFile(ctx context.Context, w io.Writer,
 		payload := make([]byte, dh.DataLength)
 		if dh.DataLength > 0 {
 			if _, err := io.ReadFull(dataConn, payload); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				return err
 			}
 		}
@@ -597,12 +609,26 @@ func (t *SofiaTCPTransport) DownloadRecordFile(ctx context.Context, w io.Writer,
 			break
 		}
 		if dh.MessageID == MsgPlayBackData && len(payload) > 0 {
-			if err := ext.Feed(payload); err != nil {
+			receivedBytes += int64(len(payload))
+			if err := onChunk(payload); err != nil {
 				if errors.Is(err, ErrXMStopTimeReached) {
-					break
+					return ErrXMStopTimeReached
 				}
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// DownloadRecordFile opens a dedicated secondary Sofia TCP data connection
+// (Claim -> DownloadStart) and streams elementary video frames to w.
+func (t *SofiaTCPTransport) DownloadRecordFile(ctx context.Context, w io.Writer, channel int, file RecordFile, start, end time.Time) error {
+	ext := NewXMStreamExtractor(w, start, end)
+	err := t.StreamRecordFileChunks(ctx, channel, file, start, end, ext.Feed)
+	if err != nil && !errors.Is(err, ErrXMStopTimeReached) {
+		if ext.WroteBytes() == 0 || ctx.Err() != nil {
+			return err
 		}
 	}
 	if err := ext.Finish(); err != nil {

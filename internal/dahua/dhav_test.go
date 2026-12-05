@@ -362,6 +362,42 @@ func TestDHAVTimestampUnwrap(t *testing.T) {
 			t.Errorf("cold-start low-pts A/V jitter delta = %d, want -20", delta)
 		}
 	})
+
+	t.Run("multi_file_sd_pts_reset_monotonic", func(t *testing.T) {
+		// Simulate Imou/Dahua SD-card file boundary where file #1 ends at ptsMs=20000
+		// and file #2 resets ptsMs back to 0 at same second (epDelta=0) or +1s, and
+		// another boundary resets from ptsMs=45000 -> 0 (which raw int16 would misread as +20536ms!).
+		d := NewDHAVDemuxer()
+		pt1 := packDHAVTime(2026, 12, 5, 18, 2, 0)
+		pt2 := packDHAVTime(2026, 12, 5, 18, 2, 1)
+		pt3 := packDHAVTime(2026, 12, 5, 18, 4, 0)
+		pt4 := packDHAVTime(2026, 12, 5, 18, 4, 1)
+
+		ext25 := []byte{0x81, 0x00, 0x0C, 25}
+		f0, _ := d.Feed(buildTestDHAVPacket(0xFD, 0, 1, pt1, 20000, ext25, []byte{0, 0, 0, 1, 0x26, 0x01}))
+		// File #2 resets ptsMs to 0 at same epoch second -> must step +40ms, NOT -20000ms!
+		f1, _ := d.Feed(buildTestDHAVPacket(0xFD, 0, 2, pt1, 0, ext25, []byte{0, 0, 0, 1, 0x26, 0x01}))
+		if delta := f1[0].TimestampMs - f0[0].TimestampMs; delta != 40 {
+			t.Fatalf("same-second PTS reset delta = %d, want 40", delta)
+		}
+		// Normal continuation inside file #2.
+		f2, _ := d.Feed(buildTestDHAVPacket(0xFC, 0, 3, pt1, 40, nil, []byte{0, 0, 0, 1, 0x02, 0x01}))
+		if delta := f2[0].TimestampMs - f1[0].TimestampMs; delta != 40 {
+			t.Fatalf("post-reset normal delta = %d, want 40", delta)
+		}
+		// Advance to ptsMs=45000, then file #3 resets ptsMs to 0 at +1s -> must step +1000ms, NOT +20536ms!
+		d2 := NewDHAVDemuxer()
+		g0, _ := d2.Feed(buildTestDHAVPacket(0xFD, 0, 1, pt3, 45000, ext25, []byte{0, 0, 0, 1, 0x26, 0x01}))
+		g1, _ := d2.Feed(buildTestDHAVPacket(0xFD, 0, 2, pt4, 0, ext25, []byte{0, 0, 0, 1, 0x26, 0x01}))
+		if delta := g1[0].TimestampMs - g0[0].TimestampMs; delta != 1000 {
+			t.Fatalf("45000->0 +1s reset delta = %d, want 1000 (not +20536!)", delta)
+		}
+		// Backward clock jump across file boundary -> monotonic +40ms, never negative.
+		g2, _ := d2.Feed(buildTestDHAVPacket(0xFD, 0, 3, pt2, 100, ext25, []byte{0, 0, 0, 1, 0x26, 0x01}))
+		if delta := g2[0].TimestampMs - g1[0].TimestampMs; delta != 40 {
+			t.Fatalf("backward clock jump delta = %d, want 40", delta)
+		}
+	})
 }
 
 func TestSplitAnnexBNALUsCopiesParamSets(t *testing.T) {

@@ -222,11 +222,83 @@ func TestONVIFProfileSFallbackAndProfileGRecordings(t *testing.T) {
 		t.Fatalf("expected 1 exact 900s segment, got %+v (err=%v)", recs, err)
 	}
 
-	// 2) Wide 48h Hybrid query uses fast O(1) hourly slicing
+	// 2) Wide 48h Hybrid query MUST also use real FindEvents (never fabricating
+	//    48 fake hourly blocks across motion recording gaps!)
 	sWide := time.Date(2026, 11, 9, 13, 0, 0, 0, time.UTC).In(time.Local)
 	eWide := time.Date(2026, 11, 11, 13, 0, 0, 0, time.UTC).In(time.Local)
 	wideRecs, err := cl.FindRecordings(ctx, 1, sWide, eWide)
-	if err != nil || len(wideRecs) != 48 {
-		t.Fatalf("expected 48 hourly segments for 48h Hybrid window, got %d (err=%v)", len(wideRecs), err)
+	if err != nil {
+		t.Fatalf("48h FindRecordings err=%v", err)
+	}
+	if len(wideRecs) != 1 || wideRecs[0].Duration != 900 {
+		t.Fatalf("expected 48h query to return real 900s motion interval (not fake hourly blocks), got %+v", wideRecs)
+	}
+}
+
+func TestONVIFFindEventsEmptyReturnsNoGhostBlocksAndWideMotionAccurate(t *testing.T) {
+	var findCalls int
+	emptyMode := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		txt := string(body)
+		switch r.URL.Path {
+		case "/reqLogin":
+			w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?><response version="1.0" systemType="NVMS-9000"><status>success</status><content><nonce>111</nonce><sessionId>{SID-E}</sessionId><token>t</token></content></response>`))
+		case "/doLogin":
+			w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?><response version="1.0" systemType="NVMS-9000"><status>fail</status><errorCode>536870948</errorCode></response>`))
+		case "/onvif/device_service":
+			w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><GetDeviceInformationResponse><Manufacturer>TVT</Manufacturer><Model>NVR</Model></GetDeviceInformationResponse></s:Body></s:Envelope>`))
+		case "/onvif/SearchRecording":
+			switch {
+			case strings.Contains(txt, "GetRecordingInformation"):
+				w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><GetRecordingInformationResponse><RecordingInformation><RecordingToken>Record_9_0</RecordingToken><EarliestRecording>2026-12-01T00:00:00Z</EarliestRecording><LatestRecording>2026-12-06T12:00:00Z</LatestRecording><RecordingStatus>Initiated</RecordingStatus></RecordingInformation></GetRecordingInformationResponse></s:Body></s:Envelope>`))
+			case strings.Contains(txt, "FindEvents"):
+				findCalls++
+				w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><FindEventsResponse><SearchToken>Tok1</SearchToken></FindEventsResponse></s:Body></s:Envelope>`))
+			case strings.Contains(txt, "GetEventSearchResults"):
+				if emptyMode {
+					w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><GetEventSearchResultsResponse><ResultList><SearchState>Completed</SearchState></ResultList></GetEventSearchResultsResponse></s:Body></s:Envelope>`))
+					return
+				}
+				// Motion channel with 2 real 35s bursts separated by a 23-minute empty gap!
+				w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><GetEventSearchResultsResponse><ResultList><SearchState>Completed</SearchState>` +
+					`<Result><Time>2026-12-05T18:59:52Z</Time><Event><Topic>tns1:RecordingHistory/Recording/State</Topic><Message><Message><Data><SimpleItem Name="IsRecording" Value="true"/></Data></Message></Message></Event></Result>` +
+					`<Result><Time>2026-12-05T19:00:27Z</Time><Event><Topic>tns1:RecordingHistory/Recording/State</Topic><Message><Message><Data><SimpleItem Name="IsRecording" Value="false"/></Data></Message></Message></Event></Result>` +
+					`<Result><Time>2026-12-05T19:23:40Z</Time><Event><Topic>tns1:RecordingHistory/Recording/State</Topic><Message><Message><Data><SimpleItem Name="IsRecording" Value="true"/></Data></Message></Message></Event></Result>` +
+					`<Result><Time>2026-12-05T19:24:15Z</Time><Event><Topic>tns1:RecordingHistory/Recording/State</Topic><Message><Message><Data><SimpleItem Name="IsRecording" Value="false"/></Data></Message></Message></Event></Result>` +
+					`</ResultList></GetEventSearchResultsResponse></s:Body></s:Envelope>`))
+			case strings.Contains(txt, "EndSearch"):
+				w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><EndSearchResponse/></s:Body></s:Envelope>`))
+			}
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	host, port := hostPortFromServer(t, srv)
+	cl := New(host, port, "rtsp", "mockpass", 3*time.Second)
+
+	// 1. 24h query on motion channel returns ONLY the 2 real 35s clips (ZERO ghost 3600s blocks!).
+	s24 := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC).In(time.Local)
+	e24 := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC).In(time.Local)
+	recs, err := cl.FindRecordings(ctx, 8, s24, e24)
+	if err != nil {
+		t.Fatalf("24h motion FindRecordings: %v", err)
+	}
+	if len(recs) != 2 || recs[0].Duration != 35 || recs[1].Duration != 35 {
+		t.Fatalf("expected 2 real 35s motion clips, got %+v", recs)
+	}
+	if findCalls != 1 {
+		t.Fatalf("expected 1 FindEvents call for 24h window, got %d", findCalls)
+	}
+
+	// 2. Completed FindEvents with 0 events returns empty slice (ZERO fake hourly blocks!).
+	emptyMode = true
+	emptyRecs, err := cl.FindRecordings(ctx, 8, s24, e24)
+	if err != nil {
+		t.Fatalf("empty FindRecordings err=%v", err)
+	}
+	if len(emptyRecs) != 0 {
+		t.Fatalf("expected 0 recordings when FindEvents completes empty, got %d ghost blocks", len(emptyRecs))
 	}
 }
