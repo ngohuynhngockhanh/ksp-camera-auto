@@ -64,6 +64,9 @@ func GetSnapshot(ctx context.Context, host string, port int, user, pass string, 
 		if data, dvripErr := GetSnapshotDVRIP(ctx, host, port, user, pass, channel, timeout); dvripErr == nil {
 			return data, nil
 		} else {
+			if errors.Is(dvripErr, ErrAuthFailed) || errors.Is(dvripErr, ErrAccountLocked) {
+				return nil, dvripErr
+			}
 			return snapshotFallback(ctx, host, user, pass, channel, timeout, dvripErr)
 		}
 	}

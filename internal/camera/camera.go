@@ -372,12 +372,15 @@ func Open(ctx context.Context, d config.Device, timeout time.Duration) (Camera, 
 			// retry: authentication/protocol failures prove the configured port
 			// answered and must never rewrite 37777 to an inaccurate 8888.
 			fallbackAddr := fmt.Sprintf("%s:%d", d.Host, kbvisionFallbackPort)
-			if cl2, err2 := dahua.Dial(fallbackAddr, d.Username, d.Password, timeout); err2 == nil {
+			cl2, err2 := dahua.Dial(fallbackAddr, d.Username, d.Password, timeout)
+			if err2 == nil {
 				cl, err = cl2, nil
 				d.Port = kbvisionFallbackPort // this session's helpers dial the working port too
 				if OnDahuaPortFallback != nil {
 					OnDahuaPortFallback(d.ID, kbvisionFallbackPort)
 				}
+			} else if errors.Is(err2, dahua.ErrAuthFailed) || errors.Is(err2, dahua.ErrAccountLocked) {
+				return nil, fmt.Errorf("dahua dial %s: %w", fallbackAddr, err2)
 			}
 		}
 		if err != nil {

@@ -492,6 +492,25 @@ func TestMultiVendorSourceFactoryDispatchAndDahuaRTSPFallback(t *testing.T) {
 		t.Fatalf("fallback mismatch: dahua=%d rtsp=%d url=%q want=%q", dahuaCalls, rtspCalls, lastRTSPURL, wantDahuaRTSP)
 	}
 
+	// 2b. Dahua DVRIP auth failure / lockout MUST NOT fall back to RTSP (prevents burning NVR lockout slots).
+	for _, authErr := range []error{dahua.ErrAuthFailed, dahua.ErrAccountLocked} {
+		dahuaCalls, rtspCalls = 0, 0
+		factoryAuth := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, nil, liveSourceOpeners{
+			openDahua: func(ctx context.Context, dev config.Device, ch, stream int, opts dahua.DialOptions) (livehub.StreamSource, error) {
+				dahuaCalls++
+				return nil, fmt.Errorf("login failed: %w", authErr)
+			},
+			openRTSP: func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+				rtspCalls++
+				return rtspMock, nil
+			},
+		})
+		src, err = factoryAuth(context.Background(), livehub.StreamKey{DeviceID: "cam-dh", Channel: 0, Stream: 1})
+		if src != nil || !errors.Is(err, authErr) || dahuaCalls != 1 || rtspCalls != 0 {
+			t.Fatalf("Dahua %v must NOT retry RTSP: src=%v err=%v dahua=%d rtsp=%d", authErr, src, err, dahuaCalls, rtspCalls)
+		}
+	}
+
 	// 3. All 5 non-Dahua vendors bypass DVRIP and dial RTSP with exact verified URLs.
 	nonDahua := []struct {
 		id      string

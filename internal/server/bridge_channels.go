@@ -325,8 +325,11 @@ func (s *Server) probeDahuaBridgeChannels(
 			return nil, err
 		}
 		probeCtx, probeCancel := context.WithTimeout(ctx, perChannelTimeout)
-		res, fellBackPathB := probeOneDahuaChannel(probeCtx, cli, dev, usedPort, ch, streamIdx, pathBOnly)
+		res, fellBackPathB, fatalErr := probeOneDahuaChannel(probeCtx, cli, dev, usedPort, ch, streamIdx, pathBOnly)
 		probeCancel()
+		if fatalErr != nil {
+			return nil, fatalErr
+		}
 		if fellBackPathB {
 			pathBOnly = true
 		}
@@ -377,7 +380,7 @@ func probeOneDahuaChannel(
 	usedPort int,
 	ch, streamIdx int,
 	pathBOnly bool,
-) (channelProbeResult, bool) {
+) (channelProbeResult, bool, error) {
 	var sess *dahua.RealPlaySession
 	var err error
 	switchedToPathB := false
@@ -386,13 +389,16 @@ func probeOneDahuaChannel(
 		sess, err = cli.RealPlayPathA(ctx, ch, streamIdx)
 		if err != nil {
 			if errors.Is(err, dahua.ErrNoPermission) {
-				return channelProbeResult{permitted: false, online: false, errMsg: "no permission"}, false
+				return channelProbeResult{permitted: false, online: false, errMsg: "no permission"}, false, nil
 			}
 			if errors.Is(err, dahua.ErrNetForbidden) {
-				return channelProbeResult{permitted: false, online: false, errMsg: "network forbidden"}, false
+				return channelProbeResult{permitted: false, online: false, errMsg: "network forbidden"}, false, nil
 			}
 			if errors.Is(err, dahua.ErrChannelOffline) {
-				return channelProbeResult{permitted: true, online: false, errMsg: "channel offline"}, false
+				return channelProbeResult{permitted: true, online: false, errMsg: "channel offline"}, false, nil
+			}
+			if errors.Is(err, dahua.ErrAuthFailed) || errors.Is(err, dahua.ErrAccountLocked) {
+				return channelProbeResult{}, false, err
 			}
 			if ctx.Err() == nil {
 				// Fall back to standalone OpenRealPlay (supports Path B 0x11 / redial).
@@ -407,7 +413,10 @@ func probeOneDahuaChannel(
 	}
 
 	if err != nil {
-		return classifyChannelProbeError(err, dev), switchedToPathB
+		if errors.Is(err, dahua.ErrAuthFailed) || errors.Is(err, dahua.ErrAccountLocked) {
+			return channelProbeResult{}, switchedToPathB, err
+		}
+		return classifyChannelProbeError(err, dev), switchedToPathB, nil
 	}
 	defer sess.Close()
 
@@ -424,9 +433,9 @@ func probeOneDahuaChannel(
 			}
 			if gotVideo {
 				res.online = true
-				return res, switchedToPathB
+				return res, switchedToPathB, nil
 			}
-			return classifyChannelProbeError(rerr, dev), switchedToPathB
+			return classifyChannelProbeError(rerr, dev), switchedToPathB, nil
 		}
 
 		switch fr.Kind {
@@ -439,7 +448,7 @@ func probeOneDahuaChannel(
 					audioPeekCancel()
 				}
 				res.online = true
-				return res, switchedToPathB
+				return res, switchedToPathB, nil
 			}
 
 		case dahua.FrameVideo:
@@ -459,7 +468,7 @@ func probeOneDahuaChannel(
 				if audioPeekCancel != nil {
 					audioPeekCancel()
 				}
-				return res, switchedToPathB
+				return res, switchedToPathB, nil
 			}
 			// Briefly peek up to 120ms for an interleaved audio frame so
 			// audioCodec is detected without adding meaningful latency.
@@ -532,13 +541,17 @@ func dialDahuaClientWithPortFallback(ctx context.Context, dev config.Device) (*d
 		return cli, port, nil
 	}
 	if port == 37777 && errors.Is(err, dahua.ErrDialUnreachable) && ctx.Err() == nil {
-		if fbCli, fbErr := dahua.DialWithOptions(ctx, dev.Host, 8888, dev.Username, dev.Password, dahua.DialOptions{
+		fbCli, fbErr := dahua.DialWithOptions(ctx, dev.Host, 8888, dev.Username, dev.Password, dahua.DialOptions{
 			Timeout: defaultBridgeChannelDialTimeout,
-		}); fbErr == nil {
+		})
+		if fbErr == nil {
 			if camera.OnDahuaPortFallback != nil && dev.ID != "" {
 				camera.OnDahuaPortFallback(dev.ID, 8888)
 			}
 			return fbCli, 8888, nil
+		}
+		if errors.Is(fbErr, dahua.ErrAuthFailed) || errors.Is(fbErr, dahua.ErrAccountLocked) {
+			return nil, 8888, fbErr
 		}
 	}
 	return nil, port, err

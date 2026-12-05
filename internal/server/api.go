@@ -27,6 +27,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/importer"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mediaexport"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
@@ -1251,7 +1252,7 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), primaryTo)
 		defer cancel()
 		cam, err := camera.Open(ctx, src, primaryTo)
-		if err != nil && d.NVRID != "" && src.ID == d.ID {
+		if err != nil && d.NVRID != "" && d.NVRID != d.ID && src.ID == d.ID {
 			if nvr, ok := s.inv.Get(d.NVRID); ok {
 				src, ch = nvr, d.NVRChannel-1
 				cam, err = camera.Open(ctx, src, primaryTo)
@@ -1263,6 +1264,10 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 			_ = cam.Close()
 		}
 		if err != nil {
+			if errors.Is(err, dahua.ErrAuthFailed) || errors.Is(err, dahua.ErrAccountLocked) ||
+				errors.Is(err, hik8000.ErrAuthFailed) || errors.Is(err, hik8000.ErrUserLocked) {
+				return nil, err
+			}
 			fbCtx, fbCancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer fbCancel()
 			if fb, fbErr := s.fallbackSnapshotFromShinobiOrRTSP(fbCtx, src, ch); fbErr == nil && len(fb) > 200 {

@@ -165,6 +165,9 @@ func newMultiVendorLiveSourceFactory(
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			if errors.Is(dvripErr, dahua.ErrAuthFailed) || errors.Is(dvripErr, dahua.ErrAccountLocked) {
+				return nil, dvripErr
+			}
 
 			// Automatic fallback: Dahua TCP-interleaved RTSP on port 554.
 			rtspURL, urlErr := buildVendorRTSPURL(dev, ch, stream)
@@ -273,7 +276,7 @@ func newMultiVendorLiveSourceFactory(
 		}
 
 		// Runtime NVR fallback if direct camera failed and camera has a linked NVR.
-		if ctx.Err() == nil && origDev.NVRID != "" && dev.ID == origDev.ID {
+		if ctx.Err() == nil && origDev.NVRID != "" && origDev.NVRID != origDev.ID && dev.ID == origDev.ID {
 			if nvr, ok := inv.Get(origDev.NVRID); ok {
 				nvrCh := origDev.NVRChannel - 1
 				if nvrCh < 0 {

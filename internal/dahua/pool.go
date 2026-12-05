@@ -289,9 +289,9 @@ func (p *RealPlayPool) Open(
 			pc.release()
 			return nil, pc.usedPort, ctx.Err()
 		}
-		// Channel-level rejections must return immediately without poisoning
-		// slot.pathBOnly for healthy channels sharing this NVR.
-		if isChannelLevelRealPlayErr(err) {
+		// Channel-level rejections (or auth/lockout errors) must return immediately
+		// without poisoning slot.pathBOnly or falling through to standalone redial.
+		if isChannelLevelRealPlayErr(err) || errors.Is(err, ErrAuthFailed) || errors.Is(err, ErrAccountLocked) {
 			pc.release()
 			return nil, pc.usedPort, err
 		}
@@ -397,8 +397,12 @@ func dialDahuaWithKBVisionFallback(ctx context.Context, host string, port int, u
 		return cli, port, nil
 	}
 	if port == 37777 && errors.Is(err, ErrDialUnreachable) && ctx.Err() == nil {
-		if fbCli, fbErr := DialWithOptions(ctx, host, kbvisionFallbackPort, user, pass, dialOpts); fbErr == nil {
+		fbCli, fbErr := DialWithOptions(ctx, host, kbvisionFallbackPort, user, pass, dialOpts)
+		if fbErr == nil {
 			return fbCli, kbvisionFallbackPort, nil
+		}
+		if errors.Is(fbErr, ErrAuthFailed) || errors.Is(fbErr, ErrAccountLocked) {
+			return nil, kbvisionFallbackPort, fbErr
 		}
 	}
 	return nil, port, err
@@ -413,8 +417,12 @@ func openRealPlayWithKBVisionFallback(ctx context.Context, host string, port int
 		return sess, port, nil
 	}
 	if port == 37777 && errors.Is(err, ErrDialUnreachable) && ctx.Err() == nil {
-		if fbSess, fbErr := OpenRealPlay(ctx, host, kbvisionFallbackPort, user, pass, channel, stream, dialOpts); fbErr == nil {
+		fbSess, fbErr := OpenRealPlay(ctx, host, kbvisionFallbackPort, user, pass, channel, stream, dialOpts)
+		if fbErr == nil {
 			return fbSess, kbvisionFallbackPort, nil
+		}
+		if errors.Is(fbErr, ErrAuthFailed) || errors.Is(fbErr, ErrAccountLocked) {
+			return nil, kbvisionFallbackPort, fbErr
 		}
 	}
 	return nil, port, err

@@ -43,7 +43,7 @@ func NewDahuaSourceFactory(inv *config.Inventory, dialOpts dahua.DialOptions, re
 		}
 
 		// Runtime NVR fallback if direct camera RealPlay failed and camera has a linked NVR.
-		if origDev.NVRID != "" && dev.ID == origDev.ID {
+		if origDev.NVRID != "" && origDev.NVRID != origDev.ID && dev.ID == origDev.ID {
 			if nvr, ok := inv.Get(origDev.NVRID); ok && nvr.Vendor == config.VendorDahua {
 				nvrCh := origDev.NVRChannel - 1
 				if nvrCh < 0 {
@@ -77,11 +77,15 @@ func openDahuaWithPortFallback(ctx context.Context, dev config.Device, ch, strea
 	}
 	// KBVision OEM devices configured on 37777 often listen on 8888 instead.
 	if port == 37777 && errors.Is(err, dahua.ErrDialUnreachable) && ctx.Err() == nil {
-		if fbSess, fbErr := dahua.OpenRealPlay(ctx, dev.Host, kbvisionFallbackPort, dev.Username, dev.Password, ch, stream, dialOpts); fbErr == nil {
+		fbSess, fbErr := dahua.OpenRealPlay(ctx, dev.Host, kbvisionFallbackPort, dev.Username, dev.Password, ch, stream, dialOpts)
+		if fbErr == nil {
 			if camera.OnDahuaPortFallback != nil && dev.ID != "" {
 				camera.OnDahuaPortFallback(dev.ID, kbvisionFallbackPort)
 			}
 			return fbSess, nil
+		}
+		if errors.Is(fbErr, dahua.ErrAuthFailed) || errors.Is(fbErr, dahua.ErrAccountLocked) {
+			return nil, fbErr
 		}
 	}
 	return nil, err

@@ -40,6 +40,24 @@ var (
 	ErrUserAlreadyLoggedIn = errors.New("dahua: user already logged in")
 )
 
+// AccountLockedError wraps ErrAccountLocked with the remaining lockout duration
+// parsed from the device's 0xb0 login-error payload ("LockLeftTime:<seconds>").
+// errors.Is(err, ErrAccountLocked) is always true for this error.
+type AccountLockedError struct {
+	LockLeftTime time.Duration
+}
+
+func (e *AccountLockedError) Error() string {
+	if e != nil && e.LockLeftTime > 0 {
+		return fmt.Sprintf("%s (LockLeftTime: %ds)", ErrAccountLocked.Error(), int(e.LockLeftTime/time.Second))
+	}
+	return ErrAccountLocked.Error()
+}
+
+func (e *AccountLockedError) Unwrap() error {
+	return ErrAccountLocked
+}
+
 // Client is a connected, authenticated DVRIP session. Not safe for concurrent
 // JSON-RPC calls; RealPlay coordinates control-channel access via ctrlMu.
 type Client struct {
@@ -160,7 +178,7 @@ func (c *Client) login(username, password string) error {
 	if err := c.writeRaw(append(loginReq, []byte(hash)...)); err != nil {
 		return fmt.Errorf("login request: %w", err)
 	}
-	hdr, _, err := c.readFrame()
+	hdr, respBody, err := c.readFrame()
 	if err != nil {
 		return fmt.Errorf("login response: %w", err)
 	}
@@ -168,7 +186,7 @@ func (c *Client) login(username, password string) error {
 	// 0x080800 on some Dahua NVRs) indicates login success. SessionID in header[16:20].
 	errCode := hdr[8:12]
 	if errCode[1] != 0x08 {
-		return fmt.Errorf("login failed: %w", dvripLoginErr(errCode))
+		return fmt.Errorf("login failed: %w", dvripLoginErr(errCode, respBody))
 	}
 	c.sessionID = binary.LittleEndian.Uint32(hdr[16:20])
 	return nil
@@ -202,13 +220,16 @@ func parseRealm(body string) (realm, random string, err error) {
 	return realm, random, nil
 }
 
-func dvripLoginErr(code []byte) error {
+func dvripLoginErr(code, body []byte) error {
 	switch {
 	case code[0] == 0x01 && code[1] == 0x00:
 		return fmt.Errorf("%w (wrong password)", ErrAuthFailed)
 	case code[0] == 0x01 && code[1] == 0x01:
 		return fmt.Errorf("%w (username invalid)", ErrAuthFailed)
 	case code[0] == 0x01 && code[1] == 0x04:
+		if secs, ok := parseLockLeftTime(body); ok && secs > 0 {
+			return &AccountLockedError{LockLeftTime: time.Duration(secs) * time.Second}
+		}
 		return ErrAccountLocked
 	case code[0] == 0x01 && code[1] == 0x11:
 		return errors.New("device not initialised")
@@ -217,6 +238,32 @@ func dvripLoginErr(code []byte) error {
 	default:
 		return fmt.Errorf("error code % x", code)
 	}
+}
+
+// parseLockLeftTime extracts the remaining lockout seconds from a DVRIP 0xb0
+// login-error response body such as "LockLeftTime:1474\r\n" (including bodies
+// with a NUL-terminated device-type prefix when hdr[12] is 0xfe/0xff, matching
+// NetSDK parse_login_respond).
+func parseLockLeftTime(body []byte) (int, bool) {
+	const key = "LockLeftTime:"
+	s := string(body)
+	idx := strings.Index(s, key)
+	if idx < 0 {
+		return 0, false
+	}
+	rest := s[idx+len(key):]
+	if cut := strings.IndexAny(rest, "\r\n\x00"); cut >= 0 {
+		rest = rest[:cut]
+	}
+	rest = strings.TrimSpace(rest)
+	if rest == "" {
+		return 0, false
+	}
+	secs, err := strconv.Atoi(rest)
+	if err != nil || secs < 0 {
+		return 0, false
+	}
+	return secs, true
 }
 
 // PingControl sends a 32-byte DVRIP 0xa1 keepalive frame on the control TCP

@@ -43,11 +43,31 @@ func gen2Hash(user, pass, realm, random string) string {
 	return md5Upper(user + ":" + random + ":" + inner)
 }
 
-// dvripLoginHash assembles the DVRIP login payload:
+// dvripGen1ChallengeHash computes the second 32-char digest half (H2) of the
+// DVRIP v6 two-step login payload:
 //
-//	username + "&&" + gen2Hash + UPPER(MD5(gen1Hash(password)))
+//	UPPER(MD5(user:random:gen1Hash(pass)))
 //
-// Matches mcw0's dahua_logon(logon='dvrip').
+// Verified against official Dahua NetSDK
+// CReqBuildLoginPacket::EncryptUserNameAndPasswdForDigestLogin (calls
+// DH_Superencipherment(pass) followed by MD5HexEncrypt(user, random, gen1)).
+// Note: user is case-sensitive and used verbatim (including '_' and '.').
+func dvripGen1ChallengeHash(user, pass, random string) string {
+	return md5Upper(user + ":" + random + ":" + gen1Hash(pass))
+}
+
+// dvripLoginHash assembles the DVRIP two-step MD5 digest login payload:
+//
+//	username + "&&" + H1 + H2
+//
+// where:
+//
+//	H1 = UPPER(MD5(user:random:UPPER(MD5(user:realm:pass))))   (Gen2)
+//	H2 = UPPER(MD5(user:random:gen1Hash(pass)))                (Gen1/Sofia)
+//
+// Devices storing a Gen2 password hash validate H1; devices/accounts using a
+// legacy Gen1 hash (or validating both halves) require H2 to include the
+// "user:random:" challenge prefix per Dahua NetSDK.
 func dvripLoginHash(user, pass, realm, random string) string {
-	return user + "&&" + gen2Hash(user, pass, realm, random) + md5Upper(gen1Hash(pass))
+	return user + "&&" + gen2Hash(user, pass, realm, random) + dvripGen1ChallengeHash(user, pass, random)
 }

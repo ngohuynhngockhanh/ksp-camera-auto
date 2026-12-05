@@ -897,6 +897,11 @@ func parseBridgeAudioQuery(raw string) (bool, error) {
 
 func bridgeStreamErrorHTTPStatus(err error, dev config.Device) (int, string) {
 	switch {
+	case errors.Is(err, dahua.ErrAuthFailed),
+		errors.Is(err, dahua.ErrAccountLocked),
+		errors.Is(err, hik8000.ErrAuthFailed),
+		errors.Is(err, hik8000.ErrUserLocked):
+		return http.StatusForbidden, sanitizeBridgeError(err, dev)
 	case errors.Is(err, dahua.ErrNoPermission):
 		return http.StatusForbidden, "no permission for channel"
 	case errors.Is(err, dahua.ErrNetForbidden):

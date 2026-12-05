@@ -122,8 +122,12 @@ func dialDahuaWithFallback(d config.Device, timeout time.Duration) (*dahua.Clien
 	c, err := dahua.Dial(addr, d.Username, d.Password, timeout)
 	if err != nil && errors.Is(err, dahua.ErrDialUnreachable) && port != 8888 {
 		altAddr := fmt.Sprintf("%s:8888", d.Host)
-		if c2, err2 := dahua.Dial(altAddr, d.Username, d.Password, timeout); err2 == nil {
+		c2, err2 := dahua.Dial(altAddr, d.Username, d.Password, timeout)
+		if err2 == nil {
 			return c2, 8888, nil
+		}
+		if errors.Is(err2, dahua.ErrAuthFailed) || errors.Is(err2, dahua.ErrAccountLocked) {
+			return nil, 8888, err2
 		}
 	}
 	return c, port, err

@@ -1466,3 +1466,123 @@ func TestBridgeStreamSanitizesUpstreamErrorCredentialsAndAcceptsStream3(t *testi
 	}
 }
 
+func TestBridgeChannelsAndStreamSingleLoginAttemptOnAuthAndLockout(t *testing.T) {
+	cases := []struct {
+		name        string
+		errHi       byte
+		errLo       byte
+		errBody     []byte
+		wantContain string
+	}{
+		{
+			name:        "wrong_password",
+			errHi:       0x01,
+			errLo:       0x00,
+			wantContain: "wrong password",
+		},
+		{
+			name:        "account_locked_with_lock_left_time",
+			errHi:       0x01,
+			errLo:       0x04,
+			errBody:     []byte("LockLeftTime:1474\r\n"),
+			wantContain: "LockLeftTime: 1474s",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			defer ln.Close()
+
+			var loginAttempts atomic.Int32
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go func(c net.Conn) {
+						defer c.Close()
+						hdr1 := make([]byte, 32)
+						if _, err := io.ReadFull(c, hdr1); err != nil {
+							return
+						}
+						realmBody := []byte("Realm:Login to 0123456789abcdef0123456789abcdef\r\nRandom:1234567890\r\n\r\n")
+						chal := make([]byte, 32+len(realmBody))
+						chal[0] = 0xb0
+						binary.LittleEndian.PutUint32(chal[4:8], uint32(len(realmBody)))
+						copy(chal[32:], realmBody)
+						if _, err := c.Write(chal); err != nil {
+							return
+						}
+						hdr2 := make([]byte, 32)
+						if _, err := io.ReadFull(c, hdr2); err != nil {
+							return
+						}
+						if hdr2[0] == 0xa0 && hdr2[1] == 0x05 {
+							loginAttempts.Add(1)
+						}
+						if n := binary.LittleEndian.Uint32(hdr2[4:8]); n > 0 {
+							_, _ = io.CopyN(io.Discard, c, int64(n))
+						}
+						resp := make([]byte, 32+len(tc.errBody))
+						resp[0] = 0xb0
+						binary.LittleEndian.PutUint32(resp[4:8], uint32(len(tc.errBody)))
+						resp[8], resp[9] = tc.errHi, tc.errLo
+						copy(resp[32:], tc.errBody)
+						_, _ = c.Write(resp)
+					}(conn)
+				}
+			}()
+
+			host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+			port, _ := strconv.Atoi(portStr)
+			apiKey := "lockout-guard-key"
+			_, ts := setupBridgeStreamTestServer(t, host, port, apiKey)
+
+			// 1. /api/v1/bridge/channels?probe_live=1 -> HTTP 403, strictly 1 login attempt.
+			loginAttempts.Store(0)
+			reqCh, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/bridge/channels?id=nvr-dahua-1&probe_live=1&stream=0", nil)
+			reqCh.Header.Set("X-Kspcam-Key", apiKey)
+			respCh, err := http.DefaultClient.Do(reqCh)
+			if err != nil {
+				t.Fatalf("GET bridge/channels: %v", err)
+			}
+			bodyCh, _ := io.ReadAll(respCh.Body)
+			_ = respCh.Body.Close()
+			if respCh.StatusCode != http.StatusForbidden {
+				t.Fatalf("bridge/channels status=%d want 403 (body=%s)", respCh.StatusCode, string(bodyCh))
+			}
+			if !strings.Contains(string(bodyCh), tc.wantContain) {
+				t.Fatalf("bridge/channels body=%q missing %q", string(bodyCh), tc.wantContain)
+			}
+			if got := loginAttempts.Load(); got != 1 {
+				t.Fatalf("bridge/channels loginAttempts=%d, want 1", got)
+			}
+
+			// 2. /api/v1/bridge/stream -> HTTP 403, strictly 1 login attempt.
+			loginAttempts.Store(0)
+			reqSt, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/bridge/stream?id=nvr-dahua-1&ch=0&stream=0", nil)
+			reqSt.Header.Set("X-Kspcam-Key", apiKey)
+			respSt, err := http.DefaultClient.Do(reqSt)
+			if err != nil {
+				t.Fatalf("GET bridge/stream: %v", err)
+			}
+			bodySt, _ := io.ReadAll(respSt.Body)
+			_ = respSt.Body.Close()
+			if respSt.StatusCode != http.StatusForbidden {
+				t.Fatalf("bridge/stream status=%d want 403 (body=%s)", respSt.StatusCode, string(bodySt))
+			}
+			if !strings.Contains(string(bodySt), tc.wantContain) {
+				t.Fatalf("bridge/stream body=%q missing %q", string(bodySt), tc.wantContain)
+			}
+			if got := loginAttempts.Load(); got != 1 {
+				t.Fatalf("bridge/stream loginAttempts=%d, want 1", got)
+			}
+		})
+	}
+}
+

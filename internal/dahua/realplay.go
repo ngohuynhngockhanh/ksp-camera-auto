@@ -206,7 +206,7 @@ func (c *Client) RealPlayWithOptions(ctx context.Context, channel int, stream in
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if isChannelLevelRealPlayErr(pathAErr) {
+	if isChannelLevelRealPlayErr(pathAErr) || errors.Is(pathAErr, ErrAuthFailed) || errors.Is(pathAErr, ErrAccountLocked) {
 		return nil, pathAErr
 	}
 

@@ -30,13 +30,14 @@ All frames: a 32-byte header + payload.
 1. Send realm request: header `0xa0010000` + 20×`0x00` + `0x050201010000a1aa`, no payload.
 2. Device replies (`\xb0`) with text `Realm:Login to <REALM>\r\nRandom:<RANDOM>\r\n`.
    - `realm` = the full `Login to <hex>` string; `random` = the Random value.
-3. Compute the login hash:
-   - `gen1` = Dahua "sofia" 8-char hash of the password (MD5 → compressor).
-   - `gen2` = `UPPER(MD5(user:random:UPPER(MD5(user:realm:pass))))`.
-   - `loginHash = user + "&&" + gen2 + UPPER(MD5(gen1))`.
+3. Compute the login hash (verified against official Dahua NetSDK `EncryptUserNameAndPasswdForDigestLogin`):
+   - `gen1` = Dahua "sofia" 8-char hash of the password (`DH_Superencipherment`: MD5 → 8-char `[0-9A-Za-z]` compressor).
+   - `gen2` (`H1`) = `UPPER(MD5(user:random:UPPER(MD5(user:realm:pass))))`.
+   - `gen1Challenge` (`H2`) = `UPPER(MD5(user:random:gen1))` (case-sensitive `user`).
+   - `loginHash = user + "&&" + H1 + H2`.
 4. Send login: header `0xa0050000` + `LE32(len(hash))` + 16×`0x00` +
    `0x050200080000a1aa`, payload = the hash string.
-5. Response header: `ErrorCode` at `[8:12]` (`0x0008` = OK), `SessionID` at `[16:20]`.
+5. Response header: `ErrorCode` at `[8:12]` (`0x0008` = OK; `0x01 0x00` = wrong password, `0x01 0x01` = invalid username, `0x01 0x04` = account locked with optional `LockLeftTime:<seconds>\r\n` in response body), `SessionID` at `[16:20]`.
 
 Then all calls are JSON-RPC `{"method","params","id","session"}` over `\xf6` frames.
 
