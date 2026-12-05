@@ -1283,7 +1283,7 @@ func (h *hikCamera) Probe(ctx context.Context) ([]StreamInfo, error) {
 	if h.useBinary(ctx) {
 		return h.binaryProbe(ctx)
 	}
-	if h.device.NVRChannel > 0 {
+	if h.device.NVRChannel > 0 && h.device.NVRID == "" {
 		ch := h.device.NVRChannel
 		var out []StreamInfo
 		for s := 0; s < 3; s++ {

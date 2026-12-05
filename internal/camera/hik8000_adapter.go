@@ -50,7 +50,7 @@ func newHik8000Camera(sdk *hik8000.Client, d config.Device, timeout time.Duratio
 }
 
 func (h *hikCamera) resolveChannel1(channel0 int) int {
-	if channel0 == 0 && h.device.NVRChannel > 0 {
+	if channel0 == 0 && h.device.NVRChannel > 0 && h.device.NVRID == "" {
 		return h.device.NVRChannel
 	}
 	return isapiChannel(channel0)
@@ -146,7 +146,7 @@ func (h *hikCamera) binaryDevMeta(ctx context.Context) (*hik8000.DeviceCfgV40, b
 }
 
 func (h *hikCamera) binaryChannels(ctx context.Context) []int {
-	if h.device.NVRChannel > 0 {
+	if h.device.NVRChannel > 0 && h.device.NVRID == "" {
 		return []int{h.device.NVRChannel}
 	}
 	devInfo := h.sdk.DeviceInfo()

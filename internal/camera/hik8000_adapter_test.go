@@ -1240,3 +1240,48 @@ func TestHik8000STDXMLNetworkFallbackToBinary(t *testing.T) {
 		t.Fatalf("after fallback SetStaticIP = (%+v, %v), want 192.168.1.77", binCfg2, err)
 	}
 }
+
+func TestHik8000HybridLinkedIPCIgnoresNVRChannel(t *testing.T) {
+	// Standalone 1-channel EZVIZ IPC linked to a separate NVR (NVRID != "", NVRChannel == 12)
+	// must probe/query channel 1 on itself, NOT channel 12 (which belongs to the NVR).
+	sdkSrv := startFakeHik8000Server(t, false, "CS-H8c-R100-TEST-00001", "CS-H8c-R100-1K2WKFL")
+	withHik8000FallbackPort(t, sdkSrv.port, sdkSrv.port)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cam, err := Open(ctx, config.Device{
+		Host:       "127.0.0.1",
+		Port:       8000,
+		Vendor:     config.VendorHikvision,
+		Username:   "admin",
+		Password:   sdkSrv.password,
+		NVRID:      "192.168.1.245:89",
+		NVRChannel: 12,
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatalf("Open hybrid-linked EZVIZ IPC: %v", err)
+	}
+	defer cam.Close()
+
+	hc := cam.(*hikCamera)
+	if got := hc.resolveChannel1(0); got != 1 {
+		t.Fatalf("resolveChannel1(0) with NVRID set = %d, want 1", got)
+	}
+	if chans := hc.binaryChannels(ctx); len(chans) == 0 || chans[0] != 1 {
+		t.Fatalf("binaryChannels with NVRID set = %v, want [1]", chans)
+	}
+	streams, err := cam.Probe(ctx)
+	if err != nil || len(streams) == 0 || streams[0].Channel != 1 {
+		t.Fatalf("Probe on hybrid-linked EZVIZ IPC = (%+v, %v), want channel 1 streams", streams, err)
+	}
+
+	// Direct NVR channel entry (NVRID == "", NVRChannel == 12) must still resolve to channel 12.
+	hcDirect := &hikCamera{device: config.Device{NVRChannel: 12}}
+	if got := hcDirect.resolveChannel1(0); got != 12 {
+		t.Fatalf("resolveChannel1(0) direct NVR entry = %d, want 12", got)
+	}
+	if chans := hcDirect.binaryChannels(ctx); len(chans) != 1 || chans[0] != 12 {
+		t.Fatalf("binaryChannels direct NVR entry = %v, want [12]", chans)
+	}
+}
