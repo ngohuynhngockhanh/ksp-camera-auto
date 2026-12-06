@@ -1029,8 +1029,10 @@ func TestBridgeHLSDahuaCamSDDVRIPFastTimeoutAndNegativeCache(t *testing.T) {
 	if !ok || !tgt.IsCamSD {
 		t.Fatalf("expected IsCamSD=true target, got ok=%v isCamSD=%v", ok, tgt.IsCamSD)
 	}
-	start := time.Now().Add(-5 * time.Minute)
-	end := time.Now()
+	// Use a historical clip (>90s old) since live-tail (<90s) CGI timeouts
+	// intentionally skip the 30m host-wide dahua-cgi blacklist.
+	start := time.Now().Add(-15 * time.Minute)
+	end := time.Now().Add(-10 * time.Minute)
 
 	// 1. Cam-SD cold lane order must skip dahua-dvrip and go straight to dahua-rtsp -> dahua-cgi,
 	//    while NVR (!IsCamSD) keeps dahua-cgi -> dahua-dvrip -> dahua-rtsp.
@@ -1541,8 +1543,10 @@ func TestBridgeHLSDahuaNVRDVRIPFailureCachedAcrossClips(t *testing.T) {
 	tgt := resolvedBridgeTarget{
 		Mid: "camera02", Source: nvr, Channel: 0, IsCamSD: false,
 	}
-	start := time.Now().Add(-5 * time.Minute)
-	end := time.Now()
+	// Use a historical clip (>90s old) since live-tail (<90s) CGI timeouts
+	// intentionally skip the 30m host-wide dahua-cgi blacklist.
+	start := time.Now().Add(-15 * time.Minute)
+	end := time.Now().Add(-10 * time.Minute)
 
 	// 1. Cold !IsCamSD target tries dahua-dvrip -> dahua-rtsp.
 	lanes1 := srv.bridge.buildIngestLanes(tgt, start, end)

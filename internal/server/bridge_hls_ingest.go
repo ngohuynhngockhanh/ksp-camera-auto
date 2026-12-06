@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -361,14 +363,87 @@ func (b *nvrBridge) resolveHikPorts(ctx context.Context, d config.Device) (rtspP
 
 // --- Stream Demuxer Frame Readers ---
 
+const (
+	// Post-first-frame per-read idle EOF thresholds for HTTP/pipe streaming
+	// frame readers (dahua-cgi loadfile.cgi, isapi-download, dahua-dvrip).
+	//
+	// Before the first video frame arrives, no idle timer is armed so cold NVR
+	// HDD seeks or skipped recycled DHFS clusters cannot trigger premature EOF.
+	// Once at least one video frame has been emitted:
+	//  - Live-tail clips (end within 2m of now) cap silence at 4s so an NVR that
+	//    blocks on an open .dav / ISAPI recording at the write head closes
+	//    cleanly as io.EOF instead of stalling up to clipIngestTimeout (4m).
+	//  - Historical clips cap mid-stream silence at 12s (generous for hourly
+	//    file-boundary seeks while still recovering from hung transfers).
+	liveTailIdleWindow = 2 * time.Minute
+	liveTailReadIdle   = 4 * time.Second
+	historicalReadIdle = 12 * time.Second
+)
+
+func postFirstFrameReadIdle(end time.Time) time.Duration {
+	if !end.IsZero() && time.Since(end) < liveTailIdleWindow {
+		return liveTailReadIdle
+	}
+	return historicalReadIdle
+}
+
+// readChunkWithIdle reads up to len(buf) bytes from rc while honoring ctx
+// cancellation and (when readIdle > 0, i.e. after the first video frame has
+// been decoded) closing via closeFn after readIdle of silence.
+//
+// When the idle timer fires before ctx is canceled, closeFn is guaranteed to
+// have completed (via its sync.Once) before returning idleEOF == true, ensuring
+// the underlying HTTP connection and any semaphores are released cleanly.
+func readChunkWithIdle(
+	ctx context.Context,
+	rc io.Reader,
+	buf []byte,
+	readIdle time.Duration,
+	closeFn func() error,
+) (n int, readErr error, idleEOF bool) {
+	var readDone atomic.Bool
+	var idleTimer *time.Timer
+	if readIdle > 0 {
+		idleTimer = time.AfterFunc(readIdle, func() {
+			if readDone.CompareAndSwap(false, true) {
+				_ = closeFn()
+			}
+		})
+	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = closeFn() })
+	n, readErr = rc.Read(buf)
+	stopped := stopCancel()
+	if idleTimer != nil {
+		if !readDone.CompareAndSwap(false, true) {
+			idleEOF = true
+		}
+		idleTimer.Stop()
+	}
+	if !stopped && ctx.Err() != nil {
+		_ = closeFn()
+		return 0, ctx.Err(), false
+	}
+	if idleEOF {
+		_ = closeFn()
+		if ctx.Err() != nil {
+			return 0, ctx.Err(), false
+		}
+	}
+	return n, readErr, idleEOF
+}
+
 // mpegPSFrameReader streams raw Hikvision IMKH + MPEG-PS bytes (from ISAPI
 // OpenDownloadTimeRange) directly through hik8000.MPEGPSDemuxer with zero disk
-// buffering and stops cleanly once unwrapped video duration exceeds clipDur+2s.
+// buffering and stops cleanly once unwrapped video duration exceeds clipDur+2s
+// or when the NVR stops producing bytes after the first video frame (open-file
+// live tail write head).
 type mpegPSFrameReader struct {
 	rc            io.ReadCloser
+	cancelFn      func()
 	demux         *hik8000.MPEGPSDemuxer
 	transport     string
 	clipDurMs     int64
+	readIdle      time.Duration
 	headerChecked bool
 	headerBuf     []byte
 	readBuf       []byte
@@ -379,12 +454,14 @@ type mpegPSFrameReader struct {
 	closeOnce     sync.Once
 }
 
-func newMPEGPSFrameReader(rc io.ReadCloser, channel1 uint8, clipDurMs int64, transport string) *mpegPSFrameReader {
+func newMPEGPSFrameReader(rc io.ReadCloser, cancelFn func(), channel1 uint8, end time.Time, clipDurMs int64, transport string) *mpegPSFrameReader {
 	return &mpegPSFrameReader{
 		rc:        rc,
+		cancelFn:  cancelFn,
 		demux:     hik8000.NewMPEGPSDemuxer(nil, channel1),
 		transport: transport,
 		clipDurMs: clipDurMs,
+		readIdle:  postFirstFrameReadIdle(end),
 		readBuf:   make([]byte, 32*1024),
 	}
 }
@@ -395,6 +472,9 @@ func (r *mpegPSFrameReader) SpeedX() float64   { return 0 }
 func (r *mpegPSFrameReader) Close() error {
 	var err error
 	r.closeOnce.Do(func() {
+		if r.cancelFn != nil {
+			r.cancelFn()
+		}
 		if r.rc != nil {
 			err = r.rc.Close()
 		}
@@ -423,10 +503,12 @@ func (r *mpegPSFrameReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, er
 			return dahua.MediaFrame{}, err
 		}
 
-		stopCancel := context.AfterFunc(ctx, func() { _ = r.Close() })
-		n, readErr := r.rc.Read(r.readBuf)
-		stopped := stopCancel()
-		if !stopped && ctx.Err() != nil {
+		var idle time.Duration
+		if r.hasFirstVideo {
+			idle = r.readIdle
+		}
+		n, readErr, idleEOF := readChunkWithIdle(ctx, r.rc, r.readBuf, idle, r.Close)
+		if !idleEOF && ctx.Err() != nil {
 			_ = r.Close()
 			return dahua.MediaFrame{}, ctx.Err()
 		}
@@ -435,7 +517,7 @@ func (r *mpegPSFrameReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, er
 			chunk := r.readBuf[:n]
 			if !r.headerChecked {
 				r.headerBuf = append(r.headerBuf, chunk...)
-				if len(r.headerBuf) < 40 && readErr == nil {
+				if len(r.headerBuf) < 40 && readErr == nil && !idleEOF {
 					continue
 				}
 				r.headerChecked = true
@@ -465,6 +547,16 @@ func (r *mpegPSFrameReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, er
 			}
 		}
 
+		if idleEOF {
+			log.Printf("bridge hls: %s post-first-frame read idle (%s) -> clean EOF", r.transport, r.readIdle)
+			r.eof = true
+			_ = r.Close()
+			if flushed, ferr := r.demux.Flush(); ferr == nil && len(flushed) > 0 {
+				r.pending = append(r.pending, flushed...)
+			}
+			continue
+		}
+
 		if readErr != nil {
 			if ctx.Err() != nil {
 				_ = r.Close()
@@ -487,7 +579,7 @@ func (r *mpegPSFrameReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, er
 }
 
 func (r *mpegPSFrameReader) checkDurationStop(f dahua.MediaFrame) bool {
-	if r.clipDurMs <= 0 || f.Kind != dahua.FrameVideo {
+	if f.Kind != dahua.FrameVideo {
 		return false
 	}
 	if !r.hasFirstVideo {
@@ -495,7 +587,7 @@ func (r *mpegPSFrameReader) checkDurationStop(f dahua.MediaFrame) bool {
 		r.firstVideoMs = f.TimestampMs
 		return false
 	}
-	return f.TimestampMs-r.firstVideoMs >= r.clipDurMs+2000
+	return r.clipDurMs > 0 && f.TimestampMs-r.firstVideoMs >= r.clipDurMs+2000
 }
 
 // dhavFrameReader streams raw Dahua DHAV (.dav) bytes from loadfile.cgi or
@@ -506,6 +598,7 @@ type dhavFrameReader struct {
 	demux         *dahua.DHAVDemuxer
 	transport     string
 	clipDurMs     int64
+	readIdle      time.Duration
 	readBuf       []byte
 	pending       []dahua.MediaFrame
 	eof           bool
@@ -539,6 +632,7 @@ func newDHAVFrameReader(rc io.ReadCloser, cancelFn func(), start, end time.Time,
 		demux:     demux,
 		transport: transport,
 		clipDurMs: clipDurMs,
+		readIdle:  postFirstFrameReadIdle(end),
 		readBuf:   make([]byte, 32*1024),
 	}
 }
@@ -564,11 +658,11 @@ func (r *dhavFrameReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, erro
 		if len(r.pending) > 0 {
 			f := r.pending[0]
 			r.pending = r.pending[1:]
-			if r.clipDurMs > 0 && f.Kind == dahua.FrameVideo {
+			if f.Kind == dahua.FrameVideo {
 				if !r.hasFirstVideo {
 					r.hasFirstVideo = true
 					r.firstVideoMs = f.TimestampMs
-				} else if f.TimestampMs-r.firstVideoMs >= r.clipDurMs+2000 {
+				} else if r.clipDurMs > 0 && f.TimestampMs-r.firstVideoMs >= r.clipDurMs+2000 {
 					_ = r.Close()
 					r.eof = true
 					r.pending = nil
@@ -585,10 +679,12 @@ func (r *dhavFrameReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, erro
 			return dahua.MediaFrame{}, err
 		}
 
-		stopCancel := context.AfterFunc(ctx, func() { _ = r.Close() })
-		n, readErr := r.rc.Read(r.readBuf)
-		stopped := stopCancel()
-		if !stopped && ctx.Err() != nil {
+		var idle time.Duration
+		if r.hasFirstVideo {
+			idle = r.readIdle
+		}
+		n, readErr, idleEOF := readChunkWithIdle(ctx, r.rc, r.readBuf, idle, r.Close)
+		if !idleEOF && ctx.Err() != nil {
 			_ = r.Close()
 			return dahua.MediaFrame{}, ctx.Err()
 		}
@@ -600,6 +696,12 @@ func (r *dhavFrameReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, erro
 				_ = r.Close()
 				return dahua.MediaFrame{}, derr
 			}
+		}
+		if idleEOF {
+			log.Printf("bridge hls: %s post-first-frame read idle (%s) -> clean EOF", r.transport, r.readIdle)
+			r.eof = true
+			_ = r.Close()
+			continue
 		}
 		if readErr != nil {
 			if ctx.Err() != nil {
@@ -1019,11 +1121,37 @@ func isHikHTTPTransportUnreachable(ctx context.Context, err error) bool {
 	return false
 }
 
-func isDahuaCGIPermanentFail(err error) bool {
+const dahuaCGILiveTailWindow = 90 * time.Second
+
+func isLiveTailClipEnd(end time.Time, window time.Duration) bool {
+	return !end.IsZero() && time.Since(end) < window
+}
+
+// isDahuaCGIStrictPermanentFail reports errors that prove HTTP CGI is
+// unavailable/unsupported on a host regardless of whether the requested clip
+// touches an open live-tail .dav file (closed/unreachable port, auth rejection,
+// or unsupported HTTP method/endpoint).
+func isDahuaCGIStrictPermanentFail(err error) bool {
 	if err == nil {
 		return false
 	}
 	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
+		return true
+	}
+	s := err.Error()
+	for _, code := range []string{"HTTP 401", "HTTP 403", "HTTP 405", "HTTP 501"} {
+		if strings.Contains(s, code) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDahuaCGIPermanentFail(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isDahuaCGIStrictPermanentFail(err) {
 		return true
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -1034,12 +1162,27 @@ func isDahuaCGIPermanentFail(err error) bool {
 		return true
 	}
 	s := err.Error()
-	for _, code := range []string{"HTTP 400", "HTTP 403", "HTTP 404", "HTTP 405", "HTTP 501"} {
+	for _, code := range []string{"HTTP 400", "HTTP 404"} {
 		if strings.Contains(s, code) {
 			return true
 		}
 	}
 	return false
+}
+
+// shouldMarkDahuaCGIFailed decides whether a dahua-cgi open error should
+// blacklist the entire host for hostCapsTTL (30m). For live-tail clips
+// (time.Since(end) < 90s), transient HTTP 400/404 and net.Error/header timeouts
+// commonly occur while an NVR is still writing the active .dav file and MUST
+// NOT blacklist the whole NVR — fall through to dahua-dvrip for that clip only.
+func shouldMarkDahuaCGIFailed(err error, end time.Time) bool {
+	if err == nil {
+		return false
+	}
+	if isLiveTailClipEnd(end, dahuaCGILiveTailWindow) {
+		return isDahuaCGIStrictPermanentFail(err)
+	}
+	return isDahuaCGIPermanentFail(err)
 }
 
 func shouldCacheDahuaDVRIPFailure(err error) bool {
@@ -1058,8 +1201,10 @@ func (b *nvrBridge) openHikISAPIDownloadLane(ctx context.Context, d config.Devic
 		httpPort = 80
 	}
 	cl := isapi.NewWithDialer(d.Host, httpPort, false, d.Username, d.Password, dialTimeout, b.s.dialContextForDevice(d, dialTimeout))
-	rc, err := cl.OpenDownloadTimeRange(ctx, d.Host, httpPort, hikCh*100+1, start, end)
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	rc, err := cl.OpenDownloadTimeRange(reqCtx, d.Host, httpPort, hikCh*100+1, start, end)
 	if err != nil {
+		reqCancel()
 		var he *isapi.HTTPStatusError
 		if errors.As(err, &he) {
 			switch he.StatusCode {
@@ -1073,7 +1218,7 @@ func (b *nvrBridge) openHikISAPIDownloadLane(ctx context.Context, d config.Devic
 		}
 		return nil, err
 	}
-	return newMPEGPSFrameReader(rc, uint8(hikCh), clipDurMs, "isapi-download"), nil
+	return newMPEGPSFrameReader(rc, reqCancel, uint8(hikCh), end, clipDurMs, "isapi-download"), nil
 }
 
 func (b *nvrBridge) openDahuaCGILane(ctx context.Context, d config.Device, channel int, start, end time.Time, clipDurMs int64, isCamSD bool) (clipFrameReader, error) {
@@ -1084,14 +1229,20 @@ func (b *nvrBridge) openDahuaCGILane(ctx context.Context, d config.Device, chann
 		// failures for 30m so subsequent clips pay 0ms.
 		dialTimeout, headerTimeout = 3*time.Second, 3*time.Second
 	}
-	rc, err := dahua.OpenDavCGIWithTimeouts(b.s.proxyContextForDevice(ctx, d), d.Host, d.Port, d.Username, d.Password, channel, start, end, dialTimeout, headerTimeout)
+	reqCtx, reqCancel := context.WithCancel(b.s.proxyContextForDevice(ctx, d))
+	rc, err := dahua.OpenDavCGIWithTimeouts(reqCtx, d.Host, d.Port, d.Username, d.Password, channel, start, end, dialTimeout, headerTimeout)
 	if err != nil {
-		if b.hostCaps != nil && ctx.Err() == nil && isDahuaCGIPermanentFail(err) {
-			b.hostCaps.markDahuaCGIFailed(d.Host)
+		reqCancel()
+		if b.hostCaps != nil && ctx.Err() == nil {
+			if shouldMarkDahuaCGIFailed(err, end) {
+				b.hostCaps.markDahuaCGIFailed(d.Host)
+			} else if isLiveTailClipEnd(end, dahuaCGILiveTailWindow) && isDahuaCGIPermanentFail(err) {
+				log.Printf("bridge hls: dahua-cgi live-tail transient failure on %s ch=%d (end=%s): %v — skipping 30m host blacklist, falling through", d.Host, channel, end.Format("15:04:05"), err)
+			}
 		}
 		return nil, err
 	}
-	return newDHAVFrameReader(rc, nil, start, end, clipDurMs, "dahua-cgi"), nil
+	return newDHAVFrameReader(rc, reqCancel, start, end, clipDurMs, "dahua-cgi"), nil
 }
 
 func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.Time) []ingestLane {

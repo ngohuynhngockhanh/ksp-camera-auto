@@ -274,21 +274,30 @@ func OpenDavCGIWithTimeouts(ctx context.Context, host string, port int, user, pa
 	)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
+		baseTransport.CloseIdleConnections()
 		release()
 		return nil, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		baseTransport.CloseIdleConnections()
 		release()
 		return nil, fmt.Errorf("dahua cgi loadfile %s: %w", host, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
 		_ = resp.Body.Close()
+		baseTransport.CloseIdleConnections()
 		release()
 		return nil, fmt.Errorf("dahua cgi loadfile %s: HTTP %d: %s", host, resp.StatusCode, strings.TrimSpace(string(b)))
 	}
-	return &semReadCloser{rc: resp.Body, release: release}, nil
+	return &semReadCloser{
+		rc: resp.Body,
+		release: func() {
+			baseTransport.CloseIdleConnections()
+			release()
+		},
+	}, nil
 }
 
 // StreamDavCGI downloads a [start, end] recording slice as raw DHAV (.dav)
