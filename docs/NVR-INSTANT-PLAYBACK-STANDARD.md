@@ -390,6 +390,43 @@ All 27 remaining live Hikvision NVR nodes (`3 armv7l` + `24 aarch64`, including 
 | 26 | `77.88.205.124` Magic Arena 3 (`arm64` 2G, 16ch `:82`) | `camera01` | `isapi-download` **`66.6×`** | **`514.6 ms`** | `22.5 ms` (`27.6 MB`) | `176.7 ms` | `hvc1 1440p yuv420p/tv` `0` | PASS `0/0/0` · `1216/1923 MB` |
 | 27 | `77.88.206.60` 99 CS11-3 (`arm64` 4G, 20ch) | `camera12` | `isapi-download` **`79.9×`** | **`340.3 ms`** | `15.8 ms` (`53.5 MB`) | **`101.7 ms`** | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` · `3004/3903 MB` |
 
+---
+
+## 10. Wave 4B Empirical Verification Summary (22/22 Remaining Live Dahua & KBVision NVRs — 100/100 = 100% Live Verified NVR & `[Cam-SD]` Fleet Complete, 2026-12-06)
+
+All 22 remaining live Dahua & KBVision NVR nodes (`1 armv7l` + `21 aarch64`, `23/23` NVRs including `2×NVR` `#5`, AI-calibrated `#4`, 18ch `noSt` `#11`, ch30 + 9 hidden Tiandy `#17`, and all 3 remaining KBVision NVRs `#20–#22` including 30ch `#22`) passed Gates **S1–S7** strictly 1-by-1 (**`0` `go-shinobi-ksp` restarts**, **`0` leaked `ffmpeg`**, **`0` branding/`/media/usb1`/`ai-calibration.json` mutations**, `21×` `dahua-cgi` `18.2×–177.0×` median `58.1×`, `1×` `dahua-dvrip` `69.6×`, **`0` `1×` fallbacks**, **Cold TTFF `146.0 ms` min / `285.1 ms` median / `1060.0 ms` max**, **10/10 S6 E2E verified**), converging **Fixes #14 and #15** into the golden binaries (`kspcam-arm64` `7eb9a88acc8f`, `kspcam-armv7` `1afb60280388`, `kspcam-amd64` `7082cbd2f942`):
+
+### 10.1 Converged Wave 4B Standard Fixes (#14 & #15 Fleet-Wide)
+1. **Fix #14 (`83a02a8`) — Dahua DHFS Recycled-Cluster Stale-Epoch Truncation (`internal/dahua/dhav.go`, `internal/server/bridge_hls_ingest.go`):** Caught on `#1 77.88.200.14` where hourly `.dav` boundaries (`07:00:00`, `08:00:00`, `06:59:45`) emitted ~5s of 18-day-old overwritten DHFS cluster frames (`2026-11-18`) before real video (`2026-12-06`), exploding `DHAVDemuxer.unwrapTimestamp` by `+18d` and truncating clips at `2.96s`. Added `WallClockEpochSec` + `(*DHAVDemuxer).SetEpochWindow(start-12h, end+12h)` (dropping stale frames before metadata/timestamp state) + `epDelta > 300` runaway clamp; re-verified `150–152` segs (`298.5–299.7s`, `18–35×`) on all 3 boundary clips.
+2. **Fix #15 (`a3b8e5f`) — Alternating Dual-PPS/VPS/SPS Multi-Parameter-Set `hvcC`/`avcC` + Versioned HLS Init Maps (`internal/fmp4/{nalu.go,muxer.go}`, `internal/server/bridge_hls.go`):** Caught on `#22 77.88.205.82` (`camera05` alternating `pps_id=0/1` + dual VPS/SPS across even/odd GOPs, failing 74/149 odd segments with `[hevc] PPS id out of range: 1`). Added `ExtractAllH265ParamSets`/`ExtractAllH264ParamSets`, `BuildHVCCMulti`/`BuildAVCCMulti` (`numNalus >= 1` strict `hvc1`/`avc1` + BT.709 TV-range `colr`), `(*Muxer).UpdateVideoParamSets`, and immutable versioned `init_v<N>.mp4` (`?sid=<sid>.v<N>`, zero `redbida-go` changes; unified superset `#EXT-X-MAP` on `ready` for FFmpeg/Safari/`hls.js`); re-verified `0` decode errors across even/odd HLS segments, `+faststart` MP4 (`38.8 MB`), and public E2E (`0/0/0`).
+
+### 10.2 Wave 4B 22-Node Verification Matrix (`redbida-go` = `87d08ffba35d` / `bcbdcadf1b60`)
+| # | Node / Club (`Arch`, Profile) | Tested Ch | Transport & Speed | Cold TTFF | Download TTFB | Seek | Color / Decode | E2E / RAM |
+|---|---|---|---|---:|---:|---|---|---|
+| 1 | `77.88.200.14` Việt Bóng (`armv7` 1G, 7ch) | `camera01` | `dahua-cgi` **`35.3×`** *(fix #14)* | **`413.6 ms`** | `38.9 ms` (`74.7 MB`) | `356.1 ms` | `avc1 1080p yuv420p/tv` `0` | PASS `:2023` `0/0/0` · `489/999 MB` |
+| 2 | `77.88.204.13` Pixel Cue (`arm64` 4G, 7ch) | `camera06` | `dahua-cgi` **`50.3×`** | **`463.4 ms`** | `30.5 ms` (`22.0 MB`) | `628.1 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` · `3107/3974 MB` |
+| 3 | `77.88.204.23` Win Gia Lai (`arm64` 4G, 14ch) | `camera09` | `dahua-cgi` **`79.4×`** | **`306.4 ms`** | `65.9 ms` (`33.3 MB`) | **`185.9 ms`** | `hvc1 2880×1620 yuv420p/tv` `0` | Block 1 rep · `3110/3974 MB` |
+| 4 | `77.88.204.38` Top Thái Nguyên CS1 (`arm64` 4G, 13ch+7IPC) | `camera01` | `dahua-cgi` **`65.9×`** | **`146.0 ms`** | `26.9 ms` (`18.7 MB`) | `405.1 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` (AI intact) · `2677/3963 MB` |
+| 5 | `77.88.204.43` 77 Billiards (`arm64` 2G, **2×NVR**) | `cam05`/`cam01` | `dahua-cgi` **`18.2×`** / **`33.6×`** | **`274`** / **`310 ms`** | `48.7` / `128.3 ms` | `274` / `296 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `:2023` `0/0/0` · `1129/1980 MB` |
+| 6 | `77.88.204.144` Lion King LT (`arm64` 2G, 8ch) | `camera01` | `dahua-cgi` **`122.0×`** | **`232.4 ms`** | `38.1 ms` (`20.6 MB`) | `261.8 ms` | `hvc1 2880×1620 yuv420p/tv` `0` | Block 2 rep · `1209/1923 MB` |
+| 7 | `77.88.204.149` MOI Billiards (`arm64` 2G, 14ch) | `camera01` | `dahua-dvrip` **`69.6×`** | `1060.0 ms` | `38.5 ms` (`33.9 MB`) | `812.6 ms` | `hvc1 2304×1296 yuv420p/tv` `0` | PASS `0/0/0` · `1067/1923 MB` |
+| 8 | `77.88.204.153` Bida 889 (`arm64` 2G, 3ch) | `camera08` | `dahua-cgi` **`77.9×`** | **`371.7 ms`** | `26.6 ms` (`18.7 MB`) | `227.8 ms` | `hvc1 1080p yuv420p/tv` `0` | Block 2 rep · `992/1794 MB` |
+| 9 | `77.88.204.164` CX King Luxury (`arm64` 2G, 5ch) | `camera01` | `dahua-cgi` **`23.0×`** | **`296.1 ms`** | `66.0 ms` (`73.7 MB`) | `313.3 ms` | `hvc1 1080p yuv420p/tv` `0` | Block 2 rep · `1138/1794 MB` |
+| 10 | `77.88.204.200` F-Zone (`arm64` 4G, 1ch `noSt`) | `camera11` | `dahua-cgi` **`25.7×`** | **`306.7 ms`** | `36.8 ms` (`75.6 MB`) | `464.7 ms` | `avc1 1080p yuv420p/tv` `0` | Block 2 rep · `1163/3963 MB` |
+| 11 | `77.88.205.5` Tok Tok 1 (`arm64` 2G, 18ch `noSt`) | `camera01` | `dahua-cgi` **`104.7×`** | **`231.1 ms`** | `40.2 ms` (`24.5 MB`) | `254.2 ms` | `hvc1 1440p yuv420p/tv` `0` | PASS `0/0/0` · `1038/1923 MB` |
+| 12 | `77.88.205.31` Khét (`arm64` 2G, 6ch) | `camera01` | `dahua-cgi` **`50.3×`** | **`224.0 ms`** | `31.4 ms` (`60.4 MB`) | `214.4 ms` | `hvc1 1080p yuv420p/tv` `0` | Block 3 rep · `1322/1923 MB` |
+| 13 | `77.88.205.38` Gen Z Triều Khúc (`arm64` 2G, 15ch) | `cam_..100` | `dahua-cgi` **`153.4×`** | **`248.2 ms`** | `32.5 ms` (`15.7 MB`) | **`195.3 ms`** | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` · `1165/1923 MB` |
+| 14 | `77.88.205.40` VTB (`arm64` 2G, 11ch) | `camera01` | `dahua-cgi` **`177.0×`** | **`304.9 ms`** | `39.8 ms` (`12.5 MB`) | **`157.1 ms`** | `hvc1 2880×1620 yuv420p/tv` `0` | Block 3 rep · `1142/1923 MB` |
+| 15 | `77.88.205.63` King Pool Arena (`arm64` 2G, 11ch) | `camera01` | `dahua-cgi` **`42.3×`** | **`272.3 ms`** | `59.6 ms` (`60.6 MB`) | `390.2 ms` | `hvc1 1440p yuv420p/tv` `0` | Block 3 rep · `1126/1923 MB` |
+| 16 | `77.88.205.67` BinK Quy Nhơn (`arm64` 2G, 14ch) | `camera01` | `dahua-cgi` **`44.8×`** | **`224.5 ms`** | `30.7 ms` (`56.6 MB`) | `314.7 ms` | `hvc1 1440p yuv420p/tv` `0` | PASS `0/0/0` · `1164/1923 MB` |
+| 17 | `77.88.205.80` Mỹ Đình HSG 2 (`arm64` 2G, ch30+9 Tiandy) | `camera09` | `dahua-cgi` **`49.8×`** | **`316.5 ms`** | `32.0 ms` (`20.5 MB`) | `530.1 ms` | `avc1 2880×1620 yuv420p/tv` `0` | Block 3 rep · `1122/1923 MB` |
+| 18 | `77.88.205.85` Lion King ND CS2 (`arm64` 2G, 6ch) | `camera01` | `dahua-cgi` **`28.2×`** | **`329.8 ms`** | `28.8 ms` (`76.2 MB`) | `278.8 ms` | `hvc1 2304×1296 yuv420p/tv` `0` | Block 4 rep · `1180/1923 MB` |
+| 19 | `77.88.205.113` HX ARENA (`arm64` 2G, 8ch) | `camera01` | `dahua-cgi` **`71.9×`** | **`312.1 ms`** | `38.4 ms` (`37.7 MB`) | `301.9 ms` | `hvc1 2880×1620 yuv420p/tv` `0` | Block 4 rep · `1215/1923 MB` |
+| 20 | `77.88.204.134` Bảo Anh CS3 (`arm64` 2G, KBV `:8888` `noSt`) | `cam_..200_c1` | `dahua-cgi` **`48.4×`** | **`195.2 ms`** | `30.2 ms` (`42.8 MB`) | `209.4 ms` | `hvc1 2880×1620 yuv420p/tv` `0` | PASS NVR/local · `1166/1923 MB` |
+| 21 | `77.88.205.68` CLB 1368 (`arm64` 2G, KBV `:8888`) | `camera05` | `dahua-cgi` **`80.4×`** | **`246.6 ms`** | **`15.1 ms`** (`37.6 MB`) | **`178.0 ms`** | `hvc1 1080p yuv420p/tv` `0` | Block 4 rep · `1303/1923 MB` |
+| 22 | `77.88.205.82` Hoàng Tom (`arm64` 2G, KBV `:37777` 30ch) | `camera05` | `dahua-cgi` **`71.5×`** *(fix #15)* | **`220.1 ms`** | `49.1 ms` (`38.8 MB`) | `263.7 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` · `1077/1923 MB` |
+
+
 
 
 
