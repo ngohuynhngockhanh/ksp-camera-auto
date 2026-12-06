@@ -449,7 +449,142 @@ Following Wave 4B (`100/100` live verified NVR & `[Cam-SD]` nodes), a strictly s
   | `77.88.205.36` 99 CS4-3 Dahua (`6/11` live) | `camera03` | `dahua-cgi` **`72.96×`** | **`205.3 ms`** | `39.0 ms` (`40.1 MB`) | `160.3 ms` | `hvc1 1080p yuv420p/tv` `0` | `931/1923 MB` (`0`) |
   | `77.88.207.13` TOP ONE HP (`14/16` live EZVIZ/Hik `:8000` `[Cam-SD]`, reclassified from `dahua:37777`; `store-top1-hp` S6 E2E `video_ready` `0/0/0` PASS) | `camera01` (`avc1`) / `camera12` (`hvc1 1296p`, `.112:80` = `404` webserver) | `hik8000` **`23.42×`** / **`10.22×`** | `2787.0 ms` / `4565.9 ms` *(hardware microSD seek floor: `166.6 ms` Go login+`PLAYSTART`, `2.66s` SD seek before byte 1, `183 ms` CMAF flush)* | **`12.3 ms`** (`29.3 MB`) / **`11.7 ms`** (`40.6 MB`) | `3238 ms` / `5055 ms` / switch PASS | `yuv420p/tv` `0` errs | `2477/3327 MB` (`0`), `0` restarts |
 - **Offline Notes (`15` remaining Part 2 nodes):**
-  - `15` nodes with `0` live recordings on LAN at probe time (pre-upgraded & ready immediately upon NVR power-on/link): `9` degraded/0r NVRs (`205.116`, `206.28`, `201.128`, `204.72`, `204.96`, `204.220`, `205.84`, `200.232`, `204.222`), `5` unlinked NVRs (`204.20`, `204.156`, `205.50`, `205.54`, `207.44`), and `1` Raysharp Lab (`207.70`). *(Note `77.88.207.13` `.250:80-c*` NVR entries were dead/removed and all 16 live `192.168.1.101..116` IPCs were converted cleanly to `hikvision:8000` with `.bak-pre-ezviz-fix` backup; `16/16` HTTP `200`, `14/16` live SD recs.)*
+  - `15` nodes with `0` live recordings on LAN at probe time (pre-upgraded & ready immediately upon NVR power-on/link): `9` degraded/0r NVRs (`205.116`, `206.28`, `201.128`, `204.72`, `204.96`, `204.220`, `205.84`, `200.232`, `204.222`), `5` unlinked NVRs (`204.20`, `204.156`, `205.50`, `205.54`, `207.44`), and `1` Raysharp Lab (`207.70`). *(Note `77.88.207.13` `.250:80-c*` NVR entries were dead/removed and all 16 live `192.168.1.101..116` IPCs were converted cleanly to `hikvision:8000` with `.bak-pre-ezviz-fix` backup; `16/16` HTTP `200`, `14/16` live SD recs. Note `77.88.204.20` was subsequently relinked 18/18 and migrated to Hybrid 7+11 Watch-Only Realtime NVR Offload — see Section 12.4.)*
+
+---
+
+## 12. Hybrid 6–7 Local SD + Realtime NVR Offload Standard (`2026-12-06`)
+
+High-density clubs (`16–20` cameras on a `58–115 GB` Box microSD) suffer heavy continuous write amplification (`~174 GB/day`, `f2fs` GC/flush spikes up to `92.9%` disk util) and short local retention (`6.5–7.5h` despite `video_config=range=72`). The **Hybrid 6–7 Local SD + Realtime NVR Offload** standard keeps the top **6–7 highest-traffic / VIP / AI cameras** recording locally (`mode="record"`) while offloading all remaining NVR-backed cameras to **zero-SD-write realtime NVR playback** (`0 B/s` to `/media/usb1`, live-tail `v_nvr_` clips up to `now - 3s` served via Instant CMAF-HLS).
+
+### 12.1 Architecture & Mode Selection
+
+| Tier / Profile | Monitor Config (`shinobi.sqlite`) | SD Writes (`/media/usb1`) | Background `ffmpeg` | Live View Path | Hub / Alarm Behavior | Recommended Use |
+|---|---|---:|---|---|---|---|
+| **Local-SD Tier (6–7 cams)** | `mode="record"`, `details.nvr_direct` unset (`"0"`) | Active (`~65 GB/day`, `~17.5–19.2h` local + `72h+` Hybrid NVR tail) | `1` `-f segment` + RAM HLS worker/cam | Shinobi `/hls/<ke>/<mid>/s.m3u8` | `0` alarms; Hub green | Top 6–7 busiest / VIP / high-cut / AI / non-NVR tables |
+| **Profile A — Watch-Only SD Offload (Default)** | `mode="start"` + `details.nvr_direct="1"` | **`0 B/s`** | `1` RAM HLS-only worker/cam (`/dev/shm/streams`) | Shinobi `/hls/<ke>/<mid>/s.m3u8` (works with `hls_using_go2rtc=false`, zero `go2rtc` dependency) | **`0` MQTT alarms** (`CAMERA_DIE`/`SD_PROBLEM`); **Hub `ffmpeg_count` 100% green** | **Default** for boxes with CPU/RAM headroom (`>= 2 GB` RAM, load `< 2.5`) |
+| **Profile B — Zero-Idle Full Offload** | `mode="idle"` + `details.nvr_direct="1"` + `hls_using_go2rtc=true` | **`0 B/s`** | **`0` idle `ffmpeg`** (saves CPU/RAM/LAN pull) | On-demand `go2rtc` `/inutjsc/<mid>.m3u8` (requires compiled `/root/go2rtc.yaml` + `go2rtc_linux_*` online) | **`0` MQTT alarms** via `countHealthyIdleBridgeCameras` (requires `shinobi_camera_id` + `shinobi_monitor_token`/`shinobi_token`); cosmetic Hub `ffWarn` (`ffmpeg_count < cameras_count`) | Wired Gigabit LAN NVRs on CPU/RAM-constrained boxes *(not slow Wi-Fi `[Cam-SD]`)* |
+| **FORBIDDEN — `mode="stop"`** | **NEVER USE** | `0 B/s` | `0` | **BROKEN** (omitted from `go2rtc.yaml` at `sysworker.go:531`) | **FIRES `CAMERA_DIE`** (ignored by `countHealthyIdleBridgeCameras` at `sysworker.go:848`) | **Prohibited for active cameras** |
+
+> **Critical Invariant:** `details.nvr_direct="1"` is **not** read by `go-shinobi-ksp/internal/engine/engine.go` — setting `nvr_direct="1"` alone does **NOT** stop local SD recording. Offloaded monitors MUST set **both** `mode="start"` (Profile A) or `mode="idle"` (Profile B) **and** `details.nvr_direct="1"`. Global prerequisites: `go-shinobi-ksp` `nvr_direct_fallback: true`, `kspcam` `bridge.enabled: true` + `100%` of offloaded cameras mapped in `/opt/ksp-cam/cameras.yaml`, and NVR clock synced within **`<= 2s`** of box clock.
+
+### 12.2 The 8 Standard Realtime Hardening Fixes (`2026-12-06`)
+
+End-to-end codebase & live-tail auditing identified 7 realtime offload traps plus NVR `[R]+[M]` micro-file fragmentation. All **8 fixes** were implemented, unit/race-tested (`go test -race` 0 races), cross-compiled into the new golden binaries (Section 12.5), and empirically validated on production nodes:
+
+#### `go-shinobi-ksp` (`internal/server/nvr_bridge.go`, `nvr_bridge_test.go`)
+1. **Fix S-1 (Trap #2 — Bypass 10-Min `analyzeLocalCoverage` Head-Gap Clamp):** Added `isMonitorExplicitNVR` / `isMonitorNVRRealtime` / `monitorPrefersRealtimeNVR`. Whenever `details.nvr_direct=="1"` (or `nvr_fallback=="1"`) OR `mode != "record"` (`"start"` / `"idle"`), `shouldMergeVirtualNVR` triggers across both single-`mid` and multi-monitor queries and `fetchMidVirtualRows` bypasses `analyzeLocalCoverage`'s `10m` `hasHeadGap` / `solidTailOnly` clamp — guaranteeing immediate realtime live-tail `v_nvr_` clips up to `liveCap = now - 3s` (`durSec >= 5`) even when recent leftover local `.mp4`s exist. Normal `mode=="record"` without `nvr_direct` keeps exact existing `analyzeLocalCoverage` semantics.
+2. **Fix S-2 (Contiguous `[R]+[M]` NVR Span Coalescing):** Added `coalesceTimeSpans(rawSpans, 3*time.Second)` inside `sliceRecordingsToVirtualRows` — sorts parsed NVR spans ascending by `Start` and merges overlapping/adjacent `[R]`+`[M]` segments (`next.Start <= cur.End + 3s`) prior to wall-clock `sliceDur` slicing. Eliminates hundreds of `<250s` fragmented virtual stubs on Motion+Regular NVRs while preserving real `>3s` recording gaps and live-tail emission.
+3. **Fix S-3 (Trap #3 — Staggered Switchover Seam Trimming):** Added `subtractTimeSpans` against coalesced `localSpans` when `trimLocalSeams` (`realtimeNVR`) is true. Instead of dropping an entire 5-min virtual slot whenever a staggered local `.mp4` (`((camNum-1)*13)%300`s) overlaps `>= 15s`, trims `[cs, ce]` around local clips to emit exact uncovered remainders (`0s` seam hole, `0s` overlap, `0` duplicates on 100%-covered staggered slots).
+
+#### `ksp-camera-auto` (`internal/server/bridge_hls_ingest.go`, `internal/dahua/cgi_recordings.go`, `bridge_hls_livetail_test.go`)
+4. **Fix K-1 (Trap #5 — Post-First-Frame Read-Idle EOF & Transport Socket Cleanup):** Added `postFirstFrameReadIdle(end)` (**`4s`** live-tail when `!end.IsZero() && time.Since(end) < 2m`; **`12s`** historical) and zero-goroutine-leak `readChunkWithIdle` (`time.AfterFunc` + `atomic.Bool`) on both `dhavFrameReader` (`dahua-cgi`) and `mpegPSFrameReader` (`isapi-download`), armed **strictly after `hasFirstVideo == true`** (preserving immunity during cold NVR seeks). On write-head stall, child `reqCancel` aborts the HTTP stream, flushes buffered PES (`r.demux.Flush()`), drains pending frames, invokes `baseTransport.CloseIdleConnections()` inside `OpenDavCGIWithTimeouts`/`semReadCloser.release`, releases `playbackSem`, and returns clean `io.EOF` — eliminating 4-min open-`.dav` hangs and dangling sockets.
+5. **Fix K-2 (Trap #6 — Live-Tail `<90s` CGI Transient Errors Do Not 30m-Blacklist Host):** Added `dahuaCGILiveTailWindow = 90s`, `isLiveTailClipEnd`, `isDahuaCGIStrictPermanentFail`, and `shouldMarkDahuaCGIFailed(err, end)`. Transient `HTTP 400/404`, `net.Error` timeouts (`8s` `ResponseHeaderTimeout`), or `context.DeadlineExceeded` on live-tail clips (`< 90s` from `now`) fall through to `dahua-dvrip` for that clip only without triggering the 30-min host-wide `dahuaCGIFailed` blacklist (preserving blacklisting for historical `>= 90s` failures and strict permanent errors `ECONNREFUSED`/`EHOSTUNREACH`/`ENETUNREACH`/`HTTP 401/403/405/501`).
+
+#### `redbida-go` (`internal/server/{nvr_bridge,ai_studio,kiosk,server}.go`, `internal/shinobi/shinobi.go`, `internal/sysworker/sysworker.go`)
+6. **Fix R-1 (Trap #1 — Dual-Layer CheckVAR Cache & Breaker Flush):** Added `flushCheckVarCaches(ctx)` (wired into `/new-check-var`, `/api/dashboard/checkvar`, and Kiosk `defaultKioskCheckVarFlush`) that concurrently fires `POST <kspcam>/api/v1/bridge/flush-cache` AND `GET <shinobi>/<apiKey>/checkvar` (`2s` timeout each, fault-isolated) and invalidates `monMetaCache` — clearing both `kspcam`'s `recCache` (`15s` live-tail / `3m` historical) AND `go-shinobi-ksp`'s negative bridge circuit breaker in one CheckVAR click.
+7. **Fix R-2 (Trap #7 — Parallel 4-Worker Watch-Only SD Health Probe):** Parallelized `countCamsWithoutRecording` in `sysworker.go` using a bounded `4`-worker pool and `25s` timeout (`bridgeHealthCheckTimeout = 25s`, also applied to `countHealthyIdleBridgeCameras`) — preventing 10–18 Watch-Only cameras on cold/serial NVRs from timing out the old serial `15s` context and firing false `SD_PROBLEM` alarms.
+8. **Fix R-3 (Trap #4 — AI Studio & Kiosk Lookback Stale-Local Bypass):** Added short-TTL (`30s` positive / `10s` negative, `800ms` loopback timeout) `monMetaCache`, `isMonitorWatchOnlyOrNVRDirect` (`mode=="start"||"idle"` or `details.nvr_direct=="1"`), and `isLocalClipStale` (`> 10m`). `handleAIVideos` and `discoverKioskClips` bypass leftover local `.mp4`s on Watch-Only/Idle/`nvr_direct=1` monitors or whenever the newest local `.mp4` is `> 10m` old, seamlessly falling back to Shinobi/NVR merged clips.
+
+### 12.3 Operational Runbook, Caveats & 7-Point Verification Gate
+
+1. **Pre-Flight Backups (Mandatory):**
+   - Take an online SQLite `.backup()` snapshot of `/opt/go-shinobi-ksp/shinobi.sqlite` (`.bak-pre-hybrid-YYYYMMDD`), back up `/opt/ksp-cam/cameras.yaml`, and preserve `.bak-*` copies of `go-shinobi-ksp`, `kspcam`, and `redbida-go` before atomic binary swap.
+2. **NVR Inventory Link & Clock Sync (`<= 2s` + NTP):**
+   - Confirm `/api/v1/bridge/status` resolves `100%` of offloaded cameras with `isCamSd: false` and correct 1-based `nvrChannel` (guard against Shinobi re-sync overwriting `cameras.yaml` with unlinked direct cam IPs).
+   - Verify NVR wall-clock vs box clock is **`<= 2s`** and NTP is enabled (`0.vn.pool.ntp.org:123` + backup servers, `TimeZone=12` Bangkok).
+   - **Gotcha — Custom NVR HTTP Port (e.g. `4.20` `:81`):** `kspcam`'s `/api/device-time` (`dahua.GetTimeConfig/SetTimeConfig`) currently dials HTTP `:80`, and `DecideTimeSync` requires `hostTimeTrusted=true` + `|drift| > 60s`. When an NVR exposes HTTP on a custom port (like `:81`), sync time & enable NTP directly via Dahua CGI on `:81` and confirm via `HTTP :81 Date` header + `/api/v1/bridge/recordings` newest `endTime` lag (`<= 2s`).
+   - **Gotcha — 100%-Full Cyclic NVR HDD (`nvrWatchdog: false`):** On cyclic-overwrite NVRs where `storageUsedBytes == storageTotalBytes` stays constant (e.g. `4.20` `5.92 TB`), `kspcam`'s `recordingDiskStalled` misinterprets constant `used==total` as a stalled disk after 2 min and fires `RestartRecording` (`RecordMode=2→1`). Keep `nvrWatchdog: false` on cyclic-full NVRs after confirming `RecordMode[ch].Mode=1`.
+   - **Gotcha — Long-Uptime Stale FRPC Tunnel:** If a public domain (`http://store-*.video.io.vn`) returns FRP `404` on a multi-week uptime box, restart `inut-frpc-config.service` (zero config changes) before running Playwright E2E.
+3. **Data-Driven Camera Split Selection (Top 6–7 Local SD):**
+   - Rank tables using 14-day analytics (`vod` plays, `cut`, `download`, `qr`, egress MB), prioritize VIP tables (`Bàn TV Vip1`, VIP rooms), any AI-calibrated / non-NVR / lagging cameras, and balance offloaded channels across NVRs when multiple NVRs exist (`maxPerNvr=2` per NVR).
+   - Keeping **6–7 local cameras** cuts SD write volume by **`61–62.5%`** and boosts local SD retention **`2.6–2.7×`** (`~6.6–7.5h → ~17.5–19.2h`, plus `72h+` seamless Hybrid NVR tail).
+4. **Safe Pruning & DB Sync (NEVER Format `/media/usb1`!):**
+   - Update only the offloaded monitors in `shinobi.sqlite` to `mode="start"` (Profile A) or `mode="idle"` (Profile B) and `details.nvr_direct="1"`.
+   - Delete **strictly** `/media/usb1/<ke>/<offloaded_mid>/*.mp4` inside the offloaded camera directories (`0` files touched in the 6–7 Local-SD directories, **NEVER format or unmount `/media/usb1`**), then run `POST /api/v1/admin/videos/sync` (or restart `go-shinobi-ksp` reconciliation) so `0` stale rows remain and SD capacity is immediately reclaimed for the Local-6/7 tier.
+5. **7-Point Mandatory Verification Gate (Hybrid Offload):**
+   1. **Disk Before/After:** `/media/usb1` drops from `~84%` to `~33–35%` immediately; Local-6/7 dirs grow cleanly toward `~17.5–19.2h` retention.
+   2. **Zero-Write Window (`>= 10–13 min`):** **`0` new `.mp4` files** created across all offloaded dirs; exact `ffmpeg` worker count (`6–7` `-f segment` + remaining HLS-only in Profile A, or `6–7` total in Profile B).
+   3. **100% Live HLS:** Every monitor (`100%`) returns HTTP `200` on `/hls/<ke>/<mid>/s.m3u8` (or `/inutjsc/<mid>.m3u8` in Profile B) with fresh segments (`<= 2s` age).
+   4. **Realtime `v_nvr_` Lag & Clean Slicing:** `100%` offloaded cameras return full 72h `v_nvr_` lists with newest end-time lag **`+3..+8s`** and **`<= 1`** `<250s` live-tail/boundary slice on `[R]+[M]` channels (Fix S-2).
+   5. **CheckVAR Dual-Layer Flush:** `POST /api/dashboard/checkvar` & `GET /new-check-var` return HTTP `200`, refreshing newest `v_nvr_` clip to `~3–5s` lag. *(Note: non-blocking follow-up — Watch-Only CheckVAR still nudges a ~1s segment rollover on Local-6/7 `ffmpeg` workers.)*
+   6. **Live-Tail CMAF-HLS Decode + `/download`:** Cold `idle → ready` live-tail clips (4+ offloaded cams) plus `>24h` historical Local-SD hybrid clip pass `ffprobe` (`hevc/hvc1` `yuv420p/tv`), instant `+faststart` `/download`, and **`0` decode errors**.
+   7. **Zero False Alarms + Public Playwright E2E:** Multiple `sysworker` cycles with `disable_alarm_camera=false` confirm **`0` `CAMERA_DIE`** and **`0` `SD_PROBLEM`** on MQTT `/data/alarms`; public Playwright E2E (`e2e_public.mjs`, Desktop `1366×900` + Mobile `390×844`) passes **`0/0/0`** errors on both offloaded Watch-Only tabs and Local-SD + 72h Hybrid tab (`tapShown=false`, `0` `/videos-hls/` on local load, HTTP `206` local + HTTP `200` hybrid `v_nvr_`).
+
+### 12.4 Verified Production Rollout Records (`2026-12-06`)
+
+#### 12.4.1 Hoàng Tom Billiards (`77.88.205.82`, `inut_205_82`, `store-hoangtom-1.video.io.vn`, `ke=mia`) — Hybrid 6-Local + 10-Watch-Only
+- **Hardware & Topology:** Allwinner H616 `aarch64` (`2 GB` RAM, `59G` f2fs `/media/usb1`), `16` cameras across **2 Dahua NVRs** — NVR 1 `192.168.1.108` (`camera01..09`, ch `4,5,8,9,10,13,14,15,16`, pure `[R]`) and NVR 2 `192.168.1.252` (`camera10..16`, ch `1,2,3,5,6,7,8`; `camera11..16` use `[R]+[M]` Motion+Regular split with `148–411` `.dav`/24h).
+- **Fix S-2 Live Proof (NVR 2 `[R]+[M]` Coalescing):** `<250s` fragmented virtual stubs across 72h dropped from **`319–1,206` → `1`** (boundary/live-tail only) on `camera12` (`864` rows), `camera14` (`865`), `camera15` (`865`), and `camera16` (`864`) — enabling the balanced 6+10 split across both NVRs (`6` offloaded on `.108`, `4` on `.252`).
+- **Applied 6+10 Split & Live Verification:**
+  - **6 Local-SD (`mode="record"`, `nvr_direct` unset):** `camera02, camera07, camera08` (NVR 1 `.108`) + `camera11, camera12, camera13` (NVR 2 `.252`).
+  - **10 Watch-Only (`mode="start"`, `details.nvr_direct="1"`):** `camera01, camera03, camera04, camera05, camera06, camera09` (NVR 1 `.108`) + `camera10, camera14, camera15, camera16` (NVR 2 `.252`).
+- **Measured Results (7/7 Gate PASS):**
+  - **Storage & Retention:** `/media/usb1` **`49G (84%, 9.6G avail) → 20G (34–35%, 39–40G avail)`** (**`-29G`** freed, `815` Watch-Only `.mp4`s pruned, SQLite `1,262 → 481` rows; SD writes `-62.5%` `~174 → ~65 GB/day`; local retention **`6.58h → ~17.5h`** + `72h+` NVR).
+  - **Zero-Write & Live HLS:** **`0` new `.mp4`s** across all 10 Watch-Only dirs over **`828s` (`13m48s`)**; `16/16` `ffmpeg` (`6` `-f segment` + `10` RAM HLS-only); **`16/16`** `/hls/mia/<mid>/s.m3u8` HTTP `200` (`0.0–1.9s` age).
+  - **Realtime Lag & CheckVAR:** All 10 Watch-Only cams live-tail lag **`+3.7s..+7.2s`** (`865–872` rows/72h); CheckVAR `camera01` (`2.18s`) & `camera14` (`5.36s`) HTTP `200`.
+  - **Live-Tail + Historical CMAF-HLS & `/download` (`dahua-cgi`, `hevc/hvc1 yuv420p/tv`, `+faststart`):**
+    | `mid` | Clip & Type (`dur`, `lag`) | Cold TTFF / Ready | Speed (`buf/tot`) | `/download` (TTFB / Speed) | Decode (`seg0/segL/dl0/dlL`) |
+    |---|---|---:|---:|---|---|
+    | `camera01` | `.108` live-tail (`132.4s`, `+3.9s`) | **`329 ms`** / `2.43s` | **`59.8×`** (`130.5/132s`) | `31 ms` / **`53.5 MB/s`** | `0 / 0 / 0 / 0` PASS |
+    | `camera05` | `.108` dual-PPS live-tail (`164.9s`, `+3.4s`) | **`298 ms`** / `2.92s` | **`62.8×`** (`166/164s`) | `33 ms` / **`51.3 MB/s`** | `0 / 0 / 0 / 0` PASS *(note: `init+seg_001` dual-PPS handled via versioned `#EXT-X-MAP` & merged in `/download`)* |
+    | `camera10` | `.252` live-tail (`209.1s`, `+3.3s`) | **`218 ms`** / `4.68s` | **`46.2×`** (`209.1/209s`) | `33 ms` / **`55.3 MB/s`** | `0 / 0 / 0 / 0` PASS |
+    | `camera14` | `.252` `[R]+[M]` live-tail (`254.6s`, `+3.4s`) | **`170 ms`** / `5.68s` | **`47.3×`** (`256/254s`) | `38 ms` / **`55.4 MB/s`** | `0 / 0 / 0 / 0` PASS |
+    | `camera16` | `.252` `[R]+[M]` live-tail (`300.0s`, `+6.0s`) | **`224 ms`** / `8.35s` | **`35.7×`** (`293.5/300s`) | `38 ms` / **`54.1 MB/s`** | `0 / 0 / 0 / 0` PASS |
+    | `camera12` | `.252` Local-6 `>24h` (`300.0s`) | **`224 ms`** / `6.26s` | **`50.2×`** (`301/300s`) | `48 ms` / **`51.6 MB/s`** | `0 / 0 / 0 / 0` PASS |
+  - **Alarms & Public Playwright E2E (`http://store-hoangtom-1.video.io.vn`):** **`0` `CAMERA_DIE`**, **`0` `SD_PROBLEM`** (`>10` sysworker cycles, `disable_alarm_camera=false`); Playwright Desktop & Mobile **`0/0/0`** PASS on `camera01` (`tab 0`, `313–389 ms`), `camera14` (`tab 13`, Mobile `308–418 ms` / switch `95–192 ms`), and `camera12` (`local-tab 11`, `tapShown=false`, `hlsRequests=0`, HTTP `206`).
+
+#### 12.4.2 `4.20` MTP Billiards Huế (`77.88.204.20`, `inut_204_20`, `store-mtp.video.io.vn`, `ke=mtp`) — NVR Relink + Clock Sync + Hybrid 7-Local + 11-Watch-Only
+- **Root Cause of Prior `nvr=0`:** On `2026-11-12`, a Shinobi re-sync overwrote `/opt/ksp-cam/cameras.yaml` with unlinked direct camera entries (`192.168.1.191..208:37777`, `nvrId: ""`), and **`0/18`** standalone `IPC-HFW1439TL1-A-IL` cameras had microSD cards. In addition, the `DHI-NVR4232-4KS3` (`192.168.1.190:37777`, `5.92 TB` HDD, `~10.5 days` retention) had **`-15s` clock skew** (`nvrSyncTimeFromHost: false`) and exposed custom HTTP port **`:81`** (`:80` refused).
+- **NVR Relink & Clock Sync Fix:** Linked `18/18` cameras in `/opt/ksp-cam/cameras.yaml` (`sourceId=192.168.1.190:37777`, `isCamSd=false`, `maxPerNvr=2`), synced NVR wall-clock directly via Dahua CGI on `:81` + enabled NTP (`0.vn.pool.ntp.org:123` + backups, `TimeZone=12`), and kept `nvrWatchdog: false` (cyclic 100%-full `5.92 TB` HDD). Clock skew dropped **`-14..-15s → <= 2s`**, and `/api/v1/bridge/recordings` newest `endTime` lag across all `18/18` cameras dropped **`14.2–15.2s → 1.2–2.1s`** (`18/18` HTTP `200`).
+- **Complete 18-Camera Channel Mapping & VIP-Safe 7+11 Split:**
+  | `mid` | Cam IP | NVR `ch` (1b) | Table Name | Role | Live HLS (`age`) | Bridge Lag | 72h Rows (`loc`/`nvr`) | Realtime `v_nvr_` Lag |
+  |---|---|---:|---|---|---|---:|---|---:|
+  | `camera01` | `.208` | 1 | `Bàn TV Vip1` | **Local-7** | `200` (`0.7s`) | `2.0s` | `866` (`92`/`774`) | Local active + 72h Hybrid |
+  | `camera02` | `.191` | 2 | `VIP 2` | **Local-7** | `200` (`1.9s`) | `1.5s` | Local (`99` MP4) + Hybrid | Local active + 72h Hybrid |
+  | `camera03` | `.196` | 3 | `LO 1` | Watch-11 | `200` (`0.6s`) | `1.9s` | `865` (`0`/`865`) | **`+4.8s`** *(CheckVAR **`+3.4s`**)* |
+  | `camera04` | `.195` | 4 | `LO 2` | Watch-11 | `200` (`0.1s`) | `1.3s` | `865` (`0`/`865`) | **`+4.6s`** |
+  | `camera05` | `.194` | 5 | `LO 3` | **Local-7** | `200` (`1.4s`) | `1.8s` | Local (`99` MP4) + Hybrid | Local active + 72h Hybrid |
+  | `camera06` | `.193` | 6 | `LO 4` | **Local-7** | `200` (`0.6s`) | `1.2s` | Local (`101` MP4) + Hybrid | Local active + 72h Hybrid |
+  | `camera07` | `.192` | 7 | `LO 5` | **Local-7** | `200` (`0.2s`) | `1.6s` | Local (`100` MP4) + Hybrid | Local active + 72h Hybrid |
+  | `camera08` | `.199` | 8 | `LO 6` | **Local-7** | `200` (`1.3s`) | `2.0s` | Local (`100` MP4) + Hybrid | Local active + 72h Hybrid |
+  | `camera09` | `.198` | 9 | `LO 7` | **Local-7** | `200` (`0.6s`) | `1.4s` | Local (`100` MP4) + Hybrid | Local active + 72h Hybrid |
+  | `camera10` | `.197` | 10 | `LO 8` | Watch-11 | `200` (`1.8s`) | `1.9s` | `865` (`0`/`865`) | **`+4.6s`** |
+  | `camera11` | `.207` | 11 | `LO 9` | Watch-11 | `200` (`0.7s`) | `1.3s` | `865` (`0`/`865`) | **`+5.3s`** |
+  | `camera12` | `.206` | 12 | `LO 10` | Watch-11 | `200` (`0.2s`) | `1.7s` | `865` (`0`/`865`) | **`+4.3s`** |
+  | `camera13` | `.205` | 13 | `LO 11` | Watch-11 | `200` (`1.3s`) | `2.1s` | `865` (`0`/`865`) | **`+4.6s`** |
+  | `camera14` | `.204` | 14 | `LO 12` | Watch-11 | `200` (`0.5s`) | `1.7s` | `865` (`0`/`865`) | **`+4.4s`** |
+  | `camera15` | `.200` | 15 | `LIBRE 4` | Watch-11 | `200` (`1.5s`) | `1.2s` | `865` (`0`/`865`) | **`+4.7s`** |
+  | `camera16` | `.201` | 16 | `LIBRE 3` | Watch-11 | `200` (`0.7s`) | `1.5s` | `865` (`0`/`865`) | **`+4.5s`** |
+  | `camera17` | `.202` | 17 | `LIBRE 2` | Watch-11 | `200` (`2.0s`) | `2.0s` | `865` (`0`/`865`) | **`+4.5s`** |
+  | `camera18` | `.203` | 18 | `LIBRE 1` | Watch-11 | `200` (`1.3s`) | `1.4s` | `865` (`0`/`865`) | **`+4.5s`** |
+- **Measured Results (7/7 Gate PASS):**
+  - **Storage & Retention:** `/media/usb1` (`115G`) **`91G (84%, 18G avail) → 36–37G (33–34%, 72–73G avail)`** (**`-55.4 GB`** freed, `1,008` Watch-Only `.mp4`s pruned, `videos/sync` `indexed: 643, removed: 0`; SD writes `-61%`; local retention **`7.5h → ~19.2h`** + `~10.5d` NVR).
+  - **Zero-Write & Live HLS:** **`0` new `.mp4`s** across all 11 Watch-Only dirs over **`784s` (`13m04s`)**; `18/18` `ffmpeg` (`7` `-f segment` + `11` RAM HLS-only); **`18/18`** `/hls/mtp/<mid>/s.m3u8` HTTP `200` (`0.1–2.0s` age).
+  - **Live-Tail + Historical CMAF-HLS & `/download` (`dahua-dvrip`, `hevc/hvc1 2560×1440 yuv420p/tv + aac`):**
+    | `mid` | Clip & Type (`dur`) | Cold TTFF (`pl`) / Ready | Speed (`buf/tot`, segs) | `/download` Speed | Decode Errors |
+    |---|---|---:|---:|---:|---:|
+    | `camera03` | live-tail (`236.0s`) | **`1.01s`** (`0.95s`) / `6.84s` | **`41.60×`** (`236/237s`, `118`) | `44.73 MB` / **`21.93 MB/s`** | **`0`** |
+    | `camera10` | live-tail (`238.0s`) | **`1.18s`** (`1.13s`) / `6.93s` | **`41.94×`** (`238/237s`, `119`) | `45.07 MB` / **`38.69 MB/s`** | **`0`** |
+    | `camera13` | live-tail (`236.0s`) | **`1.17s`** (`1.03s`) / `6.96s` | **`42.12×`** (`236/237s`, `118`) | `44.71 MB` / **`32.44 MB/s`** | **`0`** |
+    | `camera18` | live-tail (`238.0s`) | **`0.91s`** (`0.86s`) / `6.67s` | **`41.97×`** (`238/238s`, `119`) | `45.09 MB` / **`36.64 MB/s`** | **`0`** |
+    | `camera01` | Local-7 `>24h` (`300.0s`) | **`1.13s`** (`1.06s`) / `10.18s` | **`34.04×`** (`300/300s`, `150`) | `56.83 MB` / **`22.96 MB/s`** | **`0`** |
+  - **Alarms & Public Playwright E2E (`http://store-mtp.video.io.vn`):** MQTT `/data/alarms` confirmed **`0` `CAMERA_DIE`**, **`0` `SD_PROBLEM`**, **`0` `NO_CAMERA_PROCESS`**, **`0` `NO_FRPC_PROCESS`** (`disable_alarm_camera=false`). Restarted stale 14-day `inut-frpc-config.service` (0 config changes) restoring all 6 proxies to `HTTP 200 OK`; Playwright Desktop & Mobile **`0/0/0`** PASS on `camera03` (`tab 2`), `camera13` (`tab 12`), and fresh-context `camera01` (`tab 0` Local-7 VIP: `871` clips, `tapShown=false`, `0` `/videos-hls/` on local load, local HTTP `206` + hybrid `#500` `v_nvr_` HTTP `200`).
+
+### 12.5 Updated Golden Binary SHA-256 Reference Table (`2026-12-06`)
+
+All binaries static (`CGO_ENABLED=0`), stripped (`-ldflags="-s -w"`), incorporating Fixes **#1–#15** plus the **8 Realtime Hybrid Offload Hardening Fixes (`S-1..S-3`, `K-1..K-2`, `R-1..R-3`)**:
+
+| Component | Target Arch | Artifact Name | SHA-256 |
+|---|---|---|---|
+| **`go-shinobi-ksp`** | `linux/arm64` | `go-shinobi-ksp-arm64` | `25df6d18e55f974e4f921471c29ae316848a37ebcfbddb6ee2644d3c27faaf43` |
+| **`go-shinobi-ksp`** | `linux/arm` (`GOARM=7`) | `go-shinobi-ksp-armv7` | `cbe2cdb035e301c64b18719f73f61553dbcf62d8806a8888000cfb70cd480841` |
+| **`kspcam`** | `linux/arm64` | `kspcam-arm64` | `a2276d08cb81800838e1bb17f7bd4746777888b5ecb677514776b8392fc89330` |
+| **`kspcam`** | `linux/arm` (`GOARM=7`) | `kspcam-armv7` | `618d90d9f090c89400b305d332406d7b4a46428e277c1de6ba87e570641dffa5` |
+| **`kspcam`** | `linux/amd64` | `kspcam-amd64` | `6b46ca867790d7ffc3a19bd00a05c6811cfd34507be3d22613b76cfca812604e` |
+| **`redbida-go`** | `linux/arm64` | `redbida-go-arm64` | `600aad125e84357d9b84fd0224deea2eb6b659e0010694d68c7ad5ade4075dbd` |
+| **`redbida-go`** | `linux/arm` (`GOARM=7`) | `redbida-go-armv7` | `78ab7d1376cb38c4e077d68772743c71eba316f17e448f1ce9314c7b602ebad4` |
+
 
 
 
