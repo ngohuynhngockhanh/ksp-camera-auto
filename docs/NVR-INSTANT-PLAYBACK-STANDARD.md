@@ -441,15 +441,15 @@ Following Wave 4B (`100/100` live verified NVR & `[Cam-SD]` nodes), a strictly s
 
 ### 11.2 Part 2 — Remaining `19/19` Online NVR-Equipped Nodes (`100%` Gate S1 PASS)
 - **Upgraded (`18` full Go + `1` Raysharp Lab `kspcam`-only):** `15` `arm64` + `3` `armv7` full Go (`:2028/healthz`, `:2023/`, `/nvr-player.js` all HTTP `200`) + `77.88.207.70` Raysharp Lab (`arm64`, `--kspcam-only`, `:2028/healthz` HTTP `200`).
-- **3 Newly-Live NVRs Verified 100% PASS on `bench_node.py` (S2–S5 & S7):**
+- **4 Newly-Live NVR & Reclassified EZVIZ/Hikvision `[Cam-SD]` Nodes Verified on `bench_node.py`:**
   | Node / Club | Tested Ch | Transport & Speed | Cold TTFF | Download TTFB | Seek | Color / Decode | RAM (`swap`) |
   |---|---|---|---:|---:|---|---|---|
   | `77.88.204.36` LEO Hik (`9/17` live) | `camera02` | `rtsp-16x` **`16.03×`** | **`523.9 ms`** | `36.1 ms` (`53.5 MB`) | `345.1 ms` | `hvc1 1080p yuv420p/tv` `0` | `1098/1980 MB` (`0`) |
   | `77.88.205.28` King Hik (`10/11` live) | `camera07` | `rtsp-16x` **`16.01×`** | **`414.8 ms`** | `31.5 ms` (`63.9 MB`) | `379.8 ms` | `hvc1 1440p yuv420p/tv` `0` | `1153/1923 MB` (`0`) |
   | `77.88.205.36` 99 CS4-3 Dahua (`6/11` live) | `camera03` | `dahua-cgi` **`72.96×`** | **`205.3 ms`** | `39.0 ms` (`40.1 MB`) | `160.3 ms` | `hvc1 1080p yuv420p/tv` `0` | `931/1923 MB` (`0`) |
-- **Orphan / Offline Notes (`16` remaining Part 2 nodes):**
-  - `77.88.207.13` (TOP ONE HP Mixed): Dahua NVR channels offline on LAN; only unlinked orphan `cam_192_168_1_101_80` (port `80` closed, `554/8000` open) live, and duplicate stale `dahua:37777` entry on same IP `192.168.1.101` caused `IsCamSD=false`, bypassing `preferHik8000` into `rtsp-16x` at `1.02×` (`12.3s` TTFF; S3 `avc1 1080p` `0` errs, S4 `4.4 ms`, S5/S7 PASS; tracked as an optional future enhancement to honor `hostCaps.isPreferHik8000` even when `!IsCamSD`).
-  - `15` nodes with `0` live recordings on LAN at probe time (pre-upgraded & ready immediately upon NVR power-on/link): `9` degraded/0r NVRs (`205.116`, `206.28`, `201.128`, `204.72`, `204.96`, `204.220`, `205.84`, `200.232`, `204.222`), `5` unlinked NVRs (`204.20`, `204.156`, `205.50`, `205.54`, `207.44`), and `1` Raysharp Lab (`207.70`).
+  | `77.88.207.13` TOP ONE HP (`14/16` live EZVIZ/Hik `:8000` `[Cam-SD]`, reclassified from `dahua:37777`; `store-top1-hp` S6 E2E `video_ready` `0/0/0` PASS) | `camera01` (`avc1`) / `camera12` (`hvc1 1296p`, `.112:80` = `404` webserver) | `hik8000` **`23.42×`** / **`10.22×`** | `2787.0 ms` / `4565.9 ms` *(hardware microSD seek floor: `166.6 ms` Go login+`PLAYSTART`, `2.66s` SD seek before byte 1, `183 ms` CMAF flush)* | **`12.3 ms`** (`29.3 MB`) / **`11.7 ms`** (`40.6 MB`) | `3238 ms` / `5055 ms` / switch PASS | `yuv420p/tv` `0` errs | `2477/3327 MB` (`0`), `0` restarts |
+- **Offline Notes (`15` remaining Part 2 nodes):**
+  - `15` nodes with `0` live recordings on LAN at probe time (pre-upgraded & ready immediately upon NVR power-on/link): `9` degraded/0r NVRs (`205.116`, `206.28`, `201.128`, `204.72`, `204.96`, `204.220`, `205.84`, `200.232`, `204.222`), `5` unlinked NVRs (`204.20`, `204.156`, `205.50`, `205.54`, `207.44`), and `1` Raysharp Lab (`207.70`). *(Note `77.88.207.13` `.250:80-c*` NVR entries were dead/removed and all 16 live `192.168.1.101..116` IPCs were converted cleanly to `hikvision:8000` with `.bak-pre-ezviz-fix` backup; `16/16` HTTP `200`, `14/16` live SD recs.)*
 
 
 
