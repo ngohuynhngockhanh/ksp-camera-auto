@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
@@ -156,6 +158,31 @@ func (c *hostCapsCache) setPorts(host string, rtspPort, devManagePort int) {
 	e.rtspPort = rtspPort
 	e.devManagePort = devManagePort
 	e.portsAt = time.Now()
+}
+
+func (c *hostCapsCache) setRTSPPort(host string, rtspPort int) {
+	if rtspPort <= 0 || rtspPort > 65535 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[host]
+	if e == nil {
+		e = &hostCapEntry{}
+		c.entries[host] = e
+	}
+	e.rtspPort = rtspPort
+	e.portsAt = time.Now()
+}
+
+func (c *hostCapsCache) clearPorts(host string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.entries[host]; e != nil {
+		e.portsAt = time.Time{}
+		e.rtspPort = 0
+		e.devManagePort = 0
+	}
 }
 
 func (c *hostCapsCache) isPreferHik8000(host string) bool {
@@ -326,10 +353,178 @@ func (b *nvrBridge) resolveTVTTimezone(ctx context.Context, d config.Device) *ti
 	return loc
 }
 
+const (
+	shinobiRTSPPortsTTL    = 5 * time.Minute
+	shinobiRTSPPortsErrTTL = 1 * time.Minute
+)
+
+func (b *nvrBridge) invalidateRTSPPort(host string) {
+	if b.hostCaps != nil {
+		b.hostCaps.clearPorts(host)
+	}
+	b.rtspPortMu.Lock()
+	delete(b.rtspPorts, host)
+	b.shinobiPortsAt = time.Time{}
+	b.rtspPortMu.Unlock()
+}
+
+func (b *nvrBridge) lookupShinobiRTSPPort(ctx context.Context, host string) int {
+	host = strings.TrimSpace(host)
+	if host == "" || b.s == nil || b.s.shinobi == nil {
+		return 0
+	}
+	b.rtspPortMu.Lock()
+	ttl := shinobiRTSPPortsTTL
+	if b.shinobiPortsErr {
+		ttl = shinobiRTSPPortsErrTTL
+	}
+	if !b.shinobiPortsAt.IsZero() && time.Since(b.shinobiPortsAt) < ttl {
+		rp := b.shinobiPorts[host]
+		if rp > 0 {
+			if b.rtspPorts == nil {
+				b.rtspPorts = make(map[string]int)
+			}
+			b.rtspPorts[host] = rp
+		}
+		b.rtspPortMu.Unlock()
+		if rp > 0 && b.hostCaps != nil {
+			b.hostCaps.setRTSPPort(host, rp)
+		}
+		return rp
+	}
+	b.rtspPortMu.Unlock()
+
+	sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	mons, err := b.s.shinobi.ListMonitors(sctx)
+	if err != nil {
+		b.rtspPortMu.Lock()
+		b.shinobiPortsAt = time.Now()
+		b.shinobiPortsErr = true
+		rp := b.shinobiPorts[host]
+		b.rtspPortMu.Unlock()
+		return rp
+	}
+
+	active := make(map[string]int, len(mons))
+	stopped := make(map[string]int)
+	for _, m := range mons {
+		mh, rp := shinobi.ExtractMonitorHostAndRTSPPort(m)
+		if mh == "" || rp <= 0 {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(m.Mode), "stop") {
+			if _, exists := stopped[mh]; !exists {
+				stopped[mh] = rp
+			}
+			continue
+		}
+		if prev, exists := active[mh]; !exists || (prev == 554 && rp != 554) {
+			active[mh] = rp
+		}
+	}
+	merged := make(map[string]int, len(active)+len(stopped))
+	for h, p := range stopped {
+		merged[h] = p
+	}
+	for h, p := range active {
+		merged[h] = p
+	}
+
+	b.rtspPortMu.Lock()
+	b.shinobiPorts = merged
+	b.shinobiPortsAt = time.Now()
+	b.shinobiPortsErr = false
+	rp := merged[host]
+	if rp > 0 {
+		if b.rtspPorts == nil {
+			b.rtspPorts = make(map[string]int)
+		}
+		b.rtspPorts[host] = rp
+	}
+	b.rtspPortMu.Unlock()
+	if rp > 0 && b.hostCaps != nil {
+		b.hostCaps.setRTSPPort(host, rp)
+	}
+	return rp
+}
+
+// resolveConfiguredRTSPPort resolves a device's custom RTSP port from:
+//  1. Explicit config.Device.RTSPPort (cameras.yaml)
+//  2. Cached hostCaps / b.rtspPorts[d.Host]
+//  3. Local Shinobi monitor RTSP URLs (rtsp://user:pass@host:PORT/...)
+//
+// Returns 0 when none of those sources specifies a port.
+func (b *nvrBridge) resolveConfiguredRTSPPort(ctx context.Context, d config.Device) int {
+	if d.RTSPPort > 0 && d.RTSPPort <= 65535 {
+		return d.RTSPPort
+	}
+	if b.hostCaps != nil {
+		if rp, _, ok := b.hostCaps.getPorts(d.Host); ok && rp > 0 && rp <= 65535 {
+			return rp
+		}
+	}
+	b.rtspPortMu.Lock()
+	rp := b.rtspPorts[d.Host]
+	b.rtspPortMu.Unlock()
+	if rp > 0 && rp <= 65535 {
+		return rp
+	}
+	if rp := b.lookupShinobiRTSPPort(ctx, d.Host); rp > 0 && rp <= 65535 {
+		return rp
+	}
+	return 0
+}
+
+// resolveDahuaRTSPPort resolves the RTSP port for a Dahua/Imou device from
+// device.RTSPPort, cached b.rtspPorts/hostCaps, Shinobi monitor URLs, or
+// DVRIP configManager.getConfig("RTSP"), falling back to 554.
+func (b *nvrBridge) resolveDahuaRTSPPort(ctx context.Context, d config.Device) int {
+	if rp := b.resolveConfiguredRTSPPort(ctx, d); rp > 0 {
+		return rp
+	}
+	if b.s != nil && strings.TrimSpace(d.Host) != "" {
+		pctx, cancel := context.WithTimeout(b.s.proxyContextForDevice(ctx, d), 3*time.Second)
+		defer cancel()
+		dvripPort := b.resolveDahuaDVRIPPort(d)
+		opts := b.s.dahuaDialOptions(d, 3*time.Second)
+		cl, err := dahua.DialWithOptions(pctx, d.Host, dvripPort, d.Username, d.Password, opts)
+		if err != nil && dvripPort != 8888 && errors.Is(err, dahua.ErrDialUnreachable) && pctx.Err() == nil {
+			cl, err = dahua.DialWithOptions(pctx, d.Host, 8888, d.Username, d.Password, opts)
+			if err == nil && b.hostCaps != nil {
+				b.hostCaps.setDahuaDVRIPPort(d.Host, 8888)
+			}
+		}
+		if err == nil {
+			rp, rerr := cl.GetRTSPPort()
+			_ = cl.Close()
+			if rerr == nil && rp > 0 && rp <= 65535 {
+				if b.hostCaps != nil {
+					b.hostCaps.setRTSPPort(d.Host, rp)
+				}
+				b.rtspPortMu.Lock()
+				if b.rtspPorts == nil {
+					b.rtspPorts = make(map[string]int)
+				}
+				b.rtspPorts[d.Host] = rp
+				b.rtspPortMu.Unlock()
+				return rp
+			}
+		}
+	}
+	return 554
+}
+
 func (b *nvrBridge) resolveHikPorts(ctx context.Context, d config.Device) (rtspPort, devManagePort int) {
+	explicitRP := 0
+	if d.RTSPPort > 0 && d.RTSPPort <= 65535 {
+		explicitRP = d.RTSPPort
+	}
 	if b.hostCaps != nil {
 		if rp, dm, ok := b.hostCaps.getPorts(d.Host); ok {
-			if rp <= 0 {
+			if explicitRP > 0 {
+				rp = explicitRP
+			} else if rp <= 0 {
 				rp = 554
 			}
 			return rp, dm
@@ -340,21 +535,32 @@ func (b *nvrBridge) resolveHikPorts(ctx context.Context, d config.Device) (rtspP
 		defer cancel()
 		cl := isapi.NewWithDialer(d.Host, d.Port, false, d.Username, d.Password, 4*time.Second, b.s.dialContextForDevice(d, 4*time.Second))
 		if rp, dm, err := cl.GetAdminAccessPorts(pctx); err == nil && (rp > 0 || dm > 0) {
-			if rp <= 0 {
+			if explicitRP > 0 {
+				rp = explicitRP
+			} else if rp <= 0 {
 				rp = 554
 			}
 			if b.hostCaps != nil {
 				b.hostCaps.setPorts(d.Host, rp, dm)
 			}
 			b.rtspPortMu.Lock()
+			if b.rtspPorts == nil {
+				b.rtspPorts = make(map[string]int)
+			}
 			b.rtspPorts[d.Host] = rp
 			b.rtspPortMu.Unlock()
 			return rp, dm
 		}
 	}
+	if explicitRP > 0 {
+		return explicitRP, 0
+	}
 	b.rtspPortMu.Lock()
 	rp := b.rtspPorts[d.Host]
 	b.rtspPortMu.Unlock()
+	if rp <= 0 {
+		rp = b.lookupShinobiRTSPPort(ctx, d.Host)
+	}
 	if rp <= 0 {
 		rp = 554
 	}
@@ -1398,7 +1604,8 @@ func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.T
 		return []ingestLane{{
 			name: "tiandy-rtsp",
 			open: func(ctx context.Context) (clipFrameReader, error) {
-				u := buildTiandyRTSPPlaybackURL(d.Host, d.Username, d.Password, tgt.Channel, start, end)
+				rtspPort := b.resolveConfiguredRTSPPort(ctx, d)
+				u := buildTiandyRTSPPlaybackURL(d.Host, rtspPort, d.Username, d.Password, tgt.Channel, start, end)
 				return b.openPlainRTSPLane(ctx, d, u, durSec)
 			},
 		}}
@@ -1407,7 +1614,8 @@ func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.T
 		return []ingestLane{{
 			name: "raysharp-rtsp",
 			open: func(ctx context.Context) (clipFrameReader, error) {
-				u := buildRaysharpRTSPPlaybackURL(d.Host, d.Username, d.Password, tgt.Channel, start, end)
+				rtspPort := b.resolveConfiguredRTSPPort(ctx, d)
+				u := buildRaysharpRTSPPlaybackURL(d.Host, rtspPort, d.Username, d.Password, tgt.Channel, start, end)
 				return b.openPlainRTSPLane(ctx, d, u, durSec)
 			},
 		}}
@@ -1417,7 +1625,11 @@ func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.T
 			name: "tvt-rtsp",
 			open: func(ctx context.Context) (clipFrameReader, error) {
 				loc := b.resolveTVTTimezone(ctx, d)
-				u := tvt.BuildRTSPPlaybackURL(d.Host, tvt.DefaultRTSPPort, d.Username, d.Password, tgt.Channel, start, end, loc)
+				rtspPort := b.resolveConfiguredRTSPPort(ctx, d)
+				if rtspPort <= 0 {
+					rtspPort = tvt.DefaultRTSPPort
+				}
+				u := tvt.BuildRTSPPlaybackURL(d.Host, rtspPort, d.Username, d.Password, tgt.Channel, start, end, loc)
 				return b.openPlainRTSPLane(ctx, d, u, durSec)
 			},
 		}}
@@ -1427,12 +1639,15 @@ func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.T
 	}
 }
 
-func buildTiandyRTSPPlaybackURL(host, user, pass string, channel0Based int, start, end time.Time) string {
+func buildTiandyRTSPPlaybackURL(host string, rtspPort int, user, pass string, channel0Based int, start, end time.Time) string {
+	if rtspPort <= 0 || rtspPort > 65535 {
+		rtspPort = 554
+	}
 	const f = "2006_01_02_15_04_05"
 	u := url.URL{
 		Scheme: "rtsp",
 		User:   url.UserPassword(user, pass),
-		Host:   net.JoinHostPort(host, "554"),
+		Host:   net.JoinHostPort(host, strconv.Itoa(rtspPort)),
 		Path:   "/cam/playback",
 	}
 	u.RawQuery = fmt.Sprintf("channel=%d&starttime=%s&endtime=%s", channel0Based+1, start.Format(f), end.Format(f))
@@ -1665,10 +1880,15 @@ func (r *chainedDahuaRTSPReader) ReadFrame(ctx context.Context) (dahua.MediaFram
 }
 
 func (b *nvrBridge) openChainedDahuaRTSPLane(ctx context.Context, d config.Device, channel int, start, end time.Time, durSec float64, isCamSD bool) (clipFrameReader, error) {
+	rtspPort := b.resolveDahuaRTSPPort(ctx, d)
 	urlForSeg := func(segStart, segEnd time.Time) string {
-		return buildDahuaRTSPURL(d.Host, d.Username, d.Password, channel, segStart, segEnd)
+		return buildDahuaRTSPURL(d.Host, rtspPort, d.Username, d.Password, channel, segStart, segEnd)
 	}
-	return b.openChainedDahuaRTSPWithURL(ctx, d, urlForSeg, start, end, durSec, isCamSD)
+	r, err := b.openChainedDahuaRTSPWithURL(ctx, d, urlForSeg, start, end, durSec, isCamSD)
+	if err != nil && errors.Is(err, syscall.ECONNREFUSED) && d.RTSPPort <= 0 {
+		b.invalidateRTSPPort(d.Host)
+	}
+	return r, err
 }
 
 func (b *nvrBridge) openChainedDahuaRTSPWithURL(

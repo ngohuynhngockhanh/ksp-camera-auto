@@ -52,6 +52,34 @@ func (c *Client) setObjectTable(name string, table map[string]any) error {
 	return nil
 }
 
+// GetRTSPPort reads the device's configured RTSP service port from the DVRIP
+// configManager "RTSP" table (e.g. 554, 12345, 8554).
+func (c *Client) GetRTSPPort() (int, error) {
+	table, err := c.getObjectTable("RTSP")
+	if err != nil {
+		return 0, err
+	}
+	var port int
+	switch v := table["Port"].(type) {
+	case float64:
+		port = int(v)
+	case int:
+		port = v
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			port = int(n)
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			port = n
+		}
+	}
+	if port <= 0 || port > 65535 {
+		return 0, fmt.Errorf("dahua: invalid RTSP port %v in RTSP config", table["Port"])
+	}
+	return port, nil
+}
+
 // NetworkConfig is the device's Network table: the default interface name
 // plus one raw field map per network interface (typically just "eth0"; a
 // Wi-Fi-capable model adds a second, e.g. "eth2", per

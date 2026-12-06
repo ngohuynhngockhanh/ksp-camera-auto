@@ -516,15 +516,27 @@ func (d *dahuaCamera) FindRecordings(ctx context.Context, channel int, start, en
 	return d.client.FindRecordings(channel, start, end)
 }
 
+func (d *dahuaCamera) resolveRTSPPort() int {
+	if d.device.RTSPPort > 0 && d.device.RTSPPort <= 65535 {
+		return d.device.RTSPPort
+	}
+	if d.client != nil {
+		if p, err := d.client.GetRTSPPort(); err == nil && p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	return 554
+}
+
 // StreamPlayback streams a channel's [start,end] recording to w as MP4.
 func (d *dahuaCamera) StreamPlayback(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
-	return dahua.StreamPlayback(d.proxyCtx(ctx), w, d.device.Host, d.device.Username, d.device.Password, channel, start, end)
+	return dahua.StreamPlaybackPort(d.proxyCtx(ctx), w, d.device.Host, d.resolveRTSPPort(), d.device.Username, d.device.Password, channel, start, end)
 }
 
 // StreamPlaybackFast: Dahua RTSP playback is already faster-than-realtime
 // (~400x), so the fast path is just the normal one.
 func (d *dahuaCamera) StreamPlaybackFast(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
-	return dahua.StreamPlayback(d.proxyCtx(ctx), w, d.device.Host, d.device.Username, d.device.Password, channel, start, end)
+	return dahua.StreamPlaybackPort(d.proxyCtx(ctx), w, d.device.Host, d.resolveRTSPPort(), d.device.Username, d.device.Password, channel, start, end)
 }
 
 // StreamNative streams a channel's [start,end] recording to w as native .dav.

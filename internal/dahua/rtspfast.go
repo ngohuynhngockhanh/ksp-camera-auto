@@ -33,6 +33,12 @@ const fastChunk = 90 * time.Second
 // into one continuous, VLC-playable stream. Everything stays TCP-interleaved
 // and piped straight to w — nothing is written to the box's disk.
 func StreamPlaybackFast(ctx context.Context, w io.Writer, host, user, pass string, channel int, start, end time.Time) error {
+	return StreamPlaybackFastPort(ctx, w, host, 554, user, pass, channel, start, end)
+}
+
+// StreamPlaybackFastPort is like StreamPlaybackFast but connects to rtspPort
+// (defaulting to 554 when <= 0 or > 65535).
+func StreamPlaybackFastPort(ctx context.Context, w io.Writer, host string, rtspPort int, user, pass string, channel int, start, end time.Time) error {
 	select {
 	case playbackSem <- struct{}{}:
 		defer func() { <-playbackSem }()
@@ -65,7 +71,7 @@ func StreamPlaybackFast(ctx context.Context, w io.Writer, host, user, pass strin
 		if ce.After(end) {
 			ce = end
 		}
-		if loopErr = streamChunkFast(ctx, pw, host, user, pass, channel, t, ce, tsOffset); loopErr != nil {
+		if loopErr = streamChunkFast(ctx, pw, host, rtspPort, user, pass, channel, t, ce, tsOffset); loopErr != nil {
 			break
 		}
 		tsOffset += ce.Sub(t).Seconds()
@@ -87,6 +93,12 @@ func StreamPlaybackFast(ctx context.Context, w io.Writer, host, user, pass strin
 // Dahua/Imou IPCs that do not expose 0xf4 PlayBack.download). Callers remux
 // the resulting MPEG-TS into +faststart hvc1 MP4 with zero CPU transcoding.
 func StreamTSFast(ctx context.Context, w io.Writer, host, user, pass string, channel int, start, end time.Time) error {
+	return StreamTSFastPort(ctx, w, host, 554, user, pass, channel, start, end)
+}
+
+// StreamTSFastPort is like StreamTSFast but connects to rtspPort (defaulting
+// to 554 when <= 0 or > 65535).
+func StreamTSFastPort(ctx context.Context, w io.Writer, host string, rtspPort int, user, pass string, channel int, start, end time.Time) error {
 	select {
 	case playbackSem <- struct{}{}:
 		defer func() { <-playbackSem }()
@@ -99,7 +111,7 @@ func StreamTSFast(ctx context.Context, w io.Writer, host, user, pass string, cha
 		if ce.After(end) {
 			ce = end
 		}
-		if err := streamChunkFast(ctx, w, host, user, pass, channel, t, ce, tsOffset); err != nil {
+		if err := streamChunkFast(ctx, w, host, rtspPort, user, pass, channel, t, ce, tsOffset); err != nil {
 			return err
 		}
 		tsOffset += ce.Sub(t).Seconds()
@@ -112,7 +124,7 @@ func StreamTSFast(ctx context.Context, w io.Writer, host, user, pass string, cha
 // timestamps so they continue the previous chunk's — without it every chunk's
 // PTS restarts near 0 and the concatenated .ts stutters/freezes at each
 // boundary in players (VLC).
-func streamChunkFast(ctx context.Context, w io.Writer, host, user, pass string, channel int, start, end time.Time, tsOffset float64) error {
+func streamChunkFast(ctx context.Context, w io.Writer, host string, rtspPort int, user, pass string, channel int, start, end time.Time, tsOffset float64) error {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return fmt.Errorf("dahua: fast playback: listen: %w", err)
@@ -131,7 +143,7 @@ func streamChunkFast(ctx context.Context, w io.Writer, host, user, pass string, 
 			return
 		}
 		defer conn.Close()
-		proxyErr <- runRTSPProxy(ctx, conn, host, user, pass)
+		proxyErr <- runRTSPProxy(ctx, conn, host, rtspPort, user, pass)
 	}()
 
 	proxyURL := fmt.Sprintf("rtsp://%s%s", proxyAddr, camPath)
@@ -186,15 +198,18 @@ func streamChunkFast(ctx context.Context, w io.Writer, host, user, pass string, 
 // runRTSPProxy relays RTSP between ffmpeg (client) and the camera, handling the
 // request phase specially (URI rewrite + digest auth + Rate-Control injection)
 // and then relaying the interleaved media transparently until either side ends.
-func runRTSPProxy(ctx context.Context, client net.Conn, host, user, pass string) error {
-	camConn, err := proxy.DialContextWithTimeout(ctx, "tcp", net.JoinHostPort(host, "554"), 10*time.Second)
+func runRTSPProxy(ctx context.Context, client net.Conn, host string, rtspPort int, user, pass string) error {
+	if rtspPort <= 0 || rtspPort > 65535 {
+		rtspPort = 554
+	}
+	camHostPort := net.JoinHostPort(host, strconv.Itoa(rtspPort))
+	camConn, err := proxy.DialContextWithTimeout(ctx, "tcp", camHostPort, 10*time.Second)
 	if err != nil {
 		return fmt.Errorf("proxy: dial cam: %w", err)
 	}
 	defer camConn.Close()
 	go func() { <-ctx.Done(); client.Close(); camConn.Close() }()
 
-	camHostPort := net.JoinHostPort(host, "554")
 	proxyHostPort := client.LocalAddr().String()
 	cr := bufio.NewReader(client)
 	camR := bufio.NewReader(camConn)

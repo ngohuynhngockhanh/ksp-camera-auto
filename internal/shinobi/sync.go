@@ -123,20 +123,28 @@ func (c *Client) BuildMonitorConfig(d config.Device) MonitorConfig {
 		path = fmt.Sprintf("/cam/realmonitor?channel=%d&subtype=0", channel)
 	}
 
+	rtspPort := 554
+	if d.RTSPPort > 0 && d.RTSPPort <= 65535 {
+		rtspPort = d.RTSPPort
+	}
+	rtspPortStr := strconv.Itoa(rtspPort)
+
 	var autoHost string
 	if d.Username != "" && d.Password != "" {
-		autoHost = fmt.Sprintf("rtsp://%s:%s@%s:554%s",
+		autoHost = fmt.Sprintf("rtsp://%s:%s@%s:%d%s",
 			url.QueryEscape(d.Username),
 			url.QueryEscape(d.Password),
 			d.Host,
+			rtspPort,
 			path)
 	} else if d.Username != "" {
-		autoHost = fmt.Sprintf("rtsp://%s@%s:554%s",
+		autoHost = fmt.Sprintf("rtsp://%s@%s:%d%s",
 			url.QueryEscape(d.Username),
 			d.Host,
+			rtspPort,
 			path)
 	} else {
-		autoHost = fmt.Sprintf("rtsp://%s:554%s", d.Host, path)
+		autoHost = fmt.Sprintf("rtsp://%s:%d%s", d.Host, rtspPort, path)
 	}
 
 	acodec := "copy"
@@ -157,7 +165,7 @@ func (c *Client) BuildMonitorConfig(d config.Device) MonitorConfig {
 		Type:     "h264",
 		Mode:     "record",
 		Host:     d.Host,
-		Port:     "554",
+		Port:     rtspPortStr,
 		Protocol: "rtsp",
 		Path:     path,
 		Ext:      "mp4",
@@ -165,7 +173,7 @@ func (c *Client) BuildMonitorConfig(d config.Device) MonitorConfig {
 			AutoHost:                 autoHost,
 			Muser:                    d.Username,
 			Mpass:                    d.Password,
-			Port:                     "554",
+			Port:                     rtspPortStr,
 			Protocol:                 "rtsp",
 			StreamType:               "hls",
 			StreamFlvType:            "ws",
@@ -264,8 +272,9 @@ func (c *Client) SyncFromShinobi(ctx context.Context, inv *config.Inventory) (*S
 	}
 
 	type parsedItem struct {
-		dev        config.Device
-		nvrChannel int
+		dev         config.Device
+		nvrChannel  int
+		sawRTSPPort bool
 	}
 
 	var candidates []parsedItem
@@ -318,6 +327,11 @@ func (c *Client) SyncFromShinobi(ctx context.Context, inv *config.Inventory) (*S
 		}
 
 		nvrChannel := parseChannelFromURLAndPath(det.AutoHost, path)
+		rtspPort := ExtractMonitorRTSPPort(m)
+		devRTSPPort := 0
+		if rtspPort > 0 && rtspPort != 554 {
+			devRTSPPort = rtspPort
+		}
 
 		name := strings.TrimSpace(m.Name)
 		if name == "" {
@@ -329,12 +343,14 @@ func (c *Client) SyncFromShinobi(ctx context.Context, inv *config.Inventory) (*S
 				Name:       name,
 				Host:       host,
 				Port:       configPort,
+				RTSPPort:   devRTSPPort,
 				Vendor:     vendor,
 				Username:   user,
 				Password:   pass,
 				NVRChannel: nvrChannel,
 			},
-			nvrChannel: nvrChannel,
+			nvrChannel:  nvrChannel,
+			sawRTSPPort: rtspPort > 0,
 		})
 	}
 
@@ -404,6 +420,9 @@ func (c *Client) SyncFromShinobi(ctx context.Context, inv *config.Inventory) (*S
 			if dev.Username == "" {
 				dev.Username = existingDev.Username
 			}
+			if dev.RTSPPort == 0 && !item.sawRTSPPort && existingDev.RTSPPort > 0 {
+				dev.RTSPPort = existingDev.RTSPPort
+			}
 			if err := inv.Upsert(dev); err != nil {
 				report.Errors = append(report.Errors, fmt.Sprintf("update device %s: %v", dev.ID, err))
 			} else {
@@ -419,6 +438,59 @@ func (c *Client) SyncFromShinobi(ctx context.Context, inv *config.Inventory) (*S
 	}
 
 	return report, nil
+}
+
+// ExtractMonitorHostAndRTSPPort extracts the camera/NVR host and RTSP port from
+// a Shinobi Monitor (preferring the URL port in details.auto_host, then m.Port,
+// then details.port). Non-RTSP monitors (e.g. HTTP bridge/rescued streams)
+// return port 0 so HTTP ports are never mistaken for RTSP ports.
+func ExtractMonitorHostAndRTSPPort(m Monitor) (host string, rtspPort int) {
+	det := m.ParseDetails()
+	host = strings.TrimSpace(m.Host)
+
+	autoHost := strings.TrimSpace(det.AutoHost)
+	hasRTSPAutoHost := false
+	if autoHost != "" {
+		if u, err := url.Parse(autoHost); err == nil {
+			scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+			if scheme != "" && scheme != "rtsp" && scheme != "rtsps" {
+				return "", 0
+			}
+			if scheme == "rtsp" || scheme == "rtsps" {
+				hasRTSPAutoHost = true
+			}
+			if h := strings.TrimSpace(u.Hostname()); h != "" {
+				host = h
+			}
+			if pStr := strings.TrimSpace(u.Port()); pStr != "" {
+				if p, err := strconv.Atoi(pStr); err == nil && p > 0 && p <= 65535 {
+					return host, p
+				}
+			}
+		}
+	}
+
+	proto := strings.ToLower(strings.TrimSpace(m.Protocol))
+	if proto == "" {
+		proto = strings.ToLower(strings.TrimSpace(det.Protocol))
+	}
+	if !hasRTSPAutoHost && proto != "" && proto != "rtsp" && proto != "rtsps" {
+		return "", 0
+	}
+
+	for _, rawPort := range []string{m.Port.String(), det.Port} {
+		if p, err := strconv.Atoi(strings.TrimSpace(rawPort)); err == nil && p > 0 && p <= 65535 {
+			return host, p
+		}
+	}
+	return host, 0
+}
+
+// ExtractMonitorRTSPPort extracts the configured RTSP port from a Shinobi
+// Monitor, returning 0 if unavailable or if the monitor is not RTSP.
+func ExtractMonitorRTSPPort(m Monitor) int {
+	_, p := ExtractMonitorHostAndRTSPPort(m)
+	return p
 }
 
 func detectVendorFromPath(path string) config.Vendor {

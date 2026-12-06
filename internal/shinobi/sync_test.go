@@ -159,3 +159,87 @@ func TestSyncToShinobiUpdatesLegacyCustRecord(t *testing.T) {
 		t.Errorf("updated monitor CustRecord = %q, want %q", det.CustRecord, shinobi.GoldenCustRecordFlags)
 	}
 }
+
+func TestShinobiCustomRTSPPortExtractAndSyncRoundTrip(t *testing.T) {
+	// 1. ExtractMonitorHostAndRTSPPort handles custom port, port-field fallback, and ignores HTTP streams.
+	mCustom := shinobi.Monitor{
+		Mid:      "camera10",
+		Host:     "192.168.1.250",
+		Port:     "12345",
+		Protocol: "rtsp",
+		Details:  json.RawMessage(`{"auto_host":"rtsp://admin:pw@192.168.1.250:12345/cam/realmonitor?channel=1&subtype=0"}`),
+	}
+	if h, p := shinobi.ExtractMonitorHostAndRTSPPort(mCustom); h != "192.168.1.250" || p != 12345 {
+		t.Fatalf("ExtractMonitorHostAndRTSPPort(custom) = (%q, %d), want (192.168.1.250, 12345)", h, p)
+	}
+
+	mPortField := shinobi.Monitor{
+		Mid:      "camera10b",
+		Host:     "192.168.1.250",
+		Port:     "12345",
+		Protocol: "rtsp",
+		Details:  json.RawMessage(`{"auto_host":"rtsp://admin:pw@192.168.1.250/cam/realmonitor?channel=1&subtype=0"}`),
+	}
+	if h, p := shinobi.ExtractMonitorHostAndRTSPPort(mPortField); h != "192.168.1.250" || p != 12345 {
+		t.Fatalf("ExtractMonitorHostAndRTSPPort(port field) = (%q, %d), want (192.168.1.250, 12345)", h, p)
+	}
+
+	mHTTP := shinobi.Monitor{
+		Mid:      "camera_http",
+		Host:     "127.0.0.1",
+		Port:     "2028",
+		Protocol: "http",
+		Details:  json.RawMessage(`{"auto_host":"http://127.0.0.1:2028/api/v1/bridge/stream?id=cam1"}`),
+	}
+	if h, p := shinobi.ExtractMonitorHostAndRTSPPort(mHTTP); h != "" || p != 0 {
+		t.Fatalf("ExtractMonitorHostAndRTSPPort(http) = (%q, %d), want (\"\", 0)", h, p)
+	}
+
+	// 2. BuildMonitorConfig respects custom RTSPPort and defaults to 554 when unset.
+	apiKey := "test_api_key_rtsp"
+	groupKey := "test_group_rtsp"
+	mock := NewMockShinobiServer(apiKey, groupKey)
+	defer mock.Close()
+	client := shinobi.NewClient(mock.Server.URL, apiKey, groupKey)
+
+	cfgCustom := client.BuildMonitorConfig(config.Device{
+		ID: "192.168.1.250:37777", Name: "Camera10", Host: "192.168.1.250", Port: 37777,
+		RTSPPort: 12345, Vendor: config.VendorDahua, Username: "admin", Password: "pw",
+	})
+	if cfgCustom.Port != "12345" || cfgCustom.Details.Port != "12345" {
+		t.Fatalf("BuildMonitorConfig ports = (%q, %q), want 12345", cfgCustom.Port, cfgCustom.Details.Port)
+	}
+	wantURL := "rtsp://admin:pw@192.168.1.250:12345/cam/realmonitor?channel=1&subtype=0"
+	if cfgCustom.Details.AutoHost != wantURL {
+		t.Fatalf("BuildMonitorConfig AutoHost = %q, want %q", cfgCustom.Details.AutoHost, wantURL)
+	}
+
+	// 3. SyncFromShinobi imports custom RTSPPort=12345 into inventory and leaves :554 as 0.
+	ctx := context.Background()
+	if err := client.AddMonitor(ctx, cfgCustom); err != nil {
+		t.Fatalf("AddMonitor custom: %v", err)
+	}
+	cfgDefault := client.BuildMonitorConfig(config.Device{
+		ID: "192.168.1.253:37777", Name: "Camera01", Host: "192.168.1.253", Port: 37777,
+		Vendor: config.VendorDahua, Username: "admin", Password: "pw",
+	})
+	if err := client.AddMonitor(ctx, cfgDefault); err != nil {
+		t.Fatalf("AddMonitor default: %v", err)
+	}
+
+	inv, err := config.LoadInventory(t.TempDir() + "/cameras.yaml")
+	if err != nil {
+		t.Fatalf("LoadInventory: %v", err)
+	}
+	if _, err := client.SyncFromShinobi(ctx, inv); err != nil {
+		t.Fatalf("SyncFromShinobi: %v", err)
+	}
+	d10, ok := inv.FindByHost("192.168.1.250", 37777)
+	if !ok || d10.RTSPPort != 12345 {
+		t.Fatalf("camera10 after SyncFromShinobi = ok=%v dev=%+v, want RTSPPort=12345", ok, d10)
+	}
+	d01, ok := inv.FindByHost("192.168.1.253", 37777)
+	if !ok || d01.RTSPPort != 0 {
+		t.Fatalf("camera01 after SyncFromShinobi = ok=%v dev=%+v, want RTSPPort=0", ok, d01)
+	}
+}

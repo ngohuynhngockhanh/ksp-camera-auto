@@ -114,9 +114,13 @@ func buildVendorRTSPURL(dev config.Device, channel0, stream int) (string, error)
 		return "", fmt.Errorf("%w: %s", livehub.ErrUnsupportedVendor, dev.Vendor)
 	}
 
+	rtspPort := defaultLiveRTSPPort
+	if dev.RTSPPort > 0 && dev.RTSPPort <= 65535 {
+		rtspPort = dev.RTSPPort
+	}
 	u := &url.URL{
 		Scheme: "rtsp",
-		Host:   net.JoinHostPort(host, strconv.Itoa(defaultLiveRTSPPort)),
+		Host:   net.JoinHostPort(host, strconv.Itoa(rtspPort)),
 	}
 	if dev.Username != "" && dev.Password != "" {
 		u.User = url.UserPassword(dev.Username, dev.Password)

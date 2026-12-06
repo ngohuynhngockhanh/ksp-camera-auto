@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mediaexport"
@@ -16,16 +18,25 @@ import (
 // requests can't exhaust a small box.
 var playbackSem = make(chan struct{}, 4)
 
-// playbackRTSPURL builds Dahua's RTSP playback-by-time URL for a channel.
+// playbackRTSPURL builds Dahua's RTSP playback-by-time URL on port 554.
+func playbackRTSPURL(host, user, pass string, channel int, start, end time.Time) string {
+	return playbackRTSPURLWithPort(host, 554, user, pass, channel, start, end)
+}
+
+// playbackRTSPURLWithPort builds Dahua's RTSP playback-by-time URL for a channel
+// using rtspPort (falling back to 554 when <= 0 or > 65535).
 // channel is 0-based (converted to Dahua's 1-based RTSP channel). start/end are
 // device-local times formatted as YYYY_MM_DD_HH_MM_SS, confirmed live against a
 // DH-C5A (rtsp://.../cam/playback?channel=1&starttime=...&endtime=...).
-func playbackRTSPURL(host, user, pass string, channel int, start, end time.Time) string {
+func playbackRTSPURLWithPort(host string, rtspPort int, user, pass string, channel int, start, end time.Time) string {
+	if rtspPort <= 0 || rtspPort > 65535 {
+		rtspPort = 554
+	}
 	const f = "2006_01_02_15_04_05"
 	u := url.URL{
 		Scheme: "rtsp",
 		User:   url.UserPassword(user, pass),
-		Host:   fmt.Sprintf("%s:554", host),
+		Host:   net.JoinHostPort(host, strconv.Itoa(rtspPort)),
 		Path:   "/cam/playback",
 	}
 	// Build the query in a FIXED order (channel, subtype, starttime, endtime).
@@ -68,6 +79,12 @@ func (t *tailWriter) Write(p []byte) (int, error) {
 // Acquiring a concurrency slot can block; it respects ctx so a client that
 // disconnects while queued doesn't hold the request.
 func StreamPlayback(ctx context.Context, w io.Writer, host, user, pass string, channel int, start, end time.Time) error {
+	return StreamPlaybackPort(ctx, w, host, 554, user, pass, channel, start, end)
+}
+
+// StreamPlaybackPort is like StreamPlayback but connects to rtspPort (falling
+// back to 554 when <= 0 or > 65535).
+func StreamPlaybackPort(ctx context.Context, w io.Writer, host string, rtspPort int, user, pass string, channel int, start, end time.Time) error {
 	select {
 	case playbackSem <- struct{}{}:
 		defer func() { <-playbackSem }()
@@ -75,7 +92,7 @@ func StreamPlayback(ctx context.Context, w io.Writer, host, user, pass string, c
 		return fmt.Errorf("dahua: playback %s: %w (waiting for a slot)", host, ctx.Err())
 	}
 
-	rtsp := playbackRTSPURL(host, user, pass, channel, start, end)
+	rtsp := playbackRTSPURLWithPort(host, rtspPort, user, pass, channel, start, end)
 	if err := mediaexport.StreamFragmentedMP4(ctx, w, func(useHVC1 bool) []string {
 		return mediaexport.BuildFragmentedMP4Args(rtsp, 0, true, useHVC1)
 	}); err != nil {

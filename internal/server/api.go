@@ -116,6 +116,7 @@ type deviceView struct {
 	Name                string        `json:"name"`
 	Host                string        `json:"host"`
 	Port                int           `json:"port"`
+	RTSPPort            int           `json:"rtspPort,omitempty"`
 	Vendor              config.Vendor `json:"vendor"`
 	Username            string        `json:"username"`
 	Password            string        `json:"password"`
@@ -138,6 +139,7 @@ func toView(d config.Device) deviceView {
 		Name:                d.Name,
 		Host:                d.Host,
 		Port:                d.Port,
+		RTSPPort:            d.RTSPPort,
 		Vendor:              d.Vendor,
 		Username:            d.Username,
 		Password:            d.Password,
@@ -205,6 +207,7 @@ type cameraUpsertReq struct {
 	Name     string        `json:"name"`
 	Host     string        `json:"host"`
 	Port     int           `json:"port"`
+	RTSPPort *int          `json:"rtspPort,omitempty"`
 	Vendor   config.Vendor `json:"vendor"`
 	Username string        `json:"username"`
 	Password string        `json:"password"`
@@ -302,10 +305,19 @@ func (s *Server) handleCamerasUpsert(w http.ResponseWriter, r *http.Request) {
 		d.NVRWatchdog, d.NVRSyncTimeFromHost = ex.NVRWatchdog, ex.NVRSyncTimeFromHost
 		d.ChannelName = ex.ChannelName
 		d.SerialNumber = ex.SerialNumber
+		d.RTSPPort = ex.RTSPPort
 		d.Proxy = ex.Proxy
 	} else if existingOK {
 		existingByID = existing
+		d.RTSPPort = existing.RTSPPort
 		d.Proxy = existing.Proxy
+	}
+	if req.RTSPPort != nil {
+		if *req.RTSPPort < 0 || *req.RTSPPort > 65535 {
+			writeErr(w, http.StatusBadRequest, "rtspPort must be between 0 and 65535")
+			return
+		}
+		d.RTSPPort = *req.RTSPPort
 	}
 	if req.Proxy != nil {
 		submittedProxy := strings.TrimSpace(*req.Proxy)

@@ -106,6 +106,9 @@ type nvrBridge struct {
 	activePins        map[string]int
 	rtspPortMu        sync.Mutex
 	rtspPorts         map[string]int
+	shinobiPorts      map[string]int
+	shinobiPortsAt    time.Time
+	shinobiPortsErr   bool
 	hostCaps          *hostCapsCache
 	hls               *clipSessionManager
 	hlsIngestOverride func(ctx context.Context, tgt resolvedBridgeTarget, start, end time.Time) (clipFrameReader, error)
@@ -904,12 +907,15 @@ func normalizeFullRangeMetadataZeroCPU(ctx context.Context, mp4Path string) erro
 	return nil
 }
 
-func buildDahuaRTSPURL(host, user, pass string, channel0Based int, start, end time.Time) string {
+func buildDahuaRTSPURL(host string, rtspPort int, user, pass string, channel0Based int, start, end time.Time) string {
+	if rtspPort <= 0 || rtspPort > 65535 {
+		rtspPort = 554
+	}
 	const f = "2006_01_02_15_04_05"
 	u := url.URL{
 		Scheme: "rtsp",
 		User:   url.UserPassword(user, pass),
-		Host:   fmt.Sprintf("%s:554", host),
+		Host:   net.JoinHostPort(host, strconv.Itoa(rtspPort)),
 		Path:   "/cam/playback",
 	}
 	u.RawQuery = fmt.Sprintf("channel=%d&subtype=0&starttime=%s&endtime=%s",
@@ -991,12 +997,15 @@ func (b *nvrBridge) resolveHikRTSPPort(ctx context.Context, d config.Device) int
 	return rp
 }
 
-func buildRaysharpRTSPPlaybackURL(host, user, pass string, channel0Based int, start, end time.Time) string {
+func buildRaysharpRTSPPlaybackURL(host string, rtspPort int, user, pass string, channel0Based int, start, end time.Time) string {
+	if rtspPort <= 0 || rtspPort > 65535 {
+		rtspPort = 554
+	}
 	const f = "2006_01_02_15_04_05"
 	u := url.URL{
 		Scheme: "rtsp",
 		User:   url.UserPassword(user, pass),
-		Host:   fmt.Sprintf("%s:554", host),
+		Host:   net.JoinHostPort(host, strconv.Itoa(rtspPort)),
 		Path:   "/rtsp/playback",
 	}
 	u.RawQuery = fmt.Sprintf("channel=%d&subtype=0&starttime=%s&endtime=%s",
@@ -1131,9 +1140,10 @@ func (b *nvrBridge) pullAndRemuxZeroCPU(ctx context.Context, tgt resolvedBridgeT
 		}
 		// 1b. Fast RTSP "Rate-Control: no" path (~7x realtime on 1 sequential TCP session)
 		// for modern Dahua/Imou [Cam-SD] IPCs that reject 0xf4 PlayBack.download.
+		rtspPort := b.resolveDahuaRTSPPort(ctx, d)
 		tsPath := filepath.Join(workDir, "fast.ts")
 		if tsFile, err := os.Create(tsPath); err == nil {
-			fastErr := dahua.StreamTSFast(b.s.proxyContextForDevice(ctx, d), tsFile, d.Host, d.Username, d.Password, tgt.Channel, start, end)
+			fastErr := dahua.StreamTSFastPort(b.s.proxyContextForDevice(ctx, d), tsFile, d.Host, rtspPort, d.Username, d.Password, tgt.Channel, start, end)
 			_ = tsFile.Close()
 			if fastErr == nil {
 				if fi, stErr := os.Stat(tsPath); stErr == nil && fi.Size() > 1024 {
@@ -1155,7 +1165,7 @@ func (b *nvrBridge) pullAndRemuxZeroCPU(ctx context.Context, tgt resolvedBridgeT
 			chunkSec = int(durSec) + 1
 		}
 		return mediaexport.FastMP4RangeToFile(ctx, outMP4, start, end, chunkSec, func(cs, ce time.Time) string {
-			return buildDahuaRTSPURL(d.Host, d.Username, d.Password, tgt.Channel, cs, ce)
+			return buildDahuaRTSPURL(d.Host, rtspPort, d.Username, d.Password, tgt.Channel, cs, ce)
 		}, false, parallel)
 
 	case config.VendorHikvision:
@@ -1283,8 +1293,9 @@ func (b *nvrBridge) pullAndRemuxZeroCPU(ctx context.Context, tgt resolvedBridgeT
 		if err != nil {
 			return err
 		}
+		rtspPort := b.resolveConfiguredRTSPPort(ctx, d)
 		err = mediaexport.FastMP4Range(ctx, outFile, start, end, chunkSec, func(cs, ce time.Time) string {
-			return buildRaysharpRTSPPlaybackURL(d.Host, d.Username, d.Password, tgt.Channel, cs, ce)
+			return buildRaysharpRTSPPlaybackURL(d.Host, rtspPort, d.Username, d.Password, tgt.Channel, cs, ce)
 		}, false, parallel)
 		_ = outFile.Close()
 		return err

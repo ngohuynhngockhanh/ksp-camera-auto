@@ -26,9 +26,14 @@ func hasControlOrInvalidBytes(s string) bool {
 
 // sanitizeRecording filters out corrupt/unclosed Dahua mediaFileFind entries
 // (e.g. Cam-SD dirty FAT slots with type="dav_", control-byte FilePath,
-// Length==0 && VideoStream=="", inverted timestamps endTime<=startTime, or
-// uint32-underflowed Duration) while preserving all valid NVR & Cam-SD records.
+// Length==0 && VideoStream=="", inverted timestamps endTime<=startTime,
+// uint32-underflowed Duration, or impossible tiny full-day/future stubs)
+// while preserving all valid NVR & Cam-SD records.
 func sanitizeRecording(r Recording, rawDur int64) (Recording, bool) {
+	return sanitizeRecordingAt(r, rawDur, time.Now())
+}
+
+func sanitizeRecordingAt(r Recording, rawDur int64, now time.Time) (Recording, bool) {
 	r.Type = strings.TrimSpace(r.Type)
 	r.StartTime = strings.TrimSpace(r.StartTime)
 	r.EndTime = strings.TrimSpace(r.EndTime)
@@ -54,6 +59,26 @@ func sanitizeRecording(r Recording, rawDur int64) (Recording, bool) {
 	spanSec := int64(et.Sub(st).Seconds())
 	if spanSec <= 0 {
 		return Recording{}, false
+	}
+	// Drop obvious corrupt Cam-SD/FAT stub entries such as full-day
+	// 00.00.00-23.59.50[R][0@0][0].dav placeholders (86390s, ~195 KB):
+	//  1. >12h span with non-zero <1 MiB payload (<24 B/s — impossible for video).
+	//  2. >2h span ending >15m in the future with non-zero <1 MiB payload
+	//     (preserves valid active 1h NVR slots, Length==0 writing entries, and
+	//     valid clips from cameras with minor clock skew).
+	const (
+		corruptStubLongSpanSec   = 12 * 3600
+		corruptStubFutureSpanSec = 2 * 3600
+		corruptStubMaxBytes      = 1 << 20 // 1 MiB
+		corruptStubFutureMargin  = 15 * time.Minute
+	)
+	if r.Length > 0 && r.Length < corruptStubMaxBytes {
+		if spanSec > corruptStubLongSpanSec {
+			return Recording{}, false
+		}
+		if spanSec > corruptStubFutureSpanSec && !now.IsZero() && et.After(now.Add(corruptStubFutureMargin)) {
+			return Recording{}, false
+		}
 	}
 	if rawDur <= 0 || rawDur < spanSec-60 || rawDur > spanSec+60 {
 		rawDur = spanSec

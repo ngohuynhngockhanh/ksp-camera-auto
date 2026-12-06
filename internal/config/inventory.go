@@ -19,6 +19,7 @@ type Device struct {
 	Name         string `yaml:"name,omitempty"` // human label
 	Host         string `yaml:"host"`
 	Port         int    `yaml:"port"`
+	RTSPPort     int    `yaml:"rtspPort,omitempty"` // custom RTSP port (0 = default 554 / auto-discover)
 	Vendor       Vendor `yaml:"vendor"`
 	Username     string `yaml:"username,omitempty"`
 	Password     string `yaml:"password,omitempty"`
