@@ -1691,3 +1691,193 @@ func TestBridgeHLSDHAVRecycledClusterDoesNotTruncateTopOfHourOrBoundaryClip(t *t
 		t.Fatalf("Case B span = %dms, want ~17960ms", spanB)
 	}
 }
+
+type chanTestFrameReader struct {
+	ch <-chan dahua.MediaFrame
+}
+
+func (r *chanTestFrameReader) Transport() string { return "mock-chan" }
+func (r *chanTestFrameReader) SpeedX() float64   { return 10.0 }
+func (r *chanTestFrameReader) Close() error      { return nil }
+func (r *chanTestFrameReader) ReadFrame(ctx context.Context) (dahua.MediaFrame, error) {
+	select {
+	case f, ok := <-r.ch:
+		if !ok {
+			return dahua.MediaFrame{}, io.EOF
+		}
+		return f, nil
+	case <-ctx.Done():
+		return dahua.MediaFrame{}, ctx.Err()
+	}
+}
+
+// TestBridgeHLSDualPPSAlternatingGOPsDecodesHLSAndFaststartMP4 reproduces the
+// Wave 4B Node #22 (77.88.205.82 KBVision 30ch NVR, camera05) alternating
+// dual-PPS HEVC stream end-to-end across:
+//  1. Streaming viewer observing seg_000 (v0) before seg_001 (v1) arrives:
+//     append-only #EXT-X-MAP transition (v0 -> v1), immutable init v0/v1,
+//     ?seek= landing on v1, unified v1 map once ready, and 0-error ffmpeg decode
+//     on BOTH live HTTP playlist.m3u8 AND +faststart /clip.mp4!
+//  2. Fast NVR where seg_000 + seg_001 ingest before any client observes init:
+//     v0 promoted in place with [PPS0, PPS1] and 0-error ffmpeg HLS decode!
+func TestBridgeHLSDualPPSAlternatingGOPsDecodesHLSAndFaststartMP4(t *testing.T) {
+	const testH265KeyPPS1B64 = "AAAAAUABDAH//wFgAAADAJAAAAMAAAMAPJKAkAAAAAFCAQEBYAAAAwCQAAADAAADADygCggLn3lkqSTK8BaAgAAAAwCAAAAMhAAAAAFEAVBcrRiQAAAAASgBk8dZQKog98+A//HMH8mEffi2uvrNYbXjwQIt4KgXlgNMThqe0JMAAAMAJMAAFMAAAAMAAAMACgg="
+	key0 := hlsMustB64(t, hlsTestH265KeyB64)
+	key1 := hlsMustB64(t, testH265KeyPPS1B64)
+	ffmpegPath, _ := exec.LookPath("ffmpeg")
+
+	nvr := config.Device{
+		ID: "kbvision-dual-pps", Name: "NVR-HoangTom", Host: "192.168.1.82", Port: 37777,
+		Vendor: config.VendorDahua, Username: "admin", Password: "pw", IsNVR: true,
+	}
+	cam := config.Device{
+		ID: "cam01-dual-pps", Name: "Camera01", Host: "192.168.1.83", Port: 37777,
+		Vendor: config.VendorDahua, Username: "admin", Password: "pw",
+		NVRID: nvr.ID, NVRChannel: 0,
+	}
+	srv, bridgeKey, _ := newTestBridgeServer(t, nvr, cam, 2)
+
+	// --- Subtest 1: Streaming mid-clip PPS upgrade (viewer fetches playlist + init v0 after seg_000) ---
+	frameCh := make(chan dahua.MediaFrame, 8)
+	srv.bridge.hlsIngestOverride = func(ctx context.Context, tgt resolvedBridgeTarget, start, end time.Time) (clipFrameReader, error) {
+		return &chanTestFrameReader{ch: frameCh}, nil
+	}
+
+	// Send GOP #0 (0ms, pps_id=0) + GOP #1 IDR (2000ms, pps_id=1) so GOP #0 flushes
+	// as 2.0s seg_000 (v0) while GOP #1 stays buffered awaiting GOP #2!
+	frameCh <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 0, Payload: key0}
+	frameCh <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 2000, Payload: key1}
+
+	clipQ1 := "mid=camera01&file=v_nvr_2026-12-06T09-05-00_300.mp4"
+	plStream1 := doBridgeReq(srv, bridgeKey, http.MethodGet, "/api/v1/bridge/hls/playlist.m3u8?"+clipQ1, "")
+	if plStream1.Code != http.StatusOK {
+		t.Fatalf("streaming playlist #1 failed: %d %s", plStream1.Code, plStream1.Body.String())
+	}
+	sid := plStream1.Header().Get("X-Clip-Session")
+	map0 := fmt.Sprintf(`#EXT-X-MAP:URI="init.mp4?sid=%s"`, sid)
+	map1 := fmt.Sprintf(`#EXT-X-MAP:URI="init.mp4?sid=%s.v1"`, sid)
+	if !strings.Contains(plStream1.Body.String(), map0) || strings.Contains(plStream1.Body.String(), map1) {
+		t.Fatalf("streaming playlist #1 want v0 only, got:\n%s", plStream1.Body.String())
+	}
+	in0 := doBridgeReq(srv, bridgeKey, http.MethodGet, "/api/v1/bridge/hls/init.mp4?sid="+sid+"&"+clipQ1, "")
+	if in0.Code != http.StatusOK {
+		t.Fatalf("init v0 failed: %d", in0.Code)
+	}
+
+	// Now send GOP #2 (4000ms, pps_id=0) & GOP #3 (6000ms, pps_id=1) — flushes seg_001 (v1)
+	// and seg_002 (v1) while still streaming (not EOF yet)!
+	frameCh <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 4000, Payload: key0}
+	frameCh <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 6000, Payload: key1}
+
+	sess := srv.bridge.hls.getBySID(sid)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		sess.mu.Lock()
+		n := len(sess.segments)
+		sess.mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	plStream2 := doBridgeReq(srv, bridgeKey, http.MethodGet, "/api/v1/bridge/hls/playlist.m3u8?"+clipQ1, "")
+	if plStream2.Code != http.StatusOK {
+		t.Fatalf("streaming playlist #2 failed: %d %s", plStream2.Code, plStream2.Body.String())
+	}
+	body2 := plStream2.Body.String()
+	if strings.Count(body2, map0) != 1 || strings.Count(body2, map1) != 1 {
+		t.Fatalf("streaming playlist #2 expected append-only v0->v1 transition, got:\n%s", body2)
+	}
+	if strings.Index(body2, map0) > strings.Index(body2, "seg_000.m4s") ||
+		strings.Index(body2, "seg_000.m4s") > strings.Index(body2, map1) ||
+		strings.Index(body2, map1) > strings.Index(body2, "seg_001.m4s") {
+		t.Fatalf("unexpected streaming #EXT-X-MAP ordering:\n%s", body2)
+	}
+
+	// Verify init v0 stays immutable while init v1 carries merged [PPS0, PPS1].
+	in0Again := doBridgeReq(srv, bridgeKey, http.MethodGet, "/api/v1/bridge/hls/init.mp4?sid="+sid+"&"+clipQ1, "")
+	in1 := doBridgeReq(srv, bridgeKey, http.MethodGet, "/api/v1/bridge/hls/init.mp4?sid="+sid+".v1&"+clipQ1, "")
+	if !bytes.Equal(in0.Body.Bytes(), in0Again.Body.Bytes()) {
+		t.Fatal("init v0 bytes mutated after v1 was published")
+	}
+	if in1.Code != http.StatusOK || in1.Body.Len() <= in0.Body.Len() {
+		t.Fatalf("expected init v1 (%dB) > init v0 (%dB), status=%d", in1.Body.Len(), in0.Body.Len(), in1.Code)
+	}
+	if got := in1.Header().Get("X-Clip-Session"); got != sid {
+		t.Fatalf("init v1 X-Clip-Session=%q, want %q", got, sid)
+	}
+
+	// Finish ingest (flushes seg_003, transitions state=ready).
+	close(frameCh)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		sess.mu.Lock()
+		st := sess.state
+		sess.mu.Unlock()
+		if st == "ready" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Ready VOD playlist must emit a single unified superset v1 map covering seg_000..seg_003.
+	plReady := doBridgeReq(srv, bridgeKey, http.MethodGet, "/api/v1/bridge/hls/playlist.m3u8?"+clipQ1, "")
+	if plReady.Code != http.StatusOK {
+		t.Fatalf("ready playlist failed: %d", plReady.Code)
+	}
+	if strings.Count(plReady.Body.String(), map1) != 1 || strings.Contains(plReady.Body.String(), map0) {
+		t.Fatalf("ready playlist must unify on single superset v1 map, got:\n%s", plReady.Body.String())
+	}
+
+	// ?seek=4 slicing into seg_002 must also emit v1 map!
+	plSeek := doBridgeReq(srv, bridgeKey, http.MethodGet, "/api/v1/bridge/hls/playlist.m3u8?"+clipQ1+"&seek=4", "")
+	if plSeek.Code != http.StatusOK || !strings.Contains(plSeek.Body.String(), map1) {
+		t.Fatalf("seek playlist did not emit v1 map: status=%d body=%s", plSeek.Code, plSeek.Body.String())
+	}
+
+	// Validate BOTH +faststart /clip.mp4 AND live HTTP playlist.m3u8 with ffmpeg!
+	mp4Res := doBridgeReq(srv, bridgeKey, http.MethodGet, "/api/v1/bridge/clip.mp4?"+clipQ1+"&download=1", "")
+	if mp4Res.Code != http.StatusOK || mp4Res.Body.Len() == 0 {
+		t.Fatalf("clip.mp4 download failed: status=%d len=%d", mp4Res.Code, mp4Res.Body.Len())
+	}
+	if ffmpegPath != "" {
+		mp4Path := filepath.Join(t.TempDir(), "dual_pps_faststart.mp4")
+		if err := os.WriteFile(mp4Path, mp4Res.Body.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(ffmpegPath, "-nostdin", "-v", "error", "-i", mp4Path, "-f", "null", "-").CombinedOutput(); err != nil || len(out) > 0 {
+			t.Fatalf("ffmpeg decode dual-PPS faststart MP4 failed: err=%v stderr=%s", err, out)
+		}
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set("X-Kspcam-Key", bridgeKey)
+			srv.Handler().ServeHTTP(w, r)
+		}))
+		defer ts.Close()
+		hlsURL := ts.URL + "/api/v1/bridge/hls/playlist.m3u8?" + clipQ1
+		if out, err := exec.Command(ffmpegPath, "-nostdin", "-v", "error", "-i", hlsURL, "-f", "null", "-").CombinedOutput(); err != nil || len(out) > 0 {
+			t.Fatalf("ffmpeg decode dual-PPS HLS playlist.m3u8 failed: err=%v stderr=%s", err, out)
+		}
+
+		// --- Subtest 2: Fast NVR where all 4 alternating GOPs ingest before first client fetch ---
+		fastStream := []dahua.MediaFrame{
+			{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 0, Payload: key0},
+			{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 2000, Payload: key1},
+			{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 4000, Payload: key0},
+			{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 6000, Payload: key1},
+		}
+		srv.bridge.hlsIngestOverride = func(ctx context.Context, tgt resolvedBridgeTarget, start, end time.Time) (clipFrameReader, error) {
+			return &blockingTestFrameReader{frames: fastStream, holdAfter: -1}, nil
+		}
+		clipQ2 := "mid=camera01&file=v_nvr_2026-12-06T09-10-00_300.mp4"
+		plFast := doBridgeReq(srv, bridgeKey, http.MethodGet, "/api/v1/bridge/hls/playlist.m3u8?"+clipQ2, "")
+		if plFast.Code != http.StatusOK {
+			t.Fatalf("fast NVR playlist failed: %d", plFast.Code)
+		}
+		hlsURL2 := ts.URL + "/api/v1/bridge/hls/playlist.m3u8?" + clipQ2
+		if out, err := exec.Command(ffmpegPath, "-nostdin", "-v", "error", "-i", hlsURL2, "-f", "null", "-").CombinedOutput(); err != nil || len(out) > 0 {
+			t.Fatalf("ffmpeg decode fast-NVR dual-PPS HLS playlist.m3u8 failed: err=%v stderr=%s", err, out)
+		}
+	}
+}

@@ -582,3 +582,135 @@ func TestBuildGOPSegmentBurstDuplicateTimestampsNoMicroDurations(t *testing.T) {
 		}
 	}
 }
+
+// TestDualPPSAlternatingGOPsH265AndH264 reproduces the Wave 4B Node #22
+// (77.88.205.82 KBVision 30ch NVR, camera05) alternating dual-PPS bug where
+// even GOPs use pps_id=0 and odd GOPs use pps_id=1. Verifies both H.265 (hvcC)
+// and H.264 (avcC) accumulate the second PPS on GOP #1 without ping-ponging,
+// preserve hvc1/avc1 + colr TV-range, and decode 100% cleanly via ffmpeg.
+func TestDualPPSAlternatingGOPsH265AndH264(t *testing.T) {
+	const (
+		testH265KeyPPS1B64 = "AAAAAUABDAH//wFgAAADAJAAAAMAAAMAPJKAkAAAAAFCAQEBYAAAAwCQAAADAAADADygCggLn3lkqSTK8BaAgAAAAwCAAAAMhAAAAAFEAVBcrRiQAAAAASgBk8dZQKog98+A//HMH8mEffi2uvrNYbXjwQIt4KgXlgNMThqe0JMAAAMAJMAAFMAAAAMAAAMACgg="
+		testH264KeyPPS1B64 = "AAAAAWdkAAyssgKDPz4CIAAAAwAgAAAGQeKFSQAAAAFoWvDyyLAAAAABZYhBAv//ttb8yyqUoqtDkb6MJL9cOrL3cKlA0ZQztPJepmAAEkzYFfwjSJ0aVgCaAAAO4LyBFcFlIIDswA=="
+	)
+
+	wantColr := []byte{
+		0x00, 0x00, 0x00, 0x13,
+		'c', 'o', 'l', 'r', 'n', 'c', 'l', 'x',
+		0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00,
+	}
+
+	cases := []struct {
+		name     string
+		codec    dahua.CodecType
+		key0     []byte
+		key1     []byte
+		wantTag  string
+		wantFour string
+	}{
+		{
+			name:     "H265_hvc1_dual_pps",
+			codec:    dahua.CodecH265,
+			key0:     mustB64(t, testH265KeyB64),
+			key1:     mustB64(t, testH265KeyPPS1B64),
+			wantTag:  "hvcC",
+			wantFour: "hvc1",
+		},
+		{
+			name:     "H264_avc1_dual_pps",
+			codec:    dahua.CodecH264,
+			key0:     mustB64(t, testH264KeyB64),
+			key1:     mustB64(t, testH264KeyPPS1B64),
+			wantTag:  "avcC",
+			wantFour: "avc1",
+		},
+	}
+
+	ffmpegPath, _ := exec.LookPath("ffmpeg")
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewMuxer()
+			if tc.codec == dahua.CodecH265 {
+				vs, ss, ps := ExtractAllH265ParamSets(tc.key0)
+				if err := m.ConfigureVideoH265Multi(vs, ss, ps, 25); err != nil {
+					t.Fatalf("ConfigureVideoH265Multi: %v", err)
+				}
+			} else {
+				ss, ps := ExtractAllH264ParamSets(tc.key0)
+				if err := m.ConfigureVideoH264Multi(ss, ps, 25); err != nil {
+					t.Fatalf("ConfigureVideoH264Multi: %v", err)
+				}
+			}
+			init0, err := m.InitSegment()
+			if err != nil {
+				t.Fatalf("InitSegment v0: %v", err)
+			}
+
+			keys := [][]byte{tc.key0, tc.key1, tc.key0, tc.key1}
+			var segBytes [][]byte
+			var allSamples []IndexedSample
+			var init1 []byte
+
+			for g, kp := range keys {
+				changed, err := m.UpdateVideoParamSets(kp)
+				if err != nil {
+					t.Fatalf("GOP %d UpdateVideoParamSets: %v", g, err)
+				}
+				wantChanged := g == 1
+				if changed != wantChanged {
+					t.Fatalf("GOP %d UpdateVideoParamSets changed=%v, want %v", g, changed, wantChanged)
+				}
+				if changed {
+					init1, err = m.InitSegment()
+					if err != nil {
+						t.Fatalf("InitSegment v1: %v", err)
+					}
+					if len(init1) <= len(init0) {
+						t.Fatalf("expected init v1 (%dB) > init v0 (%dB) after adding PPS1", len(init1), len(init0))
+					}
+					if !bytes.Contains(init1, wantColr) {
+						t.Fatal("init v1 missing BT.709 TV-range colr box")
+					}
+					if cfg := m.InitConfig(); cfg.VideoFourCC != tc.wantFour || cfg.VideoConfigTag != tc.wantTag {
+						t.Fatalf("init v1 changed codec tag: got %s/%s want %s/%s", cfg.VideoFourCC, cfg.VideoConfigTag, tc.wantFour, tc.wantTag)
+					}
+				}
+				baseMs := int64(g * 1000)
+				frames := []dahua.MediaFrame{
+					{Kind: dahua.FrameVideo, Codec: tc.codec, IsKeyframe: true, TimestampMs: baseMs, Payload: kp},
+				}
+				gs, err := m.BuildGOPSegment(g, frames, baseMs+1000)
+				if err != nil {
+					t.Fatalf("BuildGOPSegment %d: %v", g, err)
+				}
+				segBytes = append(segBytes, gs.Bytes)
+				allSamples = append(allSamples, gs.Samples...)
+			}
+
+			fsr, err := NewFaststartMP4Reader(m.InitConfig(), allSamples, func(segIdx int, dst []byte, off int64) (int, error) {
+				b := segBytes[segIdx]
+				if off >= int64(len(b)) {
+					return 0, io.EOF
+				}
+				return copy(dst, b[off:]), nil
+			})
+			if err != nil {
+				t.Fatalf("NewFaststartMP4Reader: %v", err)
+			}
+			mp4Data, err := io.ReadAll(fsr)
+			if err != nil {
+				t.Fatalf("read faststart MP4: %v", err)
+			}
+			if ffmpegPath != "" {
+				p := filepath.Join(t.TempDir(), tc.name+".mp4")
+				if err := os.WriteFile(p, mp4Data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if dec, err := exec.Command(ffmpegPath, "-nostdin", "-v", "error", "-i", p, "-f", "null", "-").CombinedOutput(); err != nil || len(dec) > 0 {
+					t.Fatalf("ffmpeg decode %s faststart MP4 failed: err=%v stderr=%s", tc.name, err, dec)
+				}
+			}
+		})
+	}
+}

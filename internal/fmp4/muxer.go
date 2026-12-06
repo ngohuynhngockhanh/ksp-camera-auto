@@ -70,6 +70,9 @@ type Muxer struct {
 	initCfg     InitConfig
 	initSeg     []byte
 	initDirty   bool
+	vpss        [][]byte
+	spss        [][]byte
+	ppss        [][]byte
 	seqNum      uint32
 	baseSet     bool
 	basePTSMs   int64
@@ -88,12 +91,31 @@ func NewMuxer() *Muxer {
 
 // ConfigureVideoH264 parses the H.264 SPS/PPS NALUs and configures Track 1 as avc1.
 func (m *Muxer) ConfigureVideoH264(sps, pps []byte, fps int) error {
-	avcc, spsInfo, err := BuildAVCC(sps, pps)
+	return m.ConfigureVideoH264Multi([][]byte{sps}, [][]byte{pps}, fps)
+}
+
+// ConfigureVideoH264Multi parses one or more H.264 SPS/PPS NALUs and configures
+// Track 1 as avc1 with all unique parameter sets encoded into avcC.
+func (m *Muxer) ConfigureVideoH264Multi(spss, ppss [][]byte, fps int) error {
+	avcc, spsInfo, err := BuildAVCCMulti(spss, ppss)
 	if err != nil {
 		return err
 	}
 	if fps <= 0 {
 		fps = 25
+	}
+	m.vpss = nil
+	m.spss = nil
+	m.ppss = nil
+	for _, s := range spss {
+		if len(s) >= 4 {
+			m.spss, _ = appendUniqueNALU(m.spss, s, 31)
+		}
+	}
+	for _, p := range ppss {
+		if len(p) > 0 {
+			m.ppss, _ = appendUniqueNALU(m.ppss, p, 64)
+		}
 	}
 	m.info.VideoCodec = VideoH264
 	m.info.Width = spsInfo.Width
@@ -113,12 +135,36 @@ func (m *Muxer) ConfigureVideoH264(sps, pps []byte, fps int) error {
 
 // ConfigureVideoH265 parses the H.265 VPS/SPS/PPS NALUs and configures Track 1 as hvc1.
 func (m *Muxer) ConfigureVideoH265(vps, sps, pps []byte, fps int) error {
-	hvcc, spsInfo, err := BuildHVCC(vps, sps, pps)
+	return m.ConfigureVideoH265Multi([][]byte{vps}, [][]byte{sps}, [][]byte{pps}, fps)
+}
+
+// ConfigureVideoH265Multi parses one or more H.265 VPS/SPS/PPS NALUs and
+// configures Track 1 as hvc1 with all unique parameter sets encoded into hvcC.
+func (m *Muxer) ConfigureVideoH265Multi(vpss, spss, ppss [][]byte, fps int) error {
+	hvcc, spsInfo, err := BuildHVCCMulti(vpss, spss, ppss)
 	if err != nil {
 		return err
 	}
 	if fps <= 0 {
 		fps = 25
+	}
+	m.vpss = nil
+	m.spss = nil
+	m.ppss = nil
+	for _, v := range vpss {
+		if len(v) >= 2 {
+			m.vpss, _ = appendUniqueNALU(m.vpss, v, 16)
+		}
+	}
+	for _, s := range spss {
+		if len(s) >= 16 {
+			m.spss, _ = appendUniqueNALU(m.spss, s, 16)
+		}
+	}
+	for _, p := range ppss {
+		if len(p) >= 2 {
+			m.ppss, _ = appendUniqueNALU(m.ppss, p, 64)
+		}
 	}
 	m.info.VideoCodec = VideoH265
 	m.info.Width = spsInfo.Width
@@ -134,6 +180,102 @@ func (m *Muxer) ConfigureVideoH265(vps, sps, pps []byte, fps int) error {
 	m.initCfg.Height = spsInfo.Height
 	m.initDirty = true
 	return nil
+}
+
+// UpdateVideoParamSets inspects an Annex-B video access unit for any VPS/SPS/PPS
+// NALUs not yet present in the muxer's avcC/hvcC decoder configuration (for
+// example, HEVC cameras alternating between pps_id=0 and pps_id=1 across GOPs).
+// When new unique parameter sets are found, avcC/hvcC is rebuilt in place and
+// (true, nil) is returned so the caller can emit a refreshed init segment.
+func (m *Muxer) UpdateVideoParamSets(annexB []byte) (bool, error) {
+	if !m.Ready() || len(annexB) == 0 {
+		return false, nil
+	}
+	switch m.info.VideoCodec {
+	case VideoH265:
+		vpss, spss, ppss := ExtractAllH265ParamSets(annexB)
+		if len(vpss) == 0 && len(spss) == 0 && len(ppss) == 0 {
+			return false, nil
+		}
+		changed := false
+		for _, v := range vpss {
+			if len(v) >= 2 {
+				var added bool
+				m.vpss, added = appendUniqueNALU(m.vpss, v, 16)
+				if added {
+					changed = true
+				}
+			}
+		}
+		for _, s := range spss {
+			if len(s) >= 16 {
+				var added bool
+				m.spss, added = appendUniqueNALU(m.spss, s, 16)
+				if added {
+					changed = true
+				}
+			}
+		}
+		for _, p := range ppss {
+			if len(p) >= 2 {
+				var added bool
+				m.ppss, added = appendUniqueNALU(m.ppss, p, 64)
+				if added {
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			return false, nil
+		}
+		hvcc, spsInfo, err := BuildHVCCMulti(m.vpss, m.spss, m.ppss)
+		if err != nil {
+			return false, err
+		}
+		m.info.VideoConfig = hvcc
+		m.info.CodecString = spsInfo.CodecString()
+		m.initCfg.VideoConfigData = hvcc
+		m.initDirty = true
+		return true, nil
+
+	case VideoH264:
+		spss, ppss := ExtractAllH264ParamSets(annexB)
+		if len(spss) == 0 && len(ppss) == 0 {
+			return false, nil
+		}
+		changed := false
+		for _, s := range spss {
+			if len(s) >= 4 {
+				var added bool
+				m.spss, added = appendUniqueNALU(m.spss, s, 31)
+				if added {
+					changed = true
+				}
+			}
+		}
+		for _, p := range ppss {
+			if len(p) > 0 {
+				var added bool
+				m.ppss, added = appendUniqueNALU(m.ppss, p, 64)
+				if added {
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			return false, nil
+		}
+		avcc, spsInfo, err := BuildAVCCMulti(m.spss, m.ppss)
+		if err != nil {
+			return false, err
+		}
+		m.info.VideoConfig = avcc
+		m.info.CodecString = spsInfo.CodecString()
+		m.initCfg.VideoConfigData = avcc
+		m.initDirty = true
+		return true, nil
+	}
+	return false, nil
 }
 
 // ConfigureAudioAAC configures optional Track 2 as MPEG-4 AAC (mp4a + esds).

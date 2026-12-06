@@ -54,6 +54,7 @@ type clipSegMeta struct {
 	filename string
 	durSec   float64
 	size     int64
+	initVer  int
 }
 
 type clipSessionStatus struct {
@@ -97,9 +98,12 @@ type clipSession struct {
 	codecTag      string // "hvc1" | "avc1"
 	transport     string
 	speedX        float64
-	initCfg       fmp4.InitConfig
-	initBytes     []byte
-	segments      []clipSegMeta
+	initCfg        fmp4.InitConfig
+	initBytes      []byte
+	initVersions   [][]byte
+	playlistServed bool
+	initServed     bool
+	segments       []clipSegMeta
 	samples       []fmp4.IndexedSample
 	bufferedSec   float64
 	targetDur     int
@@ -284,6 +288,10 @@ func (s *clipSession) waitForInitialPlaylist(ctx context.Context) error {
 }
 
 func (s *clipSession) waitForInit(ctx context.Context) ([]byte, error) {
+	return s.waitForInitVersion(ctx, 0, false)
+}
+
+func (s *clipSession) waitForInitVersion(ctx context.Context, initVer int, hasVer bool) ([]byte, error) {
 	s.touchAccess()
 	stopCancel := context.AfterFunc(ctx, func() {
 		s.mu.Lock()
@@ -295,7 +303,21 @@ func (s *clipSession) waitForInit(ctx context.Context) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for {
-		if len(s.initBytes) > 0 {
+		if len(s.initVersions) > 0 {
+			if !hasVer || initVer <= 0 {
+				s.initServed = true
+				return s.initVersions[0], nil
+			}
+			if initVer < len(s.initVersions) {
+				s.initServed = true
+				return s.initVersions[initVer], nil
+			}
+			if s.state == "ready" || s.state == "error" {
+				s.initServed = true
+				return s.initVersions[len(s.initVersions)-1], nil
+			}
+		} else if len(s.initBytes) > 0 {
+			s.initServed = true
 			return s.initBytes, nil
 		}
 		if ctx.Err() != nil {
@@ -393,6 +415,7 @@ func (s *clipSession) renderPlaylist(startOffsetSec float64) (body string, ready
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.playlistServed = true
 	ready = s.state == "ready"
 	codec = s.codecTag
 	bufferedSec = s.bufferedSec
@@ -429,14 +452,48 @@ func (s *clipSession) renderPlaylist(startOffsetSec float64) (body string, ready
 	b.WriteString("#EXT-X-PLAYLIST-TYPE:EVENT\n")
 	b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
 	b.WriteString("#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n")
-	fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"init.mp4?sid=%s\"\n", s.sid)
-	for _, seg := range s.segments[firstIdx:] {
-		dur := seg.durSec
-		if dur < 0.04 {
-			dur = 0.04
+	initMapURI := func(ver int) string {
+		if ver <= 0 {
+			return fmt.Sprintf("init.mp4?sid=%s", s.sid)
 		}
-		fmt.Fprintf(&b, "#EXTINF:%.3f,\n", dur)
-		fmt.Fprintf(&b, "%s?sid=%s\n", seg.filename, s.sid)
+		return fmt.Sprintf("init.mp4?sid=%s.v%d", s.sid, ver)
+	}
+	// When the session is ready (#EXT-X-ENDLIST), the latest init version is a
+	// strict superset of all accumulated VPS/SPS/PPS parameter sets and decodes
+	// every segment seg_000..seg_N with a single #EXT-X-MAP (required by FFmpeg's
+	// HLS mov demuxer and optimal for Safari/hls.js). While streaming, keep the
+	// EVENT playlist strictly append-only by emitting a new #EXT-X-MAP only where
+	// initVer advances.
+	if ready && len(s.initVersions) > 1 {
+		latestVer := len(s.initVersions) - 1
+		fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"%s\"\n", initMapURI(latestVer))
+		for _, seg := range s.segments[firstIdx:] {
+			dur := seg.durSec
+			if dur < 0.04 {
+				dur = 0.04
+			}
+			fmt.Fprintf(&b, "#EXTINF:%.3f,\n", dur)
+			fmt.Fprintf(&b, "%s?sid=%s\n", seg.filename, s.sid)
+		}
+	} else {
+		firstVer := 0
+		if firstIdx < len(s.segments) {
+			firstVer = s.segments[firstIdx].initVer
+		}
+		fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"%s\"\n", initMapURI(firstVer))
+		curVer := firstVer
+		for _, seg := range s.segments[firstIdx:] {
+			if seg.initVer != curVer {
+				fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"%s\"\n", initMapURI(seg.initVer))
+				curVer = seg.initVer
+			}
+			dur := seg.durSec
+			if dur < 0.04 {
+				dur = 0.04
+			}
+			fmt.Fprintf(&b, "#EXTINF:%.3f,\n", dur)
+			fmt.Fprintf(&b, "%s?sid=%s\n", seg.filename, s.sid)
+		}
 	}
 	if ready {
 		b.WriteString("#EXT-X-ENDLIST\n")
@@ -1076,6 +1133,7 @@ func (s *clipSession) ingestFromReader(reader clipFrameReader) (publishedAny boo
 		hasGOP              bool
 		leadSkipped         int
 		segIdx              int
+		curInitVer          int
 		bytesSinceEvic      int64
 		cachedVPS           []byte
 		cachedSPS           []byte
@@ -1110,10 +1168,59 @@ func (s *clipSession) ingestFromReader(reader clipFrameReader) (publishedAny boo
 			s.mu.Lock()
 			s.initCfg = initCfg
 			s.initBytes = initBytes
+			s.initVersions = [][]byte{initBytes}
+			curInitVer = 0
 			s.codecTag = initCfg.VideoFourCC
 			s.diskBytes += int64(len(initBytes))
 			s.cond.Broadcast()
 			s.mu.Unlock()
+		} else if changed, uerr := updateMuxerParamSetsFromGOP(mux, curGOP); uerr == nil && changed {
+			// A subsequent GOP introduced a new VPS/SPS/PPS (e.g. HEVC cameras
+			// alternating pps_id=0 and pps_id=1 across GOPs). If no client has
+			// fetched playlist.m3u8 or init.mp4 yet, upgrade init.mp4 (v0) in
+			// place so every segment shares a single complete init segment; if a
+			// streaming client already observed v0, publish a new immutable
+			// init_v<N>.mp4 snapshot so Cache-Control: immutable remains exact.
+			if initBytes, ierr := mux.InitSegment(); ierr == nil {
+				initCfg := mux.InitConfig()
+				s.mu.Lock()
+				alreadyObserved := s.playlistServed || s.initServed
+				s.mu.Unlock()
+
+				if !alreadyObserved {
+					initPath := filepath.Join(s.dir, "init.mp4")
+					if werr := writeFileAtomicSimple(initPath, initBytes); werr != nil {
+						return werr
+					}
+					s.mu.Lock()
+					if !s.playlistServed && !s.initServed && len(s.initVersions) == 1 {
+						s.initCfg = initCfg
+						s.initBytes = initBytes
+						s.initVersions[0] = initBytes
+						s.cond.Broadcast()
+						s.mu.Unlock()
+						alreadyObserved = false
+					} else {
+						s.mu.Unlock()
+						alreadyObserved = true
+					}
+				}
+				if alreadyObserved {
+					nextVer := curInitVer + 1
+					initPath := filepath.Join(s.dir, fmt.Sprintf("init_v%d.mp4", nextVer))
+					if werr := writeFileAtomicSimple(initPath, initBytes); werr != nil {
+						return werr
+					}
+					s.mu.Lock()
+					s.initCfg = initCfg
+					s.initBytes = initBytes
+					s.initVersions = append(s.initVersions, initBytes)
+					curInitVer = len(s.initVersions) - 1
+					s.diskBytes += int64(len(initBytes))
+					s.cond.Broadcast()
+					s.mu.Unlock()
+				}
+			}
 		}
 
 		gs, err := mux.BuildGOPSegment(segIdx, curGOP, nextVideoPTSMs)
@@ -1141,6 +1248,7 @@ func (s *clipSession) ingestFromReader(reader clipFrameReader) (publishedAny boo
 			filename: segName,
 			durSec:   durSec,
 			size:     segSz,
+			initVer:  curInitVer,
 		})
 		s.samples = append(s.samples, gs.Samples...)
 		s.bufferedSec = float64(gs.NextVideoDT) / float64(fmp4.VideoTimescale)
@@ -1291,32 +1399,44 @@ func (s *clipSession) ingestFromReader(reader clipFrameReader) (publishedAny boo
 
 func configureMuxerFromGOP(mux *fmp4.Muxer, frames []dahua.MediaFrame) error {
 	fps := estimateGOPFPS(frames)
-	var configuredVideo bool
+	var (
+		h265VPSs [][]byte
+		h265SPSs [][]byte
+		h265PPSs [][]byte
+		h264SPSs [][]byte
+		h264PPSs [][]byte
+	)
 	for _, f := range frames {
 		if f.Kind != dahua.FrameVideo || len(f.Payload) == 0 {
 			continue
 		}
+		isHEVC := f.Codec == dahua.CodecH265
+		if !f.IsKeyframe && !fmp4.HasLeadingNonVCL(f.Payload, isHEVC) {
+			continue
+		}
 		switch f.Codec {
 		case dahua.CodecH265:
-			vps, sps, pps := dahua.ExtractH265Params(f.Payload)
-			if vps != nil && sps != nil && pps != nil {
-				if err := mux.ConfigureVideoH265(vps, sps, pps, fps); err != nil {
-					return err
-				}
-				configuredVideo = true
-			}
+			vs, ss, ps := fmp4.ExtractAllH265ParamSets(f.Payload)
+			h265VPSs = append(h265VPSs, vs...)
+			h265SPSs = append(h265SPSs, ss...)
+			h265PPSs = append(h265PPSs, ps...)
 		case dahua.CodecH264:
-			sps, pps := dahua.ExtractH264Params(f.Payload)
-			if sps != nil && pps != nil {
-				if err := mux.ConfigureVideoH264(sps, pps, fps); err != nil {
-					return err
-				}
-				configuredVideo = true
-			}
+			ss, ps := fmp4.ExtractAllH264ParamSets(f.Payload)
+			h264SPSs = append(h264SPSs, ss...)
+			h264PPSs = append(h264PPSs, ps...)
 		}
-		if configuredVideo {
-			break
+	}
+	configuredVideo := false
+	if len(h265VPSs) > 0 && len(h265SPSs) > 0 && len(h265PPSs) > 0 {
+		if err := mux.ConfigureVideoH265Multi(h265VPSs, h265SPSs, h265PPSs, fps); err != nil {
+			return err
 		}
+		configuredVideo = true
+	} else if len(h264SPSs) > 0 && len(h264PPSs) > 0 {
+		if err := mux.ConfigureVideoH264Multi(h264SPSs, h264PPSs, fps); err != nil {
+			return err
+		}
+		configuredVideo = true
 	}
 	if !configuredVideo {
 		return errors.New("fmp4: GOP #0 lacks video parameter sets")
@@ -1345,6 +1465,27 @@ func configureMuxerFromGOP(mux *fmp4.Muxer, frames []dahua.MediaFrame) error {
 		break
 	}
 	return nil
+}
+
+func updateMuxerParamSetsFromGOP(mux *fmp4.Muxer, frames []dahua.MediaFrame) (bool, error) {
+	isHEVC := mux.TrackInfo().VideoCodec == fmp4.VideoH265
+	changed := false
+	for _, f := range frames {
+		if f.Kind != dahua.FrameVideo || len(f.Payload) == 0 {
+			continue
+		}
+		if !f.IsKeyframe && !fmp4.HasLeadingNonVCL(f.Payload, isHEVC) {
+			continue
+		}
+		c, err := mux.UpdateVideoParamSets(f.Payload)
+		if err != nil {
+			return changed, err
+		}
+		if c {
+			changed = true
+		}
+	}
+	return changed, nil
 }
 
 func estimateGOPFPS(frames []dahua.MediaFrame) int {
@@ -1511,11 +1652,25 @@ func (s *Server) parseBridgeClipParams(r *http.Request) (tgt resolvedBridgeTarge
 	return tgt, start, end, dlFilename, http.StatusOK, ""
 }
 
+// parseHLSSessionSID splits an optional ".v<N>" init-segment version suffix
+// encoded in ?sid=<sid>.v<N> so proxies that only forward the sid query param
+// (such as redbida-go /videos-hls/.../init.mp4) route versioned init maps with
+// zero proxy changes.
+func parseHLSSessionSID(raw string) (sid string, initVer int, hasVer bool) {
+	raw = strings.TrimSpace(raw)
+	if idx := strings.LastIndex(raw, ".v"); idx > 0 && idx+2 < len(raw) {
+		if v, err := strconv.Atoi(raw[idx+2:]); err == nil && v >= 0 {
+			return raw[:idx], v, true
+		}
+	}
+	return raw, 0, false
+}
+
 // resolveOrEnsureHLSSession looks up a session by ?sid= or transparently
 // re-ensures it from mid + (file | start/end) if the sid expired.
 func (s *Server) resolveOrEnsureHLSSession(r *http.Request) (*clipSession, int, string) {
 	q := r.URL.Query()
-	sid := strings.TrimSpace(q.Get("sid"))
+	sid, _, _ := parseHLSSessionSID(q.Get("sid"))
 	if sid != "" {
 		if sess := s.bridge.hls.getBySID(sid); sess != nil {
 			return sess, http.StatusOK, ""
@@ -1626,7 +1781,8 @@ func (s *Server) handleBridgeHLSInit(w http.ResponseWriter, r *http.Request) {
 	unpin := sess.pinReader()
 	defer unpin()
 
-	initBytes, err := sess.waitForInit(r.Context())
+	_, initVer, hasVer := parseHLSSessionSID(r.URL.Query().Get("sid"))
+	initBytes, err := sess.waitForInitVersion(r.Context(), initVer, hasVer)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -1729,7 +1885,7 @@ func (s *Server) handleBridgeHLSStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	q := r.URL.Query()
-	if sid := strings.TrimSpace(q.Get("sid")); sid != "" {
+	if sid, _, _ := parseHLSSessionSID(q.Get("sid")); sid != "" {
 		if sess := s.bridge.hls.getBySID(sid); sess != nil {
 			writeJSON(w, http.StatusOK, sess.statusSnapshot())
 			return

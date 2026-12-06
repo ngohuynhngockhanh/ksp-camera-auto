@@ -1,6 +1,7 @@
 package fmp4
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -161,6 +162,84 @@ func SplitAnnexB(data []byte) [][]byte {
 		}
 	}
 	return nalus
+}
+
+func appendUniqueNALU(dst [][]byte, nalu []byte, limit int) ([][]byte, bool) {
+	if len(nalu) == 0 || (limit > 0 && len(dst) >= limit) {
+		return dst, false
+	}
+	for _, existing := range dst {
+		if bytes.Equal(existing, nalu) {
+			return dst, false
+		}
+	}
+	return append(dst, append([]byte(nil), nalu...)), true
+}
+
+// ExtractAllH264ParamSets extracts copies of all unique SPS (type 7) and PPS
+// (type 8) NALUs found in an Annex-B H.264 bitstream, preserving encounter order.
+func ExtractAllH264ParamSets(annexB []byte) (spss, ppss [][]byte) {
+	for _, nalu := range SplitAnnexB(annexB) {
+		if len(nalu) == 0 {
+			continue
+		}
+		switch nalu[0] & 0x1F {
+		case 7:
+			spss, _ = appendUniqueNALU(spss, nalu, 31)
+		case 8:
+			ppss, _ = appendUniqueNALU(ppss, nalu, 64)
+		}
+	}
+	return spss, ppss
+}
+
+// ExtractAllH265ParamSets extracts copies of all unique VPS (type 32), SPS
+// (type 33), and PPS (type 34) NALUs found in an Annex-B H.265/HEVC bitstream,
+// preserving encounter order.
+func ExtractAllH265ParamSets(annexB []byte) (vpss, spss, ppss [][]byte) {
+	for _, nalu := range SplitAnnexB(annexB) {
+		if len(nalu) < 2 {
+			continue
+		}
+		switch (nalu[0] >> 1) & 0x3F {
+		case 32:
+			vpss, _ = appendUniqueNALU(vpss, nalu, 16)
+		case 33:
+			spss, _ = appendUniqueNALU(spss, nalu, 16)
+		case 34:
+			ppss, _ = appendUniqueNALU(ppss, nalu, 64)
+		}
+	}
+	return vpss, spss, ppss
+}
+
+// HasLeadingNonVCL reports whether the first Annex-B NALU in data is a non-VCL
+// NALU (e.g. VPS/SPS/PPS/AUD/SEI), allowing callers to skip full-frame parameter
+// set scans on ordinary VCL-only P-frames in O(1).
+func HasLeadingNonVCL(annexB []byte, isHEVC bool) bool {
+	n := len(annexB)
+	start := -1
+	for i := 0; i+2 < n && i < 64; i++ {
+		if annexB[i] == 0 && annexB[i+1] == 0 {
+			if annexB[i+2] == 1 {
+				start = i + 3
+				break
+			}
+			if i+3 < n && annexB[i+2] == 0 && annexB[i+3] == 1 {
+				start = i + 4
+				break
+			}
+		}
+	}
+	if start < 0 || start >= n {
+		return false
+	}
+	if isHEVC {
+		nt := (annexB[start] >> 1) & 0x3F
+		return nt >= 32
+	}
+	nt := annexB[start] & 0x1F
+	return nt < 1 || nt > 5
 }
 
 // ExtractH264ParamSets extracts copies of the first SPS (type 7) and PPS (type 8)
@@ -461,32 +540,66 @@ func BuildAVCC(sps, pps []byte) ([]byte, H264SPSInfo, error) {
 	if len(sps) < 4 || len(pps) == 0 {
 		return nil, H264SPSInfo{}, errors.New("fmp4: valid H.264 SPS and PPS required")
 	}
-	info, err := ParseH264SPS(sps)
+	return BuildAVCCMulti([][]byte{sps}, [][]byte{pps})
+}
+
+// BuildAVCCMulti constructs an ISO/IEC 14496-15 AVCDecoderConfigurationRecord
+// supporting multiple SPS (<=31) and PPS (<=255) NALUs (e.g. streams alternating
+// across multiple pps_id values across GOPs).
+func BuildAVCCMulti(spss, ppss [][]byte) ([]byte, H264SPSInfo, error) {
+	var cleanSPS [][]byte
+	for _, s := range spss {
+		if len(s) >= 4 {
+			cleanSPS, _ = appendUniqueNALU(cleanSPS, s, 31)
+		}
+	}
+	var cleanPPS [][]byte
+	for _, p := range ppss {
+		if len(p) > 0 {
+			cleanPPS, _ = appendUniqueNALU(cleanPPS, p, 255)
+		}
+	}
+	if len(cleanSPS) == 0 || len(cleanPPS) == 0 {
+		return nil, H264SPSInfo{}, errors.New("fmp4: valid H.264 SPS and PPS required")
+	}
+	info, err := ParseH264SPS(cleanSPS[0])
 	if err != nil {
 		return nil, H264SPSInfo{}, err
 	}
-	sps, _ = NormalizeH264SPSTVRange(sps)
+
+	normSPS := make([][]byte, len(cleanSPS))
+	totalBytes := 11
+	for i, s := range cleanSPS {
+		ns, _ := NormalizeH264SPSTVRange(s)
+		normSPS[i] = ns
+		totalBytes += 2 + len(ns)
+	}
+	for _, p := range cleanPPS {
+		totalBytes += 2 + len(p)
+	}
 
 	extra := 0
 	if info.ProfileIDC == 100 || info.ProfileIDC == 110 || info.ProfileIDC == 122 || info.ProfileIDC == 144 {
 		extra = 4
 	}
-	buf := make([]byte, 0, 11+len(sps)+len(pps)+extra)
+	buf := make([]byte, 0, totalBytes+extra)
 	buf = append(buf,
 		1,                    // configurationVersion
 		info.ProfileIDC,      // AVCProfileIndication
 		info.ConstraintFlags, // profile_compatibility
 		info.LevelIDC,        // AVCLevelIndication
 		0xFF,                 // 6 reserved 1s + lengthSizeMinusOne (3 => 4-byte lengths)
-		0xE1,                 // 3 reserved 1s + numOfSequenceParameterSets (1)
-		byte(len(sps)>>8), byte(len(sps)),
+		0xE0|byte(len(normSPS)&0x1F),
 	)
-	buf = append(buf, sps...)
-	buf = append(buf,
-		1, // numOfPictureParameterSets
-		byte(len(pps)>>8), byte(len(pps)),
-	)
-	buf = append(buf, pps...)
+	for _, s := range normSPS {
+		buf = append(buf, byte(len(s)>>8), byte(len(s)))
+		buf = append(buf, s...)
+	}
+	buf = append(buf, byte(len(cleanPPS)))
+	for _, p := range cleanPPS {
+		buf = append(buf, byte(len(p)>>8), byte(len(p)))
+		buf = append(buf, p...)
+	}
 	if extra == 4 {
 		buf = append(buf,
 			0xFC|(info.ChromaFormatIDC&0x03),
@@ -653,13 +766,55 @@ func BuildHVCC(vps, sps, pps []byte) ([]byte, H265SPSInfo, error) {
 	if len(vps) < 2 || len(sps) < 16 || len(pps) < 2 {
 		return nil, H265SPSInfo{}, errors.New("fmp4: valid H.265 VPS, SPS, and PPS required")
 	}
-	info, err := ParseH265SPS(sps)
+	return BuildHVCCMulti([][]byte{vps}, [][]byte{sps}, [][]byte{pps})
+}
+
+// BuildHVCCMulti constructs an ISO/IEC 14496-15 §8.3.3.1.2
+// HEVCDecoderConfigurationRecord supporting multiple VPS, SPS, and PPS NALUs
+// (numNalus >= 1 per array, e.g. HEVC cameras alternating pps_id=0 and pps_id=1
+// across GOPs while maintaining strict hvc1 compliance).
+func BuildHVCCMulti(vpss, spss, ppss [][]byte) ([]byte, H265SPSInfo, error) {
+	var cleanVPS [][]byte
+	for _, v := range vpss {
+		if len(v) >= 2 {
+			cleanVPS, _ = appendUniqueNALU(cleanVPS, v, 16)
+		}
+	}
+	var cleanSPS [][]byte
+	for _, s := range spss {
+		if len(s) >= 16 {
+			cleanSPS, _ = appendUniqueNALU(cleanSPS, s, 16)
+		}
+	}
+	var cleanPPS [][]byte
+	for _, p := range ppss {
+		if len(p) >= 2 {
+			cleanPPS, _ = appendUniqueNALU(cleanPPS, p, 64)
+		}
+	}
+	if len(cleanVPS) == 0 || len(cleanSPS) == 0 || len(cleanPPS) == 0 {
+		return nil, H265SPSInfo{}, errors.New("fmp4: valid H.265 VPS, SPS, and PPS required")
+	}
+	info, err := ParseH265SPS(cleanSPS[0])
 	if err != nil {
 		return nil, H265SPSInfo{}, err
 	}
-	sps, _ = NormalizeH265SPSTVRange(sps)
 
-	buf := make([]byte, 0, 23+15+len(vps)+len(sps)+len(pps))
+	normSPS := make([][]byte, len(cleanSPS))
+	totalBytes := 23 + 9
+	for _, v := range cleanVPS {
+		totalBytes += 2 + len(v)
+	}
+	for i, s := range cleanSPS {
+		ns, _ := NormalizeH265SPSTVRange(s)
+		normSPS[i] = ns
+		totalBytes += 2 + len(ns)
+	}
+	for _, p := range cleanPPS {
+		totalBytes += 2 + len(p)
+	}
+
+	buf := make([]byte, 0, totalBytes)
 	// 23-byte fixed HEVCDecoderConfigurationRecord header
 	buf = append(buf,
 		1, // configurationVersion
@@ -681,17 +836,19 @@ func BuildHVCC(vps, sps, pps []byte) ([]byte, H265SPSInfo, error) {
 		3, // numOfArrays (VPS, SPS, PPS)
 	)
 
-	appendArray := func(nalType uint8, nalu []byte) {
+	appendArray := func(nalType uint8, nalus [][]byte) {
 		buf = append(buf,
 			0x80|(nalType&0x3F), // array_completeness=1 (required for hvc1) | NAL_unit_type
-			0x00, 0x01,          // numNalus = 1
-			byte(len(nalu)>>8), byte(len(nalu)),
+			byte(len(nalus)>>8), byte(len(nalus)),
 		)
-		buf = append(buf, nalu...)
+		for _, nalu := range nalus {
+			buf = append(buf, byte(len(nalu)>>8), byte(len(nalu)))
+			buf = append(buf, nalu...)
+		}
 	}
-	appendArray(32, vps)
-	appendArray(33, sps)
-	appendArray(34, pps)
+	appendArray(32, cleanVPS)
+	appendArray(33, normSPS)
+	appendArray(34, cleanPPS)
 
 	return buf, info, nil
 }
