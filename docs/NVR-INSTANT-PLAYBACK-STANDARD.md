@@ -426,6 +426,32 @@ All 22 remaining live Dahua & KBVision NVR nodes (`1 armv7l` + `21 aarch64`, `23
 | 21 | `77.88.205.68` CLB 1368 (`arm64` 2G, KBV `:8888`) | `camera05` | `dahua-cgi` **`80.4×`** | **`246.6 ms`** | **`15.1 ms`** (`37.6 MB`) | **`178.0 ms`** | `hvc1 1080p yuv420p/tv` `0` | Block 4 rep · `1303/1923 MB` |
 | 22 | `77.88.205.82` Hoàng Tom (`arm64` 2G, KBV `:37777` 30ch) | `camera05` | `dahua-cgi` **`71.5×`** *(fix #15)* | **`220.1 ms`** | `49.1 ms` (`38.8 MB`) | `263.7 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` · `1077/1923 MB` |
 
+---
+
+## 11. Final Fleet Unification & Remaining NVR-Equipped Rollout (`118/119` Unified, 2026-12-06)
+
+Following Wave 4B (`100/100` live verified NVR & `[Cam-SD]` nodes), a strictly sequential 1-by-1 unification & remaining-NVR pass converged **`118/119`** priority online NVR & `[Cam-SD]` nodes onto the exact final golden binaries (**Fixes #1–#15**: `kspcam-arm64` `7eb9a88acc8f`, `kspcam-armv7` `1afb60280388`, `redbida-go-arm64` `87d08ffba35d`, `redbida-go-armv7` `bcbdcadf1b60`) with **`0` `go-shinobi-ksp` restarts across all `117/117` deployed nodes**, **`0` leaked `ffmpeg`**, **`0` branding / `/media/usb1` / `ai-calibration.json` mutations** (verified bit-for-bit on `204.36`, `206.28`, `204.96`, `205.36`), and `.pre-hls-instant.bak` preserved on `117/117`:
+
+### 11.1 Part 1 — Waves 1–4B SHA Unification (`98/99` Reached + `#100 205.82` = `99/100` Unified)
+- **Fast-forward synced (`--kspcam-only`):** `98/99` Gate S1 PASS (`85` `arm64` `7eb9a88acc8f` + `13` `armv7` `1afb60280388`; `#100 77.88.205.82` was already on `7eb9a88acc8f`).
+- **Temporary VPN-unreachable exception (`1/99`):** `77.88.204.132` (Kiên Sếu, Wave 3B) returned `Network is unreachable` across 3 retry attempts; left untouched on its verified Wave 3B binaries (`d5fc9c2fdbe7` + `87d08ffba35d`) for sync once VPN recovers.
+- **Post-unification spot-checks (`bench_node.py` on `7eb9a88acc8f`, 2/2 100% PASS):**
+  - `77.88.204.79` (`mitkute`, `camera03` Hikvision NVR): `rtsp-16x` **`16.01×`**, Cold TTFF **`471.8 ms`**, S4 `32.0 ms` (`6.8 MB`), `?seek=150` `436.4 ms`, RAM `1197/1980 MB` (`swap=0`).
+  - `77.88.205.29` (`CLB Bida 49`, `camera08` Hikvision IPC-SD): `hik8000` **`8.48×`**, Cold TTFF **`1165.3 ms`**, S4 `36.9 ms` (`94.7 MB`), `?seek=150` `1391.1 ms`, RAM `1212/1923 MB` (`swap=0`).
+
+### 11.2 Part 2 — Remaining `19/19` Online NVR-Equipped Nodes (`100%` Gate S1 PASS)
+- **Upgraded (`18` full Go + `1` Raysharp Lab `kspcam`-only):** `15` `arm64` + `3` `armv7` full Go (`:2028/healthz`, `:2023/`, `/nvr-player.js` all HTTP `200`) + `77.88.207.70` Raysharp Lab (`arm64`, `--kspcam-only`, `:2028/healthz` HTTP `200`).
+- **3 Newly-Live NVRs Verified 100% PASS on `bench_node.py` (S2–S5 & S7):**
+  | Node / Club | Tested Ch | Transport & Speed | Cold TTFF | Download TTFB | Seek | Color / Decode | RAM (`swap`) |
+  |---|---|---|---:|---:|---|---|---|
+  | `77.88.204.36` LEO Hik (`9/17` live) | `camera02` | `rtsp-16x` **`16.03×`** | **`523.9 ms`** | `36.1 ms` (`53.5 MB`) | `345.1 ms` | `hvc1 1080p yuv420p/tv` `0` | `1098/1980 MB` (`0`) |
+  | `77.88.205.28` King Hik (`10/11` live) | `camera07` | `rtsp-16x` **`16.01×`** | **`414.8 ms`** | `31.5 ms` (`63.9 MB`) | `379.8 ms` | `hvc1 1440p yuv420p/tv` `0` | `1153/1923 MB` (`0`) |
+  | `77.88.205.36` 99 CS4-3 Dahua (`6/11` live) | `camera03` | `dahua-cgi` **`72.96×`** | **`205.3 ms`** | `39.0 ms` (`40.1 MB`) | `160.3 ms` | `hvc1 1080p yuv420p/tv` `0` | `931/1923 MB` (`0`) |
+- **Orphan / Offline Notes (`16` remaining Part 2 nodes):**
+  - `77.88.207.13` (TOP ONE HP Mixed): Dahua NVR channels offline on LAN; only unlinked orphan `cam_192_168_1_101_80` (port `80` closed, `554/8000` open) live, and duplicate stale `dahua:37777` entry on same IP `192.168.1.101` caused `IsCamSD=false`, bypassing `preferHik8000` into `rtsp-16x` at `1.02×` (`12.3s` TTFF; S3 `avc1 1080p` `0` errs, S4 `4.4 ms`, S5/S7 PASS; tracked as an optional future enhancement to honor `hostCaps.isPreferHik8000` even when `!IsCamSD`).
+  - `15` nodes with `0` live recordings on LAN at probe time (pre-upgraded & ready immediately upon NVR power-on/link): `9` degraded/0r NVRs (`205.116`, `206.28`, `201.128`, `204.72`, `204.96`, `204.220`, `205.84`, `200.232`, `204.222`), `5` unlinked NVRs (`204.20`, `204.156`, `205.50`, `205.54`, `207.44`), and `1` Raysharp Lab (`207.70`).
+
+
 
 
 
