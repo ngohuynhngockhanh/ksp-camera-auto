@@ -354,5 +354,42 @@ All 20 remaining live `aarch64` Dahua `[Cam-SD]` nodes passed Gates **S1–S7** 
 | 19 | `77.88.205.92` X Chí Thạnh | `camera09` (`1/9`) | `rtsp-speed-4x` `2.30×` | **`1584.5 ms`** | `10.4 ms` (`6.0 MB`) | `3712.8 ms` | `hvc1 1080p yuv420p/tv` `0` errs | Block 5 rep #17 · `1333/1923 MB` (`d5fc9c2fdbe7`) |
 | 20 | `77.88.205.101` QPPick | `camera03` (`1/8`) | `rtsp-4x` **`5.41×`** | `2331.7 ms` | `13.9 ms` (`38.3 MB`) | `1926.5 ms` | `hvc1 2688×1664 yuv420p/tv` `0` errs | Block 5 rep #17 · `1323/1923 MB` (`d5fc9c2fdbe7`) |
 
+---
+
+## 9. Wave 4A Empirical Verification Summary (27/27 Remaining Live Hikvision NVRs — 100% Fleet Live Hikvision Complete, 0 Code Bugs, 2026-12-06)
+
+All 27 remaining live Hikvision NVR nodes (`3 armv7l` + `24 aarch64`, including Diskless Watch-Only `kspcam`-only `#4 77.88.204.57`, non-standard ports `:81`/`:82`, `noSt`, and 20ch NVRs) passed Gates **S1–S7** strictly 1-by-1 on the unified golden binaries (`kspcam-arm64` `d5fc9c2fdbe7`, `kspcam-armv7` `99c7888f068a`, `redbida-go-arm64` `87d08ffba35d`, `redbida-go-armv7` `bcbdcadf1b60`) with **`0` code/protocol bugs**, **`0` `go-shinobi-ksp` restarts**, **`0` leaked `ffmpeg`**, **`0` branding/`/media/usb1` mutations**, and **`0` `1×` slow fallbacks** (`7×` `isapi-download` `66.6×–268.6×`, `18×` `rtsp-16x`, `2×` `rtsp-8x`; **Cold TTFF `96.3 ms` min / `491.7 ms` median / `863.1 ms` max**; **11/11 S6 E2E `0/0/0`**):
+
+| # | Node / Club (`Arch`, Profile) | Tested Ch | Transport & Speed | Cold TTFF | Download TTFB | Seek | Color / Decode | E2E / RAM |
+|---|---|---|---|---:|---:|---|---|---|
+| 1 | `77.88.202.211` 99 CS2-1 (`armv7` 1G, 5ch) | `camera02` | `rtsp-16x` **`16.0×`** | **`405.8 ms`** | `40.7 ms` (`63.7 MB`) | `426.6 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `:2023` `0/0/0` · `467/999 MB` |
+| 2 | `77.88.203.90` AMIGOS (`armv7` 1G, 7ch) | `camera07` | `rtsp-16x` **`16.0×`** | **`491.7 ms`** | `35.3 ms` (`18.9 MB`) | `442.2 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `:2023` `0/0/0` · `492/999 MB` |
+| 3 | `77.88.207.27` 99 CS12-1 (`armv7` 2G, 12ch) | `camera07` | `rtsp-16x` **`16.0×`** | **`492.0 ms`** | `62.9 ms` (`27.6 MB`) | `835.9 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` · `1083/1976 MB` |
+| 4 | `77.88.204.57` Nhà Yến a Khoa 004 (`arm64` 4G `kspcam`-only **DISKLESS**) | `camera01` | `rtsp-16x` **`16.0×`** | **`511.0 ms`** | `27.6 ms` (`13.5 MB`) | `464.4 ms` | `hvc1 1440p yuv420p/tv` `0` | N/A (`kspcam`-only) · `3125/3974 MB` |
+| 5 | `77.88.204.67` 99 CS2-2 (`arm64` 4G, 14ch) | `camera06` | `rtsp-16x` **`16.0×`** | **`402.6 ms`** | `52.5 ms` (`49.8 MB`) | `421.0 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` · `3085/3974 MB` |
+| 6 | `77.88.204.76` K-Club (`arm64` 2G, 18ch) | `camera13` | `rtsp-8x` **`8.0×`** | `861.2 ms` | `32.9 ms` (`5.9 MB`) | `801.7 ms` | `hvc1 1080p yuv420p/tv` `0` | Block 2 rep #5/#7 · `1203/1980 MB` |
+| 7 | `77.88.204.78` Cowboys (`arm64` 2G, 16ch `:81`) | `camera01` | `rtsp-16x` **`16.0×`** | **`386.3 ms`** | `43.5 ms` (`63.9 MB`) | `450.0 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` · `1114/1980 MB` |
+| 8 | `77.88.204.105` Venus Vinh (`arm64` 2G, 9ch) | `camera03` | `rtsp-16x` **`16.0×`** | **`519.3 ms`** | `16.8 ms` (`51.3 MB`) | `522.7 ms` | `hvc1 1440p yuv420p/tv` `0` | Block 2 rep #5/#7 · `976/1972 MB` |
+| 9 | `77.88.204.107` Trang Hoàng (`arm64` 2G, 16ch `noSt`) | `camera01` | `rtsp-16x` **`16.0×`** | **`500.6 ms`** | `33.5 ms` (`63.8 MB`) | `419.9 ms` | `hvc1 1440p yuv420p/tv` `0` | Block 2 rep #5/#7 · `1063/1980 MB` |
+| 10 | `77.88.204.148` RUBY Hùng Sữa (`arm64` 2G, 6ch `noSt`) | `camera01` | `rtsp-16x` **`16.1×`** | **`658.1 ms`** | `34.1 ms` (`8.8 MB`) | `507.2 ms` | `hvc1 1080p yuv420p/tv` `0` | Block 2 rep #5/#7 · `1371/1923 MB` |
+| 11 | `77.88.204.157` Kely Pickleball (`arm64` 2G, 13ch `:81` `noSt`) | `camera06` | `rtsp-16x` **`16.0×`** | **`368.8 ms`** | `21.6 ms` (`44.3 MB`) | `325.2 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` · `950/1794 MB` |
+| 12 | `77.88.204.221` Linh S912 (`arm64` 2G, 13ch `noSt`) | `camera02` | `rtsp-16x` **`16.0×`** | **`699.5 ms`** | `30.7 ms` (`64.4 MB`) | `345.0 ms` | `hvc1 1080p yuv420p/tv` `0` | Block 3 rep #11/#15 · `897/1794 MB` |
+| 13 | `77.88.204.243` 99 CS9-3 (`arm64` 2G, 15ch) | `camera05` | `isapi-download` **`268.6×`** | **`119.3 ms`** | `34.8 ms` (`9.7 MB`) | **`106.4 ms`** | `hvc1 1080p yuv420p/tv` `0` | Block 3 rep #11/#15 · `525/1975 MB` |
+| 14 | `77.88.204.245` 99 CS9-5 (`arm64` 2G, 17ch) | `camera13` | `isapi-download` **`221.3×`** | **`96.3 ms`** | **`13.8 ms`** (`12.3 MB`) | **`90.8 ms`** | `hvc1 1440p yuv420p/tv` `0` | Block 3 rep #11/#15 · `561/1975 MB` |
+| 15 | `77.88.205.9` Wukong (`arm64` 2G, 11ch) | `camera08` | `rtsp-16x` **`16.0×`** | **`524.9 ms`** | `62.5 ms` (`4.4 MB`) | `492.0 ms` | `hvc1 1440p yuv420p/tv` `0` | PASS `0/0/0` · `1277/1923 MB` |
+| 16 | `77.88.205.20` Matrix-1 (`arm64` 2G, 11ch `noSt`) | `camera01` | `rtsp-16x` **`16.0×`** | **`361.4 ms`** | `30.5 ms` (`63.8 MB`) | `363.8 ms` | `hvc1 1080p yuv420p/tv` `0` | Block 3 rep #11/#15 · `1050/1923 MB` |
+| 17 | `77.88.205.21` Matrix-2 (`arm64` 2G, 11ch `noSt`) | `camera02` | `rtsp-16x` **`16.0×`** | **`375.2 ms`** | `25.8 ms` (`63.8 MB`) | `358.5 ms` | `hvc1 1080p yuv420p/tv` `0` | Block 4 rep #19 · `1246/1923 MB` |
+| 18 | `77.88.205.22` H&V (`arm64` 2G, 15ch) | `camera01` | `rtsp-16x` **`16.0×`** | **`503.9 ms`** | `27.2 ms` (`27.5 MB`) | `452.2 ms` | `hvc1 1080p yuv420p/tv` `0` | Block 4 rep #19 · `1287/1923 MB` |
+| 19 | `77.88.205.60` Bata (`arm64` 2G, 11ch `noSt`) | `camera02` | `rtsp-16x` **`16.0×`** | **`488.5 ms`** | `18.7 ms` (`12.9 MB`) | `533.8 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` · `1333/1923 MB` |
+| 20 | `77.88.205.69` PHE Vietnam (`arm64` 2G, 6ch) | `camera01` | `rtsp-8x` **`8.0×`** | `863.1 ms` | `37.0 ms` (`22.9 MB`) | `788.8 ms` | `hvc1 1440p yuv420p/tv` `0` | Block 4 rep #19 · `1357/1923 MB` |
+| 21 | `77.88.205.102` Vietcook (`arm64` 2G, 12ch `noSt`) | `camera12` | `rtsp-16x` **`16.0×`** | `852.7 ms` | `27.0 ms` (`63.9 MB`) | `530.6 ms` | `hvc1 1080p yuv420p/tv` `0` | Block 4 rep #19 · `1143/1923 MB` |
+| 22 | `77.88.205.109` 99 CS9-1 (`arm64` 2G, 15ch) | `camera09` | `isapi-download` **`180.7×`** | **`138.5 ms`** | `37.0 ms` (`14.4 MB`) | `180.2 ms` | `hvc1 1440p yuv420p/tv` `0` | Block 4 rep #19 · `699/1923 MB` |
+| 23 | `77.88.205.110` 99 CS9-2 (`arm64` 2G, 15ch) | `camera14` | `isapi-download` **`164.7×`** | **`189.2 ms`** | `37.1 ms` (`14.1 MB`) | `151.9 ms` | `hvc1 1440p yuv420p/tv` `0` | Block 5 rep #25..27 · `724/1923 MB` |
+| 24 | `77.88.205.111` 99 CS9-4 (`arm64` 2G, 18ch) | `camera06` | `isapi-download` **`131.8×`** | **`148.5 ms`** | `23.8 ms` (`18.5 MB`) | **`108.1 ms`** | `hvc1 1440p yuv420p/tv` `0` | Block 5 rep #25..27 · `1023/1923 MB` |
+| 25 | `77.88.205.112` LEO Phượng Hoàng (`arm64` 2G, 13ch `noSt`) | `camera11` | `rtsp-16x` **`16.0×`** | **`510.1 ms`** | `25.4 ms` (`41.3 MB`) | `422.7 ms` | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` · `1114/1923 MB` |
+| 26 | `77.88.205.124` Magic Arena 3 (`arm64` 2G, 16ch `:82`) | `camera01` | `isapi-download` **`66.6×`** | **`514.6 ms`** | `22.5 ms` (`27.6 MB`) | `176.7 ms` | `hvc1 1440p yuv420p/tv` `0` | PASS `0/0/0` · `1216/1923 MB` |
+| 27 | `77.88.206.60` 99 CS11-3 (`arm64` 4G, 20ch) | `camera12` | `isapi-download` **`79.9×`** | **`340.3 ms`** | `15.8 ms` (`53.5 MB`) | **`101.7 ms`** | `hvc1 1080p yuv420p/tv` `0` | PASS `0/0/0` · `3004/3903 MB` |
+
+
 
 
