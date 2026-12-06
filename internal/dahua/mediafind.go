@@ -3,12 +3,68 @@ package dahua
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // deviceTimeLayout is Dahua's device-local timestamp format used by
 // mediaFileFind conditions and file infos ("2026-07-18 21:31:07").
 const deviceTimeLayout = "2006-01-02 15:04:05"
+
+func hasControlOrInvalidBytes(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeRecording filters out corrupt/unclosed Dahua mediaFileFind entries
+// (e.g. Cam-SD dirty FAT slots with type="dav_", control-byte FilePath,
+// Length==0 && VideoStream=="", inverted timestamps endTime<=startTime, or
+// uint32-underflowed Duration) while preserving all valid NVR & Cam-SD records.
+func sanitizeRecording(r Recording, rawDur int64) (Recording, bool) {
+	r.Type = strings.TrimSpace(r.Type)
+	r.StartTime = strings.TrimSpace(r.StartTime)
+	r.EndTime = strings.TrimSpace(r.EndTime)
+	r.VideoStream = strings.TrimSpace(r.VideoStream)
+
+	if strings.HasSuffix(r.Type, "_") {
+		return Recording{}, false
+	}
+	if hasControlOrInvalidBytes(r.FilePath) {
+		return Recording{}, false
+	}
+	if r.Length < 0 || (r.Length == 0 && r.VideoStream == "") {
+		return Recording{}, false
+	}
+	if r.StartTime == "" || r.EndTime == "" {
+		return Recording{}, false
+	}
+	st, err1 := time.ParseInLocation(deviceTimeLayout, r.StartTime, time.Local)
+	et, err2 := time.ParseInLocation(deviceTimeLayout, r.EndTime, time.Local)
+	if err1 != nil || err2 != nil || !et.After(st) {
+		return Recording{}, false
+	}
+	spanSec := int64(et.Sub(st).Seconds())
+	if spanSec <= 0 {
+		return Recording{}, false
+	}
+	if rawDur <= 0 || rawDur < spanSec-60 || rawDur > spanSec+60 {
+		rawDur = spanSec
+	}
+	const maxSafeDur = int64(1<<31 - 1)
+	if rawDur > maxSafeDur {
+		rawDur = maxSafeDur
+	}
+	r.Duration = int(rawDur)
+	return r, true
+}
 
 // Recording is one recorded file segment on the device, as returned by
 // mediaFileFind.findNextFile. Times are the device's own local times (no
@@ -24,6 +80,47 @@ type Recording struct {
 	Length      int64    `json:"length"` // bytes
 	FilePath    string   `json:"filePath"`
 	Events      []string `json:"events"`
+}
+
+func decodeFindNextFileParams(params json.RawMessage, channel int) (int, []Recording, error) {
+	var p struct {
+		Found int `json:"found"`
+		Infos []struct {
+			Channel     int      `json:"Channel"`
+			StartTime   string   `json:"StartTime"`
+			EndTime     string   `json:"EndTime"`
+			Duration    int64    `json:"Duration"`
+			Type        string   `json:"Type"`
+			VideoStream string   `json:"VideoStream"`
+			Length      int64    `json:"Length"`
+			FilePath    string   `json:"FilePath"`
+			Events      []string `json:"Events"`
+		} `json:"infos"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return 0, nil, err
+	}
+	out := make([]Recording, 0, len(p.Infos))
+	for _, in := range p.Infos {
+		if in.Channel != channel {
+			continue
+		}
+		clean, ok := sanitizeRecording(Recording{
+			Channel:     in.Channel,
+			StartTime:   in.StartTime,
+			EndTime:     in.EndTime,
+			Type:        in.Type,
+			VideoStream: in.VideoStream,
+			Length:      in.Length,
+			FilePath:    in.FilePath,
+			Events:      in.Events,
+		}, in.Duration)
+		if !ok {
+			continue
+		}
+		out = append(out, clean)
+	}
+	return p.Found, out, nil
 }
 
 // FindRecordings lists recorded files on a channel between start and end via
@@ -67,45 +164,17 @@ func (c *Client) FindRecordings(channel int, start, end time.Time) ([]Recording,
 
 	const pageSize = 100
 	var out []Recording
-	for {
+	for page := 0; page < 500; page++ {
 		nr, err := c.CallObject("mediaFileFind.findNextFile", objID, map[string]any{"count": pageSize})
 		if err != nil {
 			return out, nil // return what we have; a mid-page error ends paging
 		}
-		var p struct {
-			Found int `json:"found"`
-			Infos []struct {
-				Channel     int      `json:"Channel"`
-				StartTime   string   `json:"StartTime"`
-				EndTime     string   `json:"EndTime"`
-				Duration    int      `json:"Duration"`
-				Type        string   `json:"Type"`
-				VideoStream string   `json:"VideoStream"`
-				Length      int64    `json:"Length"`
-				FilePath    string   `json:"FilePath"`
-				Events      []string `json:"Events"`
-			} `json:"infos"`
-		}
-		if err := json.Unmarshal(nr.Params, &p); err != nil {
+		found, items, err := decodeFindNextFileParams(nr.Params, channel)
+		if err != nil {
 			return out, nil
 		}
-		for _, in := range p.Infos {
-			if in.Channel != channel {
-				continue
-			}
-			out = append(out, Recording{
-				Channel:     in.Channel,
-				StartTime:   in.StartTime,
-				EndTime:     in.EndTime,
-				Duration:    in.Duration,
-				Type:        in.Type,
-				VideoStream: in.VideoStream,
-				Length:      in.Length,
-				FilePath:    in.FilePath,
-				Events:      in.Events,
-			})
-		}
-		if p.Found < pageSize {
+		out = append(out, items...)
+		if found < pageSize {
 			break
 		}
 		// Safety bound: a full day of dense event recordings is a few hundred

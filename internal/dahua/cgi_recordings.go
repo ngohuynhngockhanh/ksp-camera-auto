@@ -115,14 +115,14 @@ func FindRecordingsCGI(ctx context.Context, host string, port int, user, pass st
 
 	const pageSize = 100
 	var out []Recording
-	for {
+	for page := 0; page < 500; page++ {
 		nextQuery := fmt.Sprintf("action=findNextFile&object=%s&count=%d", url.QueryEscape(objID), pageSize)
 		nextOut, err := doGet(ctx, nextQuery)
 		if err != nil {
 			return out, nil
 		}
 		found, items := parseCGIFindNextFile(nextOut, channel)
-		if found <= 0 || len(items) == 0 {
+		if found <= 0 {
 			break
 		}
 		out = append(out, items...)
@@ -136,11 +136,13 @@ func FindRecordingsCGI(ctx context.Context, host string, port int, user, pass st
 func parseCGIFindNextFile(raw string, normChannel int) (int, []Recording) {
 	found := 0
 	byIdx := make(map[int]*Recording)
+	rawDurs := make(map[int]int64)
 	var indices []int
 
 	scanner := bufio.NewScanner(strings.NewReader(raw))
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		rawLine := strings.TrimRight(scanner.Text(), "\r\n")
+		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue
 		}
@@ -161,7 +163,8 @@ func parseCGIFindNextFile(raw string, normChannel int) (int, []Recording) {
 			continue
 		}
 		field := line[closeBr+2 : eq]
-		val := strings.TrimSpace(line[eq+1:])
+		rawVal := rawLine[strings.IndexByte(rawLine, '=')+1:]
+		val := strings.TrimSpace(rawVal)
 
 		rec, exists := byIdx[idx]
 		if !exists {
@@ -177,9 +180,9 @@ func parseCGIFindNextFile(raw string, normChannel int) (int, []Recording) {
 		case "Length":
 			rec.Length, _ = strconv.ParseInt(val, 10, 64)
 		case "Duration":
-			rec.Duration, _ = strconv.Atoi(val)
+			rawDurs[idx], _ = strconv.ParseInt(val, 10, 64)
 		case "FilePath":
-			rec.FilePath = val
+			rec.FilePath = strings.Trim(rawVal, " ")
 		case "Type":
 			if val != "" {
 				rec.Type = val
@@ -192,18 +195,11 @@ func parseCGIFindNextFile(raw string, normChannel int) (int, []Recording) {
 	sort.Ints(indices)
 	out := make([]Recording, 0, len(indices))
 	for _, idx := range indices {
-		r := byIdx[idx]
-		if r.StartTime == "" || r.EndTime == "" {
+		clean, ok := sanitizeRecording(*byIdx[idx], rawDurs[idx])
+		if !ok {
 			continue
 		}
-		if r.Duration <= 0 {
-			if st, e1 := time.ParseInLocation(deviceTimeLayout, r.StartTime, time.Local); e1 == nil {
-				if et, e2 := time.ParseInLocation(deviceTimeLayout, r.EndTime, time.Local); e2 == nil && et.After(st) {
-					r.Duration = int(et.Sub(st).Seconds())
-				}
-			}
-		}
-		out = append(out, *r)
+		out = append(out, clean)
 	}
 	return found, out
 }
