@@ -154,13 +154,43 @@ type DHAVDemuxer struct {
 	lastEpoch       uint32
 	unwrappedMs     int64
 
-	resyncBytes       atomic.Uint64
-	skippedDataFrames atomic.Uint64
+	// Optional naive wall-clock epoch filter (matching decodeDHAVPackedTime).
+	// When maxEpochSec > 0, frames with non-zero EpochSec outside
+	// [minEpochSec, maxEpochSec] (e.g. Dahua DHFS recycled ring-buffer clusters
+	// from days/weeks earlier emitted at hourly .dav boundaries) are dropped
+	// before touching timestamp unwrapping or stream metadata.
+	minEpochSec uint32
+	maxEpochSec uint32
+
+	resyncBytes        atomic.Uint64
+	skippedDataFrames  atomic.Uint64
+	skippedStaleFrames atomic.Uint64
 }
 
 // NewDHAVDemuxer returns a fresh streaming DHAV demuxer.
 func NewDHAVDemuxer() *DHAVDemuxer {
 	return &DHAVDemuxer{}
+}
+
+// WallClockEpochSec converts a local/zoned time.Time into the naive wall-clock
+// UTC epoch seconds used by DHAV packed timestamps (decodeDHAVPackedTime).
+func WallClockEpochSec(t time.Time) uint32 {
+	if t.IsZero() {
+		return 0
+	}
+	wt := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
+	if wt.Unix() <= 0 {
+		return 0
+	}
+	return uint32(wt.Unix())
+}
+
+// SetEpochWindow restricts emitted frames (when EpochSec > 0) to
+// [minEpochSec, maxEpochSec] in naive wall-clock UTC seconds. Pass (0, 0) to
+// disable epoch filtering.
+func (d *DHAVDemuxer) SetEpochWindow(minEpochSec, maxEpochSec uint32) {
+	d.minEpochSec = minEpochSec
+	d.maxEpochSec = maxEpochSec
 }
 
 // Reset clears any buffered bytes and remembered stream metadata.
@@ -188,6 +218,11 @@ func (d *DHAVDemuxer) ResyncBytes() uint64 { return d.resyncBytes.Load() }
 // SkippedDataFrames returns the number of valid non-media (0xF1/0xF2/0x55)
 // DHAV frames skipped gracefully. Safe to call concurrently with Feed.
 func (d *DHAVDemuxer) SkippedDataFrames() uint64 { return d.skippedDataFrames.Load() }
+
+// SkippedStaleFrames returns the number of DHAV frames dropped because their
+// packed wall-clock epoch fell outside the configured SetEpochWindow range.
+// Safe to call concurrently with Feed.
+func (d *DHAVDemuxer) SkippedStaleFrames() uint64 { return d.skippedStaleFrames.Load() }
 
 // Feed appends raw DHAV bytes (potentially split arbitrarily across TCP reads
 // or prefixed with junk) and returns all complete video and audio frames parsed
@@ -289,13 +324,18 @@ func (d *DHAVDemuxer) Feed(data []byte) ([]MediaFrame, error) {
 			continue
 		}
 
+		epochSec := decodeDHAVPackedTime(packedTime)
+		if epochSec > 0 && d.maxEpochSec > 0 && (epochSec < d.minEpochSec || epochSec > d.maxEpochSec) {
+			d.skippedStaleFrames.Add(1)
+			continue
+		}
+
 		meta := parseDHAVExt(ext)
 		if meta.encrypted {
 			d.compact(pos)
 			return frames, ErrEncryptedStream
 		}
 
-		epochSec := decodeDHAVPackedTime(packedTime)
 		tsMs := d.unwrapTimestamp(epochSec, ptsMs)
 
 		payload := make([]byte, len(payloadSlice))
@@ -432,11 +472,16 @@ func (d *DHAVDemuxer) unwrapTimestamp(epochSec uint32, ptsMs uint16) int64 {
 	}
 
 	switch {
+	case epDelta > 300:
+		// Absurd forward epoch jump (>5 min, e.g. recycled DHFS cluster or sudden
+		// NTP step when no epoch window is active): keep PTS continuous instead of
+		// exploding unwrappedMs by hours/days and triggering premature clip EOF.
+		d.unwrappedMs += frameStepMs
 	case epDelta > 30:
-		// Long recording gap exceeding signed 16-bit ms range.
+		// Real motion/recording gap (31..300s) exceeding signed 16-bit ms range.
 		d.unwrappedMs += epDelta * 1000
 	case epDelta < -30:
-		// Backward clock jump across file boundary: never step unwrappedMs backward.
+		// Backward clock jump across file/cluster boundary: never step unwrappedMs backward.
 		d.unwrappedMs += frameStepMs
 	case !d.sawPTS16Over999 && epDelta > 0 && int(d.lastPTS16)-int(ptsMs) > 500:
 		// Firmware emitting 0..999 ms-within-second wrapping forward on second tick.

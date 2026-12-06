@@ -425,3 +425,157 @@ func TestSplitAnnexBNALUsCopiesParamSets(t *testing.T) {
 		t.Errorf("PPS aliased source buffer: %x", pps)
 	}
 }
+
+// TestDHAVDemuxerRecycledClusterStaleEpochFilter reproduces the Wave 4B Node #1
+// (77.88.200.14 Dahua NVR) DHFS recycled-cluster bug where hourly .dav boundaries
+// emit ~5s of overwritten 18-day-old frames (2026-11-18) before the real hour's
+// frames (2026-12-06), previously exploding unwrapTimestamp by +1.56 billion ms.
+func TestDHAVDemuxerRecycledClusterStaleEpochFilter(t *testing.T) {
+	extH264Bad := []byte{0x80, 0x00, 80, 60, 0x81, 0x00, 0x02, 25} // 640x480 H.264
+	extH265Good := []byte{0x80, 0x00, 240, 135, 0x81, 0x00, 0x0C, 25}
+	h264IDR := []byte{0, 0, 0, 1, 0x65, 0x88}
+	h265IDR := []byte{0, 0, 0, 1, 0x26, 0x01}
+	h265P := []byte{0, 0, 0, 1, 0x02, 0x01}
+
+	t.Run("wall_clock_epoch_ignores_local_tz_offset", func(t *testing.T) {
+		want := decodeDHAVPackedTime(packDHAVTime(2026, 12, 6, 7, 0, 0))
+		vn := time.Date(2026, 12, 6, 7, 0, 0, 0, time.FixedZone("ICT", 7*3600))
+		au := time.Date(2026, 12, 6, 7, 0, 0, 0, time.FixedZone("AEDT", 11*3600))
+		if got := WallClockEpochSec(vn); got != want {
+			t.Fatalf("VN WallClockEpochSec = %d, want %d", got, want)
+		}
+		if got := WallClockEpochSec(au); got != want {
+			t.Fatalf("AU WallClockEpochSec = %d, want %d", got, want)
+		}
+	})
+
+	t.Run("leading_stale_cluster_07_00_00", func(t *testing.T) {
+		d := NewDHAVDemuxer()
+		start := time.Date(2026, 12, 6, 7, 0, 0, 0, time.FixedZone("ICT", 7*3600))
+		end := start.Add(5 * time.Minute)
+		d.SetEpochWindow(WallClockEpochSec(start)-12*3600, WallClockEpochSec(end)+12*3600)
+
+		var raw bytes.Buffer
+		// 50 stale recycled DHFS frames from 18 days ago (wrong codec/res!).
+		for i := 0; i < 50; i++ {
+			ft := byte(0xFC)
+			var ext []byte
+			if i%25 == 0 {
+				ft = 0xFD
+				ext = extH264Bad
+			}
+			pt := packDHAVTime(2026, 11, 18, 5, 19, 18+i/25)
+			raw.Write(buildTestDHAVPacket(ft, 0, uint32(i), pt, uint16(20410+i*40), ext, h264IDR))
+		}
+		// 50 real frames starting at 2026-12-06 06:59:58 (ms16=65242 wrapping cleanly).
+		for i := 0; i < 50; i++ {
+			ft := byte(0xFC)
+			var ext []byte
+			payload := h265P
+			if i%25 == 0 {
+				ft = 0xFD
+				ext = extH265Good
+				payload = h265IDR
+			}
+			sec := 58 + i/25
+			min, hr := 59, 6
+			if sec >= 60 {
+				sec -= 60
+				min = 0
+				hr = 7
+			}
+			pt := packDHAVTime(2026, 12, 6, hr, min, sec)
+			raw.Write(buildTestDHAVPacket(ft, 0, uint32(100+i), pt, uint16(65242+i*40), ext, payload))
+		}
+
+		frames, err := d.Feed(raw.Bytes())
+		if err != nil {
+			t.Fatalf("Feed error: %v", err)
+		}
+		if d.SkippedStaleFrames() != 50 {
+			t.Fatalf("SkippedStaleFrames = %d, want 50", d.SkippedStaleFrames())
+		}
+		if len(frames) != 50 {
+			t.Fatalf("emitted %d frames, want 50 real frames only", len(frames))
+		}
+		if frames[0].Codec != CodecH265 || frames[0].Width != 1920 || frames[0].Height != 1080 {
+			t.Fatalf("stale cluster polluted metadata: codec=%v %dx%d", frames[0].Codec, frames[0].Width, frames[0].Height)
+		}
+		span := frames[len(frames)-1].TimestampMs - frames[0].TimestampMs
+		if span != 49*40 {
+			t.Fatalf("real frames timestamp span = %dms, want %dms", span, 49*40)
+		}
+	})
+
+	t.Run("mid_clip_hour_boundary_06_59_50", func(t *testing.T) {
+		d := NewDHAVDemuxer()
+		start := time.Date(2026, 12, 6, 6, 59, 50, 0, time.FixedZone("ICT", 7*3600))
+		end := start.Add(5 * time.Minute)
+		d.SetEpochWindow(WallClockEpochSec(start)-12*3600, WallClockEpochSec(end)+12*3600)
+
+		var raw bytes.Buffer
+		// 25 real frames at 06:59:57..58.
+		for i := 0; i < 25; i++ {
+			ft := byte(0xFC)
+			var ext []byte
+			payload := h265P
+			if i == 0 {
+				ft = 0xFD
+				ext = extH265Good
+				payload = h265IDR
+			}
+			pt := packDHAVTime(2026, 12, 6, 6, 59, 57+i/25)
+			raw.Write(buildTestDHAVPacket(ft, 0, uint32(i), pt, uint16(64242+i*40), ext, payload))
+		}
+		// 50 mid-clip recycled DHFS frames from 2026-11-18 (incl. one with 0xB5 encrypted tag).
+		for i := 0; i < 50; i++ {
+			var ext []byte
+			if i == 0 {
+				ext = []byte{0xB5, 0x08, 0x01, 0x00, 1, 2, 3, 4}
+			}
+			pt := packDHAVTime(2026, 11, 18, 5, 19, 18+i/25)
+			raw.Write(buildTestDHAVPacket(0xFD, 0, uint32(100+i), pt, uint16(20410+i*40), ext, h264IDR))
+		}
+		// 25 real frames resuming at 06:59:58..59.
+		for i := 0; i < 25; i++ {
+			ft := byte(0xFC)
+			var ext []byte
+			payload := h265P
+			if i == 0 {
+				ft = 0xFD
+				ext = extH265Good
+				payload = h265IDR
+			}
+			pt := packDHAVTime(2026, 12, 6, 6, 59, 58+i/25)
+			raw.Write(buildTestDHAVPacket(ft, 0, uint32(200+i), pt, uint16(65242+i*40), ext, payload))
+		}
+
+		frames, err := d.Feed(raw.Bytes())
+		if err != nil {
+			t.Fatalf("Feed error (stale 0xB5 must be ignored): %v", err)
+		}
+		if d.SkippedStaleFrames() != 50 {
+			t.Fatalf("SkippedStaleFrames = %d, want 50", d.SkippedStaleFrames())
+		}
+		if len(frames) != 50 {
+			t.Fatalf("emitted %d frames, want 50 real frames", len(frames))
+		}
+		for i := 1; i < len(frames); i++ {
+			delta := frames[i].TimestampMs - frames[i-1].TimestampMs
+			if delta < 0 || delta > 1000 {
+				t.Fatalf("frame %d discontinuous delta=%dms (prev=%d cur=%d)", i, delta, frames[i-1].TimestampMs, frames[i].TimestampMs)
+			}
+		}
+	})
+
+	t.Run("unwindowed_absurd_forward_jump_clamped", func(t *testing.T) {
+		d := NewDHAVDemuxer()
+		ptOld := packDHAVTime(2026, 11, 18, 5, 19, 23)
+		ptNew := packDHAVTime(2026, 12, 6, 6, 59, 58)
+		f1, _ := d.Feed(buildTestDHAVPacket(0xFD, 0, 1, ptOld, 24890, extH265Good, h265IDR))
+		f2, _ := d.Feed(buildTestDHAVPacket(0xFD, 0, 2, ptNew, 65242, extH265Good, h265IDR))
+		if delta := f2[0].TimestampMs - f1[0].TimestampMs; delta != 40 {
+			t.Fatalf("unwindowed +18d jump delta = %dms, want 40ms (not +1.56B ms!)", delta)
+		}
+	})
+}

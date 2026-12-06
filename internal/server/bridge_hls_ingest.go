@@ -514,11 +514,29 @@ type dhavFrameReader struct {
 	closeOnce     sync.Once
 }
 
-func newDHAVFrameReader(rc io.ReadCloser, cancelFn func(), clipDurMs int64, transport string) *dhavFrameReader {
+func newDHAVFrameReader(rc io.ReadCloser, cancelFn func(), start, end time.Time, clipDurMs int64, transport string) *dhavFrameReader {
+	demux := dahua.NewDHAVDemuxer()
+	if !start.IsZero() && !end.IsZero() {
+		// Drop stale DHFS recycled ring-buffer clusters emitted at hourly .dav
+		// boundaries (e.g. 18-day-old overwritten blocks) while tolerating ±12h
+		// of NVR/box clock or timezone skew.
+		const epochSlackSec = 12 * 3600
+		minEp := dahua.WallClockEpochSec(start)
+		maxEp := dahua.WallClockEpochSec(end)
+		if minEp > epochSlackSec {
+			minEp -= epochSlackSec
+		} else if minEp > 0 {
+			minEp = 1
+		}
+		if maxEp > 0 {
+			maxEp += epochSlackSec
+			demux.SetEpochWindow(minEp, maxEp)
+		}
+	}
 	return &dhavFrameReader{
 		rc:        rc,
 		cancelFn:  cancelFn,
-		demux:     dahua.NewDHAVDemuxer(),
+		demux:     demux,
 		transport: transport,
 		clipDurMs: clipDurMs,
 		readBuf:   make([]byte, 32*1024),
@@ -1073,7 +1091,7 @@ func (b *nvrBridge) openDahuaCGILane(ctx context.Context, d config.Device, chann
 		}
 		return nil, err
 	}
-	return newDHAVFrameReader(rc, nil, clipDurMs, "dahua-cgi"), nil
+	return newDHAVFrameReader(rc, nil, start, end, clipDurMs, "dahua-cgi"), nil
 }
 
 func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.Time) []ingestLane {
@@ -1804,7 +1822,7 @@ func (b *nvrBridge) openDahuaDVRIPLane(
 		_ = pw.Close()
 	}()
 
-	dr := newDHAVFrameReader(pr, cancel, clipDurMs, "dahua-dvrip")
+	dr := newDHAVFrameReader(pr, cancel, start, end, clipDurMs, "dahua-dvrip")
 	probeCtx, probeCancel := context.WithTimeout(ctx, firstFrameTimeout)
 	defer probeCancel()
 

@@ -1578,3 +1578,116 @@ func TestBridgeHLSDahuaNVRDVRIPFailureCachedAcrossClips(t *testing.T) {
 		t.Fatalf("clip #2 (?seek=150) lanes = %q, want dahua-rtsp (0ms skip of dahua-dvrip)", got)
 	}
 }
+
+func packTestDHAVTime(year, month, day, hour, min, sec int) uint32 {
+	return uint32((year-2000)&0x3F)<<26 |
+		uint32(month&0x0F)<<22 |
+		uint32(day&0x1F)<<17 |
+		uint32(hour&0x1F)<<12 |
+		uint32(min&0x3F)<<6 |
+		uint32(sec&0x3F)
+}
+
+func buildBridgeTestDHAVPacket(frameType byte, seq, packedTime uint32, ptsMs uint16, ext, payload []byte) []byte {
+	frameLen := uint32(24 + len(ext) + len(payload) + 8)
+	buf := make([]byte, frameLen)
+	copy(buf[0:4], "DHAV")
+	buf[4] = frameType
+	binary.LittleEndian.PutUint32(buf[8:12], seq)
+	binary.LittleEndian.PutUint32(buf[12:16], frameLen)
+	binary.LittleEndian.PutUint32(buf[16:20], packedTime)
+	binary.LittleEndian.PutUint16(buf[20:22], ptsMs)
+	buf[22] = byte(len(ext))
+	var sum byte
+	for i := 0; i < 23; i++ {
+		sum += buf[i]
+	}
+	buf[23] = sum
+	copy(buf[24:24+len(ext)], ext)
+	copy(buf[24+len(ext):], payload)
+	copy(buf[frameLen-8:frameLen-4], "dhav")
+	binary.LittleEndian.PutUint32(buf[frameLen-4:frameLen], frameLen)
+	return buf
+}
+
+// TestBridgeHLSDHAVRecycledClusterDoesNotTruncateTopOfHourOrBoundaryClip
+// reproduces the Wave 4B Node #1 (77.88.200.14) DHFS recycled-cluster bug
+// end-to-end through newDHAVFrameReader for both top-of-hour (07:00:00) and
+// hour-crossing (06:59:50) clips.
+func TestBridgeHLSDHAVRecycledClusterDoesNotTruncateTopOfHourOrBoundaryClip(t *testing.T) {
+	extH265 := []byte{0x80, 0x00, 240, 135, 0x81, 0x00, 0x0C, 25}
+	h265Key := hlsMustB64(t, hlsTestH265KeyB64)
+	h265P := hlsMustB64(t, hlsTestH265PB64)
+	tz := time.FixedZone("ICT", 7*3600)
+
+	appendFrames := func(dst *bytes.Buffer, base time.Time, count int, startPTS uint16) {
+		for i := 0; i < count; i++ {
+			ft := byte(0xFC)
+			var ext []byte
+			payload := h265P
+			if i%50 == 0 {
+				ft = 0xFD
+				ext = extH265
+				payload = h265Key
+			}
+			ts := base.Add(time.Duration(i*40) * time.Millisecond)
+			pt := packTestDHAVTime(ts.Year(), int(ts.Month()), ts.Day(), ts.Hour(), ts.Minute(), ts.Second())
+			dst.Write(buildBridgeTestDHAVPacket(ft, uint32(i+1), pt, startPTS+uint16(i*40), ext, payload))
+		}
+	}
+
+	readAll := func(r *dhavFrameReader) []dahua.MediaFrame {
+		t.Helper()
+		var out []dahua.MediaFrame
+		for {
+			f, err := r.ReadFrame(context.Background())
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("ReadFrame error: %v", err)
+			}
+			out = append(out, f)
+		}
+		return out
+	}
+
+	staleBase := time.Date(2026, 11, 18, 5, 19, 18, 0, tz)
+
+	// Case A: Top-of-hour 07:00:00..07:05:00 with 128 leading 18-day-old frames
+	// followed by 250 real frames (10s @ 25fps). Must drop all 128 stale frames
+	// and read all 250 real frames without truncating at ~3s!
+	startA := time.Date(2026, 12, 6, 7, 0, 0, 0, tz)
+	endA := startA.Add(5 * time.Minute)
+	var streamA bytes.Buffer
+	appendFrames(&streamA, staleBase, 128, 20410)
+	appendFrames(&streamA, startA.Add(-2*time.Second), 250, 65242)
+
+	rA := newDHAVFrameReader(io.NopCloser(bytes.NewReader(streamA.Bytes())), nil, startA, endA, 300_000, "dahua-cgi")
+	framesA := readAll(rA)
+	if len(framesA) != 250 {
+		t.Fatalf("Case A (07:00:00): got %d frames, want 250 real frames (0 stale, no premature EOF)", len(framesA))
+	}
+	if spanA := framesA[len(framesA)-1].TimestampMs - framesA[0].TimestampMs; spanA < 9500 || spanA > 10500 {
+		t.Fatalf("Case A span = %dms, want ~9960ms", spanA)
+	}
+
+	// Case B: Hour-crossing 06:59:50..07:05:00 with 200 real frames -> 128 stale
+	// 18-day-old frames at the hourly boundary -> 250 real frames. Must deliver
+	// all 450 real frames continuously (~18s) without truncating at the seam!
+	startB := time.Date(2026, 12, 6, 6, 59, 50, 0, tz)
+	endB := startB.Add(5 * time.Minute)
+	var streamB bytes.Buffer
+	appendFrames(&streamB, startB, 200, 57242)
+	appendFrames(&streamB, staleBase, 128, 20410)
+	appendFrames(&streamB, startB.Add(8*time.Second), 250, 65242)
+
+	rB := newDHAVFrameReader(io.NopCloser(bytes.NewReader(streamB.Bytes())), nil, startB, endB, 300_000, "dahua-cgi")
+	framesB := readAll(rB)
+	if len(framesB) != 450 {
+		t.Fatalf("Case B (06:59:50): got %d frames, want 450 real frames (0 stale, no boundary truncation)", len(framesB))
+	}
+	if spanB := framesB[len(framesB)-1].TimestampMs - framesB[0].TimestampMs; spanB < 17000 || spanB > 19000 {
+		t.Fatalf("Case B span = %dms, want ~17960ms", spanB)
+	}
+}
