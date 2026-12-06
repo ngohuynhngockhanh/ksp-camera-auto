@@ -321,4 +321,38 @@ Following Wave 1, **Phase A** fast-forward synced 7/7 Wave 1 nodes (`204.79`, `2
 | 14 | `77.88.206.10` 1992 Đại Dương | **`armv7` 1G** Dahua `1/1` SD | `camera01` SD | `rtsp-4x` **`4.08×`** | `2126.7 ms` | `11.4 ms` (`10.8 MB`) | **`884.8 ms`** | `hvc1 2304×1296 yuv420p/tv` `0` errs | PASS `0/0/0` · `672/999 MB` |
 | 15 | `77.88.205.43` Konoha Premium | `arm64` 2G Mixed SD+NVR | `cam12` SD / `cam02` NVR-flag | `rtsp-4x` `4.04×` / **`dahua-dvrip` `29.13×`** | `2113.3` / **`729.9 ms`** | `27.3` / `27.0 ms` | `909.3` / `3719.2 ms` | `hvc1 2688×1664 yuv420p/tv` `0` errs | PASS `0/0/0` · `1103–1129/1923 MB` |
 
+---
+
+## 8. Wave 3B Empirical Verification Summary (20/20 Remaining Live `aarch64` Dahua `[Cam-SD]` — 36/36 = 100% Fleet `[Cam-SD]` Complete, 2026-12-06)
+
+All 20 remaining live `aarch64` Dahua `[Cam-SD]` nodes passed Gates **S1–S7** strictly 1-by-1 (`0` `go-shinobi-ksp` restarts across 20/20, `0` leaked `ffmpeg`, `0` branding/`/media/usb1` mutations, hidden Tiandy `cameras.yaml` preserved on `77.88.205.14`, RAM avail `1045–1462 MB`, spool `2.8–101.2 / 240 MB`), completing **36/36 (100%)** of all live `[Cam-SD]` nodes fleet-wide and converging the **13th fleet-wide standard fix** into `kspcam` (`arm64` `d5fc9c2fdbe7`, `armv7` `99c7888f068a`, `amd64` `d9486d60ca13`):
+
+### 8.1 Converged Wave 3B Standard Fix (#13 Fleet-Wide)
+- **Corrupt Dahua `mediaFileFind` Recording Sanitization (`internal/dahua/mediafind.go`, `internal/dahua/cgi_recordings.go`):** Caught on `#9 77.88.205.77` (`camera03` & `camera07`) where Dahua Cam-SD firmware returned a phantom 14.3h open/corrupt slot (`type="dav_"`, `length=0`, `videoStream=""`, binary control-byte `filePath`), inverted-timestamp uint32-underflow entries (`duration=4294967221`, also a 32-bit `armv7l` `json.Unmarshal` overflow hazard), and `0s` records. Added shared `sanitizeRecording` + `int64` duration parsing across both DVRIP JSON and HTTP CGI paths (`camera03` `274->271` `weird=0`, `camera07` `526->525` `weird=0`, S5 rapid-switch `FAIL->PASS`, live-verified on `#9–#20`).
+
+### 8.2 Wave 3B 20-Node Verification Matrix (`aarch64`, All `redbida-go` = `87d08ffba35d`)
+| # | Node / Club | Tested Ch (`SD/Tot`) | Transport & Speed | Cold TTFF | Download TTFB | Seek | Color / Decode | E2E / RAM (`kspcam` SHA) |
+|---|---|---|---|---:|---:|---|---|---|
+| 1 | `77.88.204.143` SD Billiards | `camera06` (`11/13`) | `rtsp-4x` **`3.07×`** | `2033.2 ms` | **`9.6 ms`** (`8.2 MB`) | `1552.9 ms` | `hvc1 2304×1296 yuv420p/tv` `0` errs | PASS `0/0/0` · `1111/1923 MB` (`cd7207d5c4d0`) |
+| 2 | `77.88.205.47` Aileex Yên Bái | `camera02` (`11/13`) | `rtsp-4x` **`3.08×`** | `2389.3 ms` | `171.0 ms` (`72.3 MB`) | `2316.0 ms` | `hvc1 2688×1664 yuv420p/tv` `0` errs | Block 1 rep #1 · `1052/1923 MB` (`cd7207d5c4d0`) |
+| 3 | `77.88.205.96` 99 CS6-2 | `camera03` (`11/13`) | `rtsp-4x` **`2.90×`** | `2206.7 ms` | `10.7 ms` (`4.6 MB`) | `1392.9 ms` | `hvc1 2688×1664 yuv420p/tv` `0` errs | Block 1 rep #1 · `1266/1923 MB` (`cd7207d5c4d0`) |
+| 4 | `77.88.205.75` 49 Carom Ninh Hòa | `camera04` (`10/10`) | `rtsp-4x` **`4.01×`** | `2415.9 ms` | `50.4 ms` (`57.8 MB`) | `2365.7 ms` | `hvc1 1080p yuv420p/tv` `0` errs | Block 1 rep #1 · `1325/1923 MB` (`cd7207d5c4d0`) |
+| 5 | `77.88.204.81` Wolf-1 | `camera01` (`9/13`) | `rtsp-speed-4x` **`2.66×`** | **`1425.4 ms`** | `37.6 ms` (`94.9 MB`) | `2408.1 ms` | `hvc1 2880×1620 yuv420p/tv` `0` errs | PASS `:2023` `0/0/0` · `1147/1980 MB` (`cd7207d5c4d0`) |
+| 6 | `77.88.204.85` Wolf-2 | `camera12` (`8/12`) | `rtsp-speed-4x` **`4.36×`** | **`1169.7 ms`** | `31.1 ms` (`2.8 MB`) | `1280.3 ms` | `avc1 640×352 yuv420p/tv` `0` errs | PASS `video_ready` `0/0/0` · `1233/1980 MB` (`cd7207d5c4d0`) |
+| 7 | `77.88.204.161` NTV Quảng Nam | `camera07` (`6/12`) | `rtsp-speed-4x` **`9.40×`** | `1994.3 ms` | `36.4 ms` (`19.8 MB`) | **`947.5 ms`** | `hvc1 2304×1296 yuv420p/tv` `0` errs | Block 2 rep #5/#6 · `1045/1794 MB` (`cd7207d5c4d0`) |
+| 8 | `77.88.205.73` Pika Sun | `camera01` (`6/6`) | `rtsp-4x` **`3.06×`** | `2403.7 ms` | `12.0 ms` (`4.5 MB`) | `1227.1 ms` | `hvc1 1080p yuv420p/tv` `0` errs | Block 2 rep #5/#6 · `1462/1923 MB` (`cd7207d5c4d0`) |
+| 9 | `77.88.205.77` Zone+ Toktok | `camera01` (`6/11`) | `rtsp-4x` **`4.08×`** | **`789.6 ms`** | `15.7 ms` (`9.3 MB`) | `1804.1 ms` | `hvc1 2880×1620 yuv420p/tv` `0` errs | PASS `0/0/0` · `1388/1923 MB` (**`d5fc9c2fdbe7`**) |
+| 10 | `77.88.204.140` Mega Đồng Hới | `camera07` (`5/7`) | `rtsp-speed-4x` **`10.03×`** | `2288.0 ms` | `18.6 ms` (`9.1 MB`) | `1622.6 ms` | `hvc1 1080p yuv420p/tv` `0` errs | Block 3 rep #9 · `1382/1923 MB` (`d5fc9c2fdbe7`) |
+| 11 | `77.88.205.12` Hoàng Tuấn | `camera01` (`5/5`) | `rtsp-4x` **`4.00×`** | `2396.4 ms` | `28.6 ms` (`51.0 MB`) | `1724.2 ms` | `hvc1 2880×1620 yuv420p/tv` `0` errs | Block 3 rep #9 · `1330/1923 MB` (`d5fc9c2fdbe7`) |
+| 12 | `77.88.204.132` Kiên Sếu | `camera03` (`3/10`) | `rtsp-4x` **`4.02×`** | **`1204.3 ms`** | `17.3 ms` (`10.7 MB`) | `1385.5 ms` | `hvc1 2880×1620 yuv420p/tv` `0` errs | Block 3 rep #9 · `1319/1923 MB` (`d5fc9c2fdbe7`) |
+| 13 | `77.88.205.14` ATD *(Tiandy untouched)* | `camera10` (`3/12`) | `rtsp-speed-4x` **`3.81×`** | **`1475.8 ms`** | `37.4 ms` (`56.2 MB`) | `1514.2 ms` | `hvc1 2304×1296 yuv420p/tv` `0` errs | PASS NVR/HLS `0` errs · `1201/1923 MB` (`d5fc9c2fdbe7`) |
+| 14 | `77.88.204.160` QA Pickleball | `camera02` (`2/3`) | `rtsp-4x` `2.23×` *(Wi-Fi + 5.67s GOP)* | `2913.5 ms` *(2541ms wire floor)* | `22.7 ms` (`39.6 MB`) | `2781.4 ms` | `hvc1 2688×1664 yuv420p/tv` `0` errs | Block 4 rep #13 · `1201/1794 MB` (`d5fc9c2fdbe7`) |
+| 15 | `77.88.204.165` Nguyễn Huệ | `camera01` (`2/4`) | `rtsp-4x` `2.60×` | `2347.7 ms` | `98.4 ms` (`59.2 MB`) | `2048.3 ms` | `hvc1 2688×1664 yuv420p/tv` `0` errs | Block 4 rep #13 · `1152/1794 MB` (`d5fc9c2fdbe7`) |
+| 16 | `77.88.205.74` B Club | `camera01` (`2/8`) | `rtsp-4x` **`3.01×`** | `2083.5 ms` | `30.4 ms` (`89.9 MB`) | `2056.2 ms` | `hvc1 2688×1664 yuv420p/tv` `0` errs | Block 4 rep #13 · `1281/1923 MB` (`d5fc9c2fdbe7`) |
+| 17 | `77.88.205.90` 99 CS6-1 | `camera02` (`2/15`) | `rtsp-4x` **`5.54×`** | **`1505.9 ms`** | `11.6 ms` (`4.2 MB`) | `1374.0 ms` | `hvc1 2688×1664 yuv420p/tv` `0` errs | PASS `0/0/0` · `1417/1923 MB` (`d5fc9c2fdbe7`) |
+| 18 | `77.88.204.138` The Sun Tây Ninh | `camera01` (`1/1`) | `rtsp-4x` **`3.04×`** | **`1046.3 ms`** | `28.8 ms` (`18.1 MB`) | **`957.4 ms`** | `hvc1 1280×720 yuv420p/tv` `0` errs | Block 5 rep #17 · `1319/1923 MB` (`d5fc9c2fdbe7`) |
+| 19 | `77.88.205.92` X Chí Thạnh | `camera09` (`1/9`) | `rtsp-speed-4x` `2.30×` | **`1584.5 ms`** | `10.4 ms` (`6.0 MB`) | `3712.8 ms` | `hvc1 1080p yuv420p/tv` `0` errs | Block 5 rep #17 · `1333/1923 MB` (`d5fc9c2fdbe7`) |
+| 20 | `77.88.205.101` QPPick | `camera03` (`1/8`) | `rtsp-4x` **`5.41×`** | `2331.7 ms` | `13.9 ms` (`38.3 MB`) | `1926.5 ms` | `hvc1 2688×1664 yuv420p/tv` `0` errs | Block 5 rep #17 · `1323/1923 MB` (`d5fc9c2fdbe7`) |
+
+
 
