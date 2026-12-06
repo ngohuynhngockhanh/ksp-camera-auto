@@ -573,17 +573,112 @@ End-to-end codebase & live-tail auditing identified 7 realtime offload traps plu
 
 ### 12.5 Updated Golden Binary SHA-256 Reference Table (`2026-12-06`)
 
-All binaries static (`CGO_ENABLED=0`), stripped (`-ldflags="-s -w"`), incorporating Fixes **#1–#15** plus the **8 Realtime Hybrid Offload Hardening Fixes (`S-1..S-3`, `K-1..K-2`, `R-1..R-3`)**:
+All binaries static (`CGO_ENABLED=0`, `-buildvcs=false`), stripped (`-ldflags="-s -w"`), incorporating Fixes **#1–#16** plus the **8 Realtime Hybrid Offload Hardening Fixes (`S-1..S-3`, `K-1..K-2`, `R-1..R-3`)**:
 
 | Component | Target Arch | Artifact Name | SHA-256 |
 |---|---|---|---|
 | **`go-shinobi-ksp`** | `linux/arm64` | `go-shinobi-ksp-arm64` | `25df6d18e55f974e4f921471c29ae316848a37ebcfbddb6ee2644d3c27faaf43` |
 | **`go-shinobi-ksp`** | `linux/arm` (`GOARM=7`) | `go-shinobi-ksp-armv7` | `cbe2cdb035e301c64b18719f73f61553dbcf62d8806a8888000cfb70cd480841` |
-| **`kspcam`** | `linux/arm64` | `kspcam-arm64` | `a2276d08cb81800838e1bb17f7bd4746777888b5ecb677514776b8392fc89330` |
-| **`kspcam`** | `linux/arm` (`GOARM=7`) | `kspcam-armv7` | `618d90d9f090c89400b305d332406d7b4a46428e277c1de6ba87e570641dffa5` |
-| **`kspcam`** | `linux/amd64` | `kspcam-amd64` | `6b46ca867790d7ffc3a19bd00a05c6811cfd34507be3d22613b76cfca812604e` |
+| **`kspcam`** | `linux/arm64` | `kspcam-arm64` | `d539b6bbb5817a3b149dbff8940c515033bfccbec364013c13d31812d1da9a1e` |
+| **`kspcam`** | `linux/arm` (`GOARM=7`) | `kspcam-armv7` | `dfd407db3c89519a18d55bf0f742b520eb8e3c54d5d6af0295818668cd70504e` |
+| **`kspcam`** | `linux/amd64` | `kspcam-amd64` | `7c26dbcc05a28a0ce69ffa8630e1c188a8a60ab663fa30351c4f2c42c96aad55` |
 | **`redbida-go`** | `linux/arm64` | `redbida-go-arm64` | `600aad125e84357d9b84fd0224deea2eb6b659e0010694d68c7ad5ade4075dbd` |
 | **`redbida-go`** | `linux/arm` (`GOARM=7`) | `redbida-go-armv7` | `78ab7d1376cb38c4e077d68772743c71eba316f17e448f1ce9314c7b602ebad4` |
+
+---
+
+## 13. Full Wi-Fi `[Cam-SD]` Standard & ASAP Billiards (`77.88.204.31`) Case Study (`2026-12-06`)
+
+Venues running **100% Wi-Fi standalone Imou/Dahua `[Cam-SD]` cameras** (no wired LAN NVR; every camera writes to an onboard 64 GB microSD card over Wi-Fi) behave fundamentally differently from wired LAN NVR clubs (§12). Empirical live-tail, encoder, Wi-Fi contention, and 5-day playback validation on **ASAP Billiards (`77.88.204.31` / `inut_204_31` / `store-asap.video.io.vn`)** establishes the mandatory fleet standard below.
+
+### 13.1 Hard Architectural Rule — Wired LAN NVR (§12) vs Full Wi-Fi `[Cam-SD]`
+
+| Dimension | Wired LAN NVR (§12 Hybrid Offload) | Full Wi-Fi Imou/Dahua `[Cam-SD]` (§13 Standard) |
+|---|---|---|
+| **Recommended Monitor Mode** | Top `6–7` `mode="record"` + remaining **`mode="start"` + `details.nvr_direct="1"`** (Watch-Only offload) | **KEEP `mode="record"` on Box SD for 100% of active cameras — DO NOT offload to Watch-Only (`mode="start"` / `mode="idle"`)!** |
+| **Live-Tail Inside Open File** | Continuous flush (`+1..+5s` lag) via `dahua-cgi`/`dahua-dvrip`/`isapi-download` | **BLOCKED on Family A (`9C03D7`, 6/10 ASAP cams):** returns `HTTP 502 / RTSP DESCRIBE 404 Not Found` on every live-tail (`now-60..15s`, `now-35..5s`, `now-30..3s`) until the 5-min `.dav` closes |
+| **`mediaFileFind` Index Lag** | `1–2s` (`newest` advances continuously) | **Mandatory `0–5 min` chunk-close lag on `10/10` Imou Wi-Fi cams** (fixed 5-min `:00/:05/:10...` `.dav` chunks; dual-probe 23s apart at `13:11:05` & `13:11:28` kept `newest=13:05..13:10` frozen while lag grew `65s → 88s`) |
+| **Family B (`E3F0DA`) Nuance** | — | `rtsp-4x` can read into an open `.dav` down to `now - 3s` (`cam02`/`cam04`: `1.93–2.81s` TTFF, `1.84–2.64×`, `0` errs), **but `mediaFileFind` is still blind for `0–5 min`**, so Watch-Only clip lists still drop the latest `0–5 min` |
+| **Wi-Fi Airtime Contention** | Wired LAN (`35–180×`) | Shared Wi-Fi with 10 live RTSP feeds: 2 concurrent cold 60s pulls (`cam01+cam02`) kept `0` live HLS drops (`cam01` `2.46s / 3.46×`), while `cam02` throttled `2.26× → 0.99×`; keep `maxPerNvr=2` + per-camera SD serialization |
+| **Optimal Depth Unlock** | Offload saves Box SD space (`~6.6h → ~17.5–19.2h`) | **Combine Box SD (`mode="record"`, `0s` realtime lag, `239 GB` holds `~60.6h` / `~2.53d`) + `video_config=range=120` (5 days)** to unlock onboard 64 GB camera microSD cards (`5.31–8.56d` depth) for hours `60.6h..120h` at **`0` extra Box SD bytes** |
+
+> **Hard Architectural Rule:** On Full Wi-Fi Imou/Dahua `[Cam-SD]` venues, **never** convert active tables to Watch-Only (`mode="start"` / `mode="idle"`) to save Box SD writes. Keep `mode="record"` on Box SD for `0s` realtime replay and instant CheckVAR, and widen `video_config` (e.g. `range=72 → range=120`, 5 days) so `go-shinobi-ksp` seamlessly stitches historical `v_nvr_` clips from the cameras' 64 GB microSD cards (`5.3–8.6d` retention) beyond Box SD retention at zero Box SD byte cost.
+
+### 13.2 Encoder Standard for Fast Wi-Fi `[Cam-SD]` Playback (`smartCodec=false`, `GOP = 2×FPS`)
+
+Empirical baseline testing on ASAP (`9/10` cams originally had `smartCodec=true` vs `camera01` `smartCodec=false`) proved that Dahua/Imou **SmartCodec severely degrades both historical `[Cam-SD]` replay and live HLS freshness**:
+
+1. **Family A (`9C03D7` — `camera03, 05, 06, 07, 09`):** `smartCodec=true` inserts multi-second long GOPs (`~8.0–8.6s`), forcing `kspcam` to fall back from `rtsp-4x` to `rtsp-1x` with **`8.56–14.42s` Cold TTFF** (`camera06` timed out `>30s` on first try, `12.68s` on retry), `1.00–1.73×` playback speed, `seg_000 ≈ 8.2s`, and **`6.56–8.71s` live `s.m3u8` max age** (`#EXTINF 7.96–8.64s`).
+2. **Family B (`E3F0DA` — `camera02, 04, 10, 11`):** `smartCodec=true` introduces variable-frame-rate (VFR) duration shrinkage (`27.3/60s` = `45.5%` on `camera04`; `271.6/300s` on `camera02`; `39.14/60s` on pre-fix `camera10`) and **`non monotonically increasing dts`** warnings on downloaded MP4s (`19` warnings on `camera02` warm `300s`, `3` on cold `60s`).
+3. **Mandatory Wi-Fi `[Cam-SD]` Encoder Target:**
+   - Set **`smartCodec = false`** and **`GOP = 2 × FPS`** (`40` @ `20fps`, `50` @ `25fps`), preserving exact camera resolution, FPS, H.265 codec, VBR bitrate, and AAC audio.
+   - **Pre-Check — Anti-A Guardian:** Query `GET /api/anti-a` first and confirm `enabled: false, smartCodec: false` so Anti-A Guardian will not silently re-enable `smartCodec=true`.
+   - **2-Pass Sequential Apply Rule:** Apply strictly **1 camera at a time in 2 passes**: toggling `smartCodec=false` triggers a Dahua/Imou encoder soft-restart lasting **~20–35s**. Wait for the camera to recover and verify read-back before sending the `GOP = 2×FPS` update and confirming live `/hls/<ke>/<mid>/s.m3u8` HTTP `200` with `#EXTINF ≈ 2.0s`.
+
+### 13.3 Fix #16 — Dahua/Imou Custom RTSP Port 5-Level Precedence & Corrupt Stub Filter (`2026-12-06`)
+
+Auditing ASAP (`#620`) uncovered two general Dahua/Imou bridge bugs fixed in `ksp-camera-auto` (unit + `-race` tested across all 26 packages, converged into the `2026-12-06` golden `kspcam` binaries in §12.5):
+
+1. **Dahua/Imou Custom RTSP Port Resolution (`internal/config/inventory.go`, `internal/camera/camera.go`, `internal/shinobi/sync.go`, `internal/dahua/{network,playback,rtspfast}.go`, `internal/server/{api,api_live_ws,bridge,bridge_hls_ingest,bridge_rtsp_port_test}.go`):**
+   - **Root Cause:** `camera10` (B8, `.250`, top-4 VOD table) uses custom RTSP port **`:12345`**, but `buildDahuaRTSPURL`, `dahua.StreamTSFast`, and `dahua.StreamPlayback` hardcoded `:554` and `b.rtspPorts` was only ever populated by Hikvision ISAPI `resolveHikPorts` — causing `100%` `HTTP 502` (`dial :554 connection refused`).
+   - **Fix:** Added `config.Device.RTSPPort` (`yaml:"rtspPort,omitempty"`), exposed on `/api/cameras` and `buildVendorRTSPURL`, and wired round-trip in `shinobi.BuildMonitorConfig` / `SyncFromShinobi` (`ExtractMonitorHostAndRTSPPort`, ignoring non-RTSP `http://` bridge streams).
+   - **5-Level Precedence (`resolveDahuaRTSPPort` / `resolveConfiguredRTSPPort` in `bridge_hls_ingest.go`):**
+     1. Explicit `device.RTSPPort` (`cameras.yaml`)
+     2. Cached `hostCaps` (`30m` TTL) / `b.rtspPorts[d.Host]`
+     3. Local Shinobi monitor URLs (`lookupShinobiRTSPPort`, `5m` TTL, prefers active over `mode=stop`, skips `http://` monitors)
+     4. Dahua DVRIP `configManager.getConfig("RTSP")` (`dahua.Client.GetRTSPPort()`, `3s` timeout, `:8888` fallback)
+     5. Default `554`.
+   - **Coverage:** Wired across **HLS ingest** (`openChainedDahuaRTSPLane`, with `ECONNREFUSED` cache invalidation via `invalidateRTSPPort`), **`/clip.mp4` fallback** (`pullAndRemuxZeroCPU`: `dahua.StreamTSFastPort` + `buildDahuaRTSPURL`), **`/api/playback`** (`dahua.StreamPlaybackPort`), plus Hikvision/Tiandy/Raysharp/TVT bridge lanes.
+2. **Corrupt Full-Day / Future Recording Stub Guard (`internal/dahua/mediafind.go`, `cgi_recordings_test.go`):**
+   - **Root Cause:** Imou microSD FAT on `camera09` returned a bogus `195 KB` full-day stub `00.00.00-23.59.50[R][0@0][0].dav` (`duration=86390s`).
+   - **Fix:** Updated `sanitizeRecording` → `sanitizeRecordingAt` (shared by both DVRIP JSON and HTTP CGI `mediaFileFind`): whenever `0 < Length < 1 MiB`, drops entries with **`span > 12h`** (clock-independent) OR **`span > 2h && endTime > now + 15m`**. Preserves valid active 1h NVR slots, `Length == 0` active Main-stream entries, normal 5-min clips, and minor clock skew.
+
+### 13.4 ASAP Billiards (`77.88.204.31`, `inut_204_31`, `store-asap.video.io.vn`, `ke=kXIkdiZ3R9`) Empirical Rollout Record (`2026-12-06`)
+
+- **Topology & Safety Invariants:** Rockchip64 `aarch64` (`2 GB` RAM, `1,170 MB` avail, `0` swap), Box SD `/media/usb1` `239 GB` f2fs (`203G / 85%`, `37G` avail, **`0` extra Box SD bytes**), `10/10` online Wi-Fi Imou `[Cam-SD]` cams (`6` Family A `9C03D7` + `4` Family B `E3F0DA`, all verified on Wi-Fi MACs via ARP; all `10` kept on `mode=record`; offline `camera08` `.101` & `camera05_old` `mode=stop` untouched). Backups preserved (`.bak-pre-asap-20261206`: online SQLite `.backup`, `cameras.yaml`, `config.yaml`, `video_config`, and all 3 prior binaries).
+- **Deployed Golden `arm64` SHAs (100% match, `/healthz` HTTP `200`):** `go-shinobi-ksp` `25df6d18e55f`, `kspcam` `d539b6bbb581`, `redbida-go` `600aad125e84`. Anti-A Guardian confirmed `enabled: false, smartCodec: false`.
+- **Fix #16 & Fix S-2 Live Proof:**
+  - `camera09` 7-day `/api/v1/bridge/recordings`: `2,019` spans, `max_dur=300.0s`, `min_dur=9.0s` — bogus `195 KB` `00.00.00-23.59.50` (`86390s`) stub is **`0` (filtered out)**.
+  - Fix S-2 `[R]+[M]` coalescing (72h check): `camera01` `141/141` uniform `300s`; `camera07` `141×300s + 1×81s` seam; `camera09` `141×300s + 1×113s` seam; `camera10` `139×300s + 1×299s + 1×117s` seam.
+  - `video_config` upgraded `range=72 → range=120` (5 days) via `/api/redbida/apply` (`verified: true`, persisted across `pm2 restart inut`; `ui_title=ASAP Billiards`, `logo_*`, `custom_hashtags`, `camera_count=9` `100%` unchanged) — unlocking **`1,460–1,491` clips/tab** back to `2026-12-01` (`744–777` local + `714–725` `v_nvr_`, warm list latency `~0.96–1.24s`).
+
+#### Table 13.4.1 — All 10 Online Wi-Fi Cameras: `smartCodec`, GOP, Live `s.m3u8` (Before → After) & 5-Day (`range=120`) Depth
+
+| Monitor (Table / IP) | Family / Stream | `smartCodec` | GOP (Before→After) | `s.m3u8` max age (Before→After) | `s.m3u8` avg `#EXTINF` (Before→After) | 64 GB SD Depth | `range=120` Clips (`loc` + `v_nvr_`) |
+|---|---|---|---|---|---|---:|---|
+| `camera01` (B1, `.253`) | Fam A `9C03D7` `2304×1296` 25fps 1536k | `false→false` | `100→50` | `3.83s → 1.84s` | `4.00s → 2.00s` | `5.31d` | **`1,467`** (`751 + 716`) |
+| `camera02` (B2, `.102`) | Fam B `E3F0DA` `2688×1664` 20fps 768k | `true→false` | `80→40` | `3.67s → 1.63s` | `3.99s → 2.00s` | `6.49d` | **`1,464`** (`747 + 717`) |
+| `camera03` (B3, `.246`) | Fam A `9C03D7` `2304×1296` 20fps 768k | `true→false` | `80→40` | `6.79s → 0.65s` | `7.96s → 1.60s` | `6.48d` | **`1,464`** (`747 + 717`) |
+| `camera04` (B4, `.252`) | Fam B `E3F0DA` `2688×1664` 20fps 768k | `true→false` | `80→40` | `3.92s → 1.64s` | `3.46s → 2.02s` | `6.43d` | **`1,469`** (`744 + 725`) |
+| `camera05` (B11, `.243`) | Fam A `9C03D7` `1920×1080` 25fps 768k | `true→false` | `100→50` | `7.37s → 1.79s` | `8.03s → 2.01s` | `7.01d` | **`1,466`** (`750 + 716`) |
+| `camera06` (B6, `.249`) | Fam A `9C03D7` `2304×1296` 20fps 768k | `true→false` | `30→40` | `8.71s → 1.53s` | `8.63s → 2.01s` | `8.56d` | **`1,460`** (`744 + 716`) |
+| `camera07` (B5, `.248`) | Fam A `9C03D7` `2304×1296` 25fps 768k | `true→false` | `100→50` | `6.56s → 1.68s` | `8.00s → 2.00s` | `6.52d` | **`1,467`** (`750 + 717`) |
+| `camera09` (B7, `.254`) | Fam A `9C03D7` `2304×1296` 20fps 768k | `true→false` | `50→40` | `8.51s → 1.89s` | `8.64s → 2.00s` | `7.95d` | **`1,463`** (`748 + 715`) |
+| `camera10` (B8, `.250:12345`) | Fam B `E3F0DA` `2688×1664` 20fps 768k | `true→false` | `30→40` | `1.85s → 1.99s` | `2.00s → 2.13s` | `6.42d` | **`1,491`** (`777 + 714`) |
+| `camera11` (B9+10, `.251`) | Fam B `E3F0DA` `2688×1664` 20fps 768k | `true→false` | `80→40` | `3.99s → 1.80s` | `4.00s → 2.00s` | `6.22d` | **`1,473`** (`750 + 723`) |
+
+#### Table 13.4.2 — Empirical `[Cam-SD]` Playback Benchmarks (Before → After & Deep 4.5-Day `108h`)
+
+| Cam / Window | Before Rollout | After Cold TTFF | `speedX` / Transport | `buf / tot` | `/download` | `ffprobe` (`pix_fmt` + audio) | DTS / Decode Errs |
+|---|---|---:|---:|---|---|---|---|
+| `camera03` (Fam A, fresh) | `14.42s` TTFF / `1.01×` `rtsp-1x` | **`2.62s`** (`5.5×` faster) | `1.02×` `rtsp-4x` | **`59.80 / 60s`** | `36.07 MB/s` (`9.66 MB`) | `hevc 2304×1296 yuv420p/tv + aac` | **`0 / 0`** |
+| `camera09` (Fam A, fresh) | `13.45s` TTFF / `1.73×` `rtsp-1x` | **`2.07s`** (`6.5×` faster) | **`6.96×`** `rtsp-speed-4x` | **`59.90 / 60s`** | `35.99 MB/s` (`2.81 MB`) | `hevc 2304×1296 yuv420p/tv + aac` | **`0 / 0`** |
+| `camera02` (Fam B, fresh) | VFR `271.6/300s` + `19` DTS warns | **`1.08s`** | **`2.67×`** `rtsp-4x` | **`59.85 / 60s`** (`99.8%`) | `36.66 MB/s` (`4.91 MB`) | `hevc 2688×1664 yuv420p/tv + aac` | **`0 / 0`** |
+| `camera04` (Fam B, fresh) | VFR `27.3/60s` (`45.5%`) | **`1.35s`** | **`2.56×`** `rtsp-4x` | `46.75 / 60s` (`77.9%`)* | `39.58 MB/s` (`3.72 MB`) | `hevc 2688×1664 yuv420p/tv + aac` | **`0 / 0`** |
+| `camera10` (`:12345`, pre-fix clip) | **`HTTP 502`** (`dial :554` refused) | **`1.48s`** (`HTTP 200`) | `0.69×` *(old smartCodec rec)* | `39.14 / 60s` | `HTTP 200` (`3.29 MB`) | `hevc 2688×1664 yuv420p/tv + aac` | **`0 / 0`** |
+| `camera10` (`:12345`, fresh) | **`HTTP 502`** | **`1.27s`** | **`2.56×`** `rtsp-4x` | **`59.80 / 60s`** (`99.7%`) | `35.36 MB/s` (`4.83 MB`) | `hevc 2688×1664 yuv420p/tv + aac` | **`0 / 0`** |
+| `camera01` (**Deep 4.50d / 108h**) | Locked (`range=72`) | **`2.62s`** | **`3.92×`** `rtsp-speed-4x` | **`59.80 / 60s`** | `48.28 MB/s` (`9.36 MB`) | `hevc 2304×1296 yuv420p/tv + aac` | **`0 / 0`** |
+| `camera10` (**Deep 4.50d / 108h**) | **`HTTP 502`** + Locked (`>72h`) | **`1.31s`** | **`3.02×`** `rtsp-4x` | **`59.87 / 60s`** | `45.22 MB/s` (`6.02 MB`) | `hevc 2688×1664 yuv420p/tv + aac` | **`0 / 0`** |
+
+*\*Note on `camera04` (`.252`): improved from `27.3/60s` (`45.5%`) → `46.75/60s` (`77.9%`) with `0` DTS warnings and `0` decode errors; a second window showed `0.78×` Wi-Fi throughput variance on `.252`, whereas `camera02` and `camera10` achieved full `59.8/60s`.*
+
+- **Zero False Alarms & Public Playwright E2E (`http://store-asap.video.io.vn`):**
+  - **MQTT `/data/alarms` (2 sysworker cycles `14:46:45`, `14:47:45`):** **`0` `CAMERA_DIE`**, **`0` `SD_PROBLEM`**, **`0` `NO_CAMERA_PROCESS`**, steady `camera_uptime`, `camera_count=9` preserved.
+  - **Public Playwright E2E (Desktop `1366×900` + Mobile `390×844`, **`0/0/0`** console/page/HTTP `>=400` errors on all 3 tabs):**
+    - **`camera10` (`tab=9`, B8 rescued `:12345`):** **PASS** (`1,491` clips, `0` wasted load; Desktop `pl/init/seg0 = 2424/2458/2498 ms`; Mobile `1875/1906/1956 ms`; Clip `#778` switch + `#overlayVideo` + `timeline.html` PASS).
+    - **`camera01` (`tab=0`, B1 deep 4.50d `#1323` `v_nvr_2026-12-02T02-45-00_300.mp4`, `108.04h` old):** **PASS** (`1,467` clips; Desktop `1662/1689/1722 ms`; Mobile `385/425/463 ms`; `#downloadClipLink` wired).
+    - **`camera02` (`tab=1`, B2 local + `[Cam-SD]`):** **PASS** (`1,464` clips, `0` wasted load; local regression PASS `tapShown=false`/`hlsRequests=0`; Desktop `v_nvr_` `#745` `4208/4239/4383 ms`; Mobile `1558/1600/1674 ms`; Clip `#746` switch + `#overlayVideo` + `timeline.html` PASS).
+
 
 
 
