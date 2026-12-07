@@ -95,8 +95,8 @@ function renderSerialQRCodes(root) {
     el.innerHTML = '';
     new window.QRCode(el, {
       text: el.dataset.serial,
-      width: 88,
-      height: 88,
+      width: 56,
+      height: 56,
       correctLevel: window.QRCode.CorrectLevel.M,
     });
   });
@@ -279,11 +279,15 @@ export function renderCameras() {
     return `<tr data-id="${escapeHtml(c.id)}" data-testid="camera-row" class="${isSel ? 'is-selected ' : ''}${isExp ? 'is-expanded' : ''}" tabindex="0" aria-label="Mở cấu hình ${escapeHtml(c.name || c.host)}">
       <td class="cell-check"><input type="checkbox" class="cam-cb" value="${escapeHtml(c.id)}" ${isSel ? 'checked' : ''} aria-label="Chọn ${escapeHtml(c.name || c.host)}"></td>
       <td data-label="Tên" class="cell-name">
-        <span class="cell-name-text">${escapeHtml(c.name || '(chưa đặt tên)')}</span>${c.channelName ? '<span class="muted"> · ' + escapeHtml(c.channelName) + '</span>' : ''}
-        ${c.isNvr ? '<span class="badge">NVR</span>' : ''}
-        ${(c.noStorage && c.nvrId) ? `<span class="badge ok" title="Xem lại/tải lấy từ đầu ghi, kênh ${c.nvrChannel || '?'}">⛁ đầu ghi</span>` : ''}
-        <button type="button" class="btn-icon" data-action="rename-inline" data-id="${escapeHtml(c.id)}" title="Sửa nhanh tên trong kho" aria-label="Sửa tên">${EDIT_ICON}</button>
-        <button type="button" class="btn-icon cam-expand-toggle" data-action="toggle-expand" data-id="${escapeHtml(c.id)}" aria-expanded="${isExp ? 'true' : 'false'}" aria-label="Mở rộng chi tiết">${isExp ? '▴' : '▾'}</button>
+        <div class="cell-name-row">
+          <span class="cell-name-main">
+            <span class="cell-name-text">${escapeHtml(c.name || '(chưa đặt tên)')}</span>${c.channelName ? '<span class="muted"> · ' + escapeHtml(c.channelName) + '</span>' : ''}
+            ${c.isNvr ? '<span class="badge">NVR</span>' : ''}
+            ${(c.noStorage && c.nvrId) ? `<span class="badge ok" title="Xem lại/tải lấy từ đầu ghi, kênh ${c.nvrChannel || '?'}">⛁ đầu ghi</span>` : ''}
+          </span>
+          <button type="button" class="btn-icon" data-action="rename-inline" data-id="${escapeHtml(c.id)}" title="Sửa nhanh tên trong kho" aria-label="Sửa tên">${EDIT_ICON}</button>
+          <button type="button" class="btn-icon cam-expand-toggle" data-action="toggle-expand" data-id="${escapeHtml(c.id)}" aria-expanded="${isExp ? 'true' : 'false'}" aria-label="Mở rộng chi tiết">${isExp ? '▴' : '▾'}</button>
+        </div>
         <span class="mobile-meta-line"><span class="mono">${escapeHtml(c.host)}:${c.port}</span> · <span class="badge vendor-chip ${vendorBadgeClass(c.vendor)}" data-testid="camera-vendor-chip" title="${escapeHtml(vendorLabel(c.vendor))}">${escapeHtml(c.vendor)}</span></span>
       </td>
       <td class="cam-sec-cell" data-label="Host">${escapeHtml(c.host)}</td>

@@ -158,8 +158,8 @@
 .camera-serial-qr canvas,
 .camera-serial-qr img {
   display: block;
-  width: 88px;
-  height: 88px;
+  width: 56px;
+  height: 56px;
 }
 html, body { margin: 0; padding: 0; }
 body {
@@ -215,7 +215,7 @@ button { font-family: inherit; }
   .nav-link span { display: none; }
 }
 
-.main-wrap { margin-left: var(--sidebar-w); min-height: 100vh; display: flex; flex-direction: column; }
+.main-wrap { margin-left: 0; min-height: 100vh; display: flex; flex-direction: column; }
 
 .topbar {
   position: sticky; top: 0; z-index: 20; height: var(--topbar-h);
@@ -231,7 +231,7 @@ button { font-family: inherit; }
 .topbar .logout-link:hover { color: var(--text); background: var(--surface-2); }
 @media (max-width: 767px) { .topbar .logout-link { display: none; } }
 
-.content { flex: 1; padding: 16px; max-width: 1400px; width: 100%; margin: 0 auto; }
+.content { flex: 1; padding: 16px; max-width: 1600px; width: 100%; margin: 0 auto; }
 @media (min-width: 768px) { .content { padding: 24px; } }
 @media (max-width: 767px) { .content { padding-bottom: calc(var(--bottomnav-h) + 16px + env(safe-area-inset-bottom)); } }
 
@@ -1469,9 +1469,10 @@ dialog.dialog-lightbox[open] { max-width: min(1100px, 96vw); }
 
 /* ---------- inline name edit (Kho camera table) ---------- */
 
-.cell-name { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+.cell-name-row { display: flex; align-items: center; gap: 6px; justify-content: space-between; width: 100%; }
+.cell-name-main { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .cell-name-input { width: 100%; font-size: inherit; }
-@media (max-width: 767px) { table.reflow td.cell-name { flex-wrap: wrap; } }
+@media (max-width: 767px) { table.reflow td.cell-name { display: flex; flex-wrap: wrap; } }
 .dialog-title { font-size: 1rem; font-weight: 600; margin-bottom: 8px; }
 .dialog-msg { color: var(--text-2); font-size: .88rem; white-space: pre-line; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 20px; border-top: 1px solid var(--border); }

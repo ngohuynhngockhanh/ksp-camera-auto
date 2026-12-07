@@ -61,6 +61,50 @@
     z-index: var(--z-sticky);
   }
 
+  /* Desktop table density: fit all 10 camera columns cleanly on 1366px viewports
+     while keeping >= 44px touch targets strictly intact on mobile (<= 767px). */
+  @media (min-width: 768px) {
+    #cam-table th,
+    #cam-table td {
+      padding: 8px 6px;
+    }
+    #cam-table th.sortable::after {
+      margin-left: 2px;
+    }
+    #cam-table .cam-sn-btn {
+      font-size: 0.72rem;
+      padding: 2px 6px;
+    }
+    #cam-table td.cell-name .btn-icon[data-action="rename-inline"] {
+      min-width: 28px;
+      min-height: 28px;
+      padding: 4px;
+    }
+    #cam-table td.actions-cell {
+      min-width: 158px;
+    }
+    #cam-table td.actions-cell .row-quick-actions {
+      display: flex;
+      flex-wrap: nowrap;
+      gap: 3px;
+      margin: 0 0 4px 0;
+    }
+    #cam-table td.actions-cell .quick-btn {
+      flex: 0 0 auto;
+      min-width: 28px;
+      min-height: 28px;
+      padding: 3px 5px;
+      font-size: 0.78rem;
+    }
+    #cam-table td.actions-cell .cam-view-btn,
+    #cam-table td.actions-cell .row-menu > summary {
+      min-height: 30px;
+      padding: 3px 10px;
+      font-size: 0.8rem;
+      margin: 0 4px 0 0;
+    }
+  }
+
   @media (max-width: 767px) {
     .mobile-meta-line {
       display: inline-flex;

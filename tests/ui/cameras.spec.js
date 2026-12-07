@@ -283,3 +283,43 @@ test('quick actions toolbar opens quick PTZ dialog and snapshot lightbox', async
   await expect(lbDlg).toBeHidden();
 });
 
+test('desktop shell has zero double-sidebar gutter and fits camera table cleanly', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 900 });
+  const m = await page.evaluate(() => {
+    const sb = document.querySelector('.sidebar').getBoundingClientRect();
+    const mw = document.querySelector('.main-wrap').getBoundingClientRect();
+    const td = document.querySelector('td.cell-name');
+    const tbl = document.querySelector('#cam-table').getBoundingClientRect();
+    const wrap = document.querySelector('#cam-table-wrap').getBoundingClientRect();
+    return {
+      gutterPx: Math.round(mw.left - sb.right),
+      sidebarW: Math.round(sb.width),
+      mainWrapW: Math.round(mw.width),
+      tdDisplay: td ? getComputedStyle(td).display : '',
+      tableOverflowPx: Math.round(tbl.width - wrap.width),
+      docOverflowPx: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  expect(m.sidebarW).toBe(240);
+  expect(Math.abs(m.gutterPx)).toBeLessThanOrEqual(1);
+  expect(m.mainWrapW).toBeGreaterThanOrEqual(1120);
+  expect(m.tdDisplay).toBe('table-cell');
+  expect(m.tableOverflowPx).toBeLessThanOrEqual(2);
+  expect(m.docOverflowPx).toBe(0);
+
+  // Collapsing the sidebar keeps zero gutter and widens main-wrap smoothly
+  await page.locator('#sidebar-collapse-btn').click();
+  const c = await page.evaluate(() => {
+    const sb = document.querySelector('.sidebar').getBoundingClientRect();
+    const mw = document.querySelector('.main-wrap').getBoundingClientRect();
+    return {
+      sidebarW: Math.round(sb.width),
+      gutterPx: Math.round(mw.left - sb.right),
+      mainWrapW: Math.round(mw.width),
+    };
+  });
+  expect(c.sidebarW).toBe(64);
+  expect(Math.abs(c.gutterPx)).toBeLessThanOrEqual(1);
+  expect(c.mainWrapW).toBeGreaterThanOrEqual(1296);
+});
+
