@@ -595,6 +595,50 @@ func (u *univiewCamera) SetOSDConfig(ctx context.Context, channel int, req OSDCo
 // 5. PrivacyMaskManager (0..10000 <-> canonical 704x576, max 4 zones)
 // ============================================================================
 
+func univiewRectToCanon(x, y, w, h int) PrivacyMaskZone {
+	x1 := univiewCoordToCanonX(x)
+	y1 := univiewCoordToCanonY(y)
+	x2 := univiewCoordToCanonX(x + w)
+	y2 := univiewCoordToCanonY(y + h)
+	cw := x2 - x1
+	ch := y2 - y1
+	if cw <= 0 {
+		cw = 1
+		if x1+cw > univiewCanonCanvasW {
+			x1 = univiewCanonCanvasW - 1
+		}
+	}
+	if ch <= 0 {
+		ch = 1
+		if y1+ch > univiewCanonCanvasH {
+			y1 = univiewCanonCanvasH - 1
+		}
+	}
+	return PrivacyMaskZone{X: x1, Y: y1, W: cw, H: ch}
+}
+
+func canonRectToUniview(z PrivacyMaskZone) (x, y, w, h int) {
+	x1 := canonXToUniviewCoord(z.X)
+	y1 := canonYToUniviewCoord(z.Y)
+	x2 := canonXToUniviewCoord(z.X + z.W)
+	y2 := canonYToUniviewCoord(z.Y + z.H)
+	w = x2 - x1
+	h = y2 - y1
+	if w <= 0 {
+		w = 1
+		if x1+w > univiewCoordScale {
+			x1 = univiewCoordScale - 1
+		}
+	}
+	if h <= 0 {
+		h = 1
+		if y1+h > univiewCoordScale {
+			y1 = univiewCoordScale - 1
+		}
+	}
+	return x1, y1, w, h
+}
+
 func (u *univiewCamera) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskConfig, error) {
 	ch, err := u.univiewChannel(channel)
 	if err != nil {
@@ -610,20 +654,13 @@ func (u *univiewCamera) GetPrivacyMask(ctx context.Context, channel int) (Privac
 	}
 	zones := make([]PrivacyMaskZone, 0, len(pm.Areas))
 	for _, a := range pm.Areas {
-		if !a.Enabled || a.Width <= 0 || a.Height <= 0 {
+		if a.Width <= 0 || a.Height <= 0 {
 			continue
 		}
-		cx := univiewCoordToCanonX(a.X)
-		cy := univiewCoordToCanonY(a.Y)
-		cw := univiewCoordToCanonX(a.Width)
-		chH := univiewCoordToCanonY(a.Height)
-		if cw <= 0 {
-			cw = 1
+		if pm.Enabled && !a.Enabled {
+			continue
 		}
-		if chH <= 0 {
-			chH = 1
-		}
-		zones = append(zones, PrivacyMaskZone{X: cx, Y: cy, W: cw, H: chH})
+		zones = append(zones, univiewRectToCanon(a.X, a.Y, a.Width, a.Height))
 	}
 	return PrivacyMaskConfig{
 		Enabled:  pm.Enabled,
@@ -647,13 +684,17 @@ func (u *univiewCamera) SetPrivacyMask(ctx context.Context, channel int, req Pri
 	if maxZones <= 0 {
 		maxZones = univiewMaxPrivacyZones
 	}
+	native10000 := false
 	if req.Zones != nil {
 		if len(*req.Zones) > maxZones {
 			return PrivacyMaskConfig{}, fmt.Errorf("too many privacy mask zones (%d > max %d): %w", len(*req.Zones), maxZones, ErrInvalidParam)
 		}
 		for i, z := range *req.Zones {
-			if z.X < 0 || z.Y < 0 || z.W <= 0 || z.H <= 0 || z.X+z.W > univiewCanonCanvasW || z.Y+z.H > univiewCanonCanvasH {
-				return PrivacyMaskConfig{}, fmt.Errorf("invalid privacy mask zone %d (%+v, canvas %dx%d): %w", i, z, univiewCanonCanvasW, univiewCanonCanvasH, ErrInvalidParam)
+			if z.X < 0 || z.Y < 0 || z.W <= 0 || z.H <= 0 || z.X+z.W > univiewCoordScale || z.Y+z.H > univiewCoordScale {
+				return PrivacyMaskConfig{}, fmt.Errorf("invalid privacy mask zone %d (%+v, scale 0..%d): %w", i, z, univiewCoordScale, ErrInvalidParam)
+			}
+			if z.X+z.W > univiewCanonCanvasW || z.Y+z.H > univiewCanonCanvasH {
+				native10000 = true
 			}
 		}
 	}
@@ -662,32 +703,85 @@ func (u *univiewCamera) SetPrivacyMask(ctx context.Context, channel int, req Pri
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	areas := cur.Areas
-	if req.Zones != nil {
-		areas = make([]uniview.PrivacyMaskArea, 0, len(*req.Zones))
-		for i, z := range *req.Zones {
-			areas = append(areas, uniview.PrivacyMaskArea{
-				ID:      i + 1,
+	buildNextAreas := func(padDisabledSlots bool) []uniview.PrivacyMaskArea {
+		if req.Zones == nil {
+			out := make([]uniview.PrivacyMaskArea, len(cur.Areas))
+			for i, a := range cur.Areas {
+				if a.Width > 0 && a.Height > 0 {
+					a.Enabled = enabled
+				} else {
+					a.Enabled = false
+				}
+				out[i] = a
+			}
+			return out
+		}
+		target := *req.Zones
+		out := make([]uniview.PrivacyMaskArea, 0, len(target))
+		for i, z := range target {
+			id := i + 1
+			if i < len(cur.Areas) && cur.Areas[i].ID > 0 {
+				id = cur.Areas[i].ID
+			}
+			ax, ay, aw, ah := z.X, z.Y, z.W, z.H
+			if !native10000 {
+				ax, ay, aw, ah = canonRectToUniview(z)
+			}
+			out = append(out, uniview.PrivacyMaskArea{
+				ID:      id,
 				Enabled: enabled,
-				X:       canonXToUniviewCoord(z.X),
-				Y:       canonYToUniviewCoord(z.Y),
-				Width:   canonXToUniviewCoord(z.W),
-				Height:  canonYToUniviewCoord(z.H),
+				X:       ax,
+				Y:       ay,
+				Width:   aw,
+				Height:  ah,
 			})
 		}
-	} else {
-		for i := range areas {
-			areas[i].Enabled = enabled
+		if padDisabledSlots && len(cur.Areas) > len(target) {
+			for i := len(target); i < len(cur.Areas); i++ {
+				id := cur.Areas[i].ID
+				if id <= 0 {
+					id = i + 1
+				}
+				out = append(out, uniview.PrivacyMaskArea{
+					ID:      id,
+					Enabled: false,
+				})
+			}
 		}
+		return out
 	}
-	if err := u.client.SetPrivacyMask(ctx, ch, uniview.PrivacyMaskConfig{
-		Enabled:  enabled,
-		MaxZones: maxZones,
-		Areas:    areas,
-	}); err != nil {
+
+	writeCfg := func(areas []uniview.PrivacyMaskArea) error {
+		return u.client.SetPrivacyMask(ctx, ch, uniview.PrivacyMaskConfig{
+			Enabled:      enabled,
+			MaxZones:     maxZones,
+			Areas:        areas,
+			EndpointPath: cur.EndpointPath,
+			ListKey:      cur.ListKey,
+			NumKey:       cur.NumKey,
+			CornerKey:    cur.CornerKey,
+			Nested:       cur.Nested,
+			FixedSlots:   cur.FixedSlots,
+		})
+	}
+
+	if err := writeCfg(buildNextAreas(cur.FixedSlots)); err != nil {
 		return PrivacyMaskConfig{}, wrapUniviewErr("SetPrivacyMask", err)
 	}
-	return u.GetPrivacyMask(ctx, channel)
+	after, err := u.GetPrivacyMask(ctx, channel)
+	if err != nil {
+		return PrivacyMaskConfig{}, err
+	}
+	// If the list shrank on a firmware that merges PUT slots by ID instead of
+	// deleting omitted entries, retry once with explicit disabled zero-rect slots
+	// for the removed IDs and re-read.
+	if req.Zones != nil && !cur.FixedSlots && len(*req.Zones) < len(cur.Areas) && len(after.Zones) > len(*req.Zones) {
+		if err := writeCfg(buildNextAreas(true)); err != nil {
+			return PrivacyMaskConfig{}, wrapUniviewErr("SetPrivacyMask(clearSlots)", err)
+		}
+		return u.GetPrivacyMask(ctx, channel)
+	}
+	return after, nil
 }
 
 // ============================================================================

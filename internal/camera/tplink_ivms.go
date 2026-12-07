@@ -672,37 +672,192 @@ func (t *tplinkCamera) SetOSDConfig(ctx context.Context, channel int, req OSDCon
 }
 
 // ============================================================================
-// 5. PrivacyMaskManager (`cover` 0..10000 <-> canonical 704x576, max 4 zones)
+// 5. PrivacyMaskManager (Plane 1 `cover` 0..10000 <-> canonical 704x576 +
+//    Plane 2 Tapo :2020 / VIGI ONVIF Media2 GetMasks/Create/Modify/Delete)
 // ============================================================================
+
+func tplinkRectToCanon(x, y, w, h int) PrivacyMaskZone {
+	x1, y1 := tplinkNormToCanon(x, y)
+	x2, y2 := tplinkNormToCanon(x+w, y+h)
+	cw := x2 - x1
+	ch := y2 - y1
+	if cw <= 0 {
+		cw = 1
+		if x1+cw > tplinkCanonCanvasW {
+			x1 = tplinkCanonCanvasW - 1
+		}
+	}
+	if ch <= 0 {
+		ch = 1
+		if y1+ch > tplinkCanonCanvasH {
+			y1 = tplinkCanonCanvasH - 1
+		}
+	}
+	return PrivacyMaskZone{X: x1, Y: y1, W: cw, H: ch}
+}
+
+func canonRectToTPLink(z PrivacyMaskZone) (x, y, w, h int) {
+	x1, y1 := canonToTPLinkNorm(z.X, z.Y)
+	x2, y2 := canonToTPLinkNorm(z.X+z.W, z.Y+z.H)
+	w = x2 - x1
+	h = y2 - y1
+	if w <= 0 {
+		w = 1
+		if x1+w > tplinkNormSpace {
+			x1 = tplinkNormSpace - 1
+		}
+	}
+	if h <= 0 {
+		h = 1
+		if y1+h > tplinkNormSpace {
+			y1 = tplinkNormSpace - 1
+		}
+	}
+	return x1, y1, w, h
+}
+
+func tplinkZonesApproxEqual(a, b []PrivacyMaskZone, tol int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	absInt := func(v int) int {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+	for i := range a {
+		if absInt(a[i].X-b[i].X) > tol || absInt(a[i].Y-b[i].Y) > tol ||
+			absInt(a[i].W-b[i].W) > tol || absInt(a[i].H-b[i].H) > tol {
+			return false
+		}
+	}
+	return true
+}
+
+func tplinkONVIFMasksToConfig(masks []tplink.ONVIFMask, maxZones int) PrivacyMaskConfig {
+	if maxZones <= 0 {
+		maxZones = tplinkMaxPrivacyZones
+	}
+	enabled := false
+	for _, m := range masks {
+		if m.Enabled {
+			enabled = true
+			break
+		}
+	}
+	zones := make([]PrivacyMaskZone, 0, len(masks))
+	for _, m := range masks {
+		if enabled && !m.Enabled {
+			continue
+		}
+		if len(m.Polygon) < 3 {
+			continue
+		}
+		minX, maxX := m.Polygon[0].X, m.Polygon[0].X
+		minY, maxY := m.Polygon[0].Y, m.Polygon[0].Y
+		for _, pt := range m.Polygon[1:] {
+			if pt.X < minX {
+				minX = pt.X
+			}
+			if pt.X > maxX {
+				maxX = pt.X
+			}
+			if pt.Y < minY {
+				minY = pt.Y
+			}
+			if pt.Y > maxY {
+				maxY = pt.Y
+			}
+		}
+		if maxX <= minX || maxY <= minY {
+			continue
+		}
+		// ONVIF Media2: X runs -1..+1 (left->right), Y runs +1..-1 (TOP->BOTTOM).
+		x1, y1 := onvifCoordToCanon704(minX, maxY) // top-left
+		x2, y2 := onvifCoordToCanon704(maxX, minY) // bottom-right
+		w, h := x2-x1, y2-y1
+		if w <= 0 {
+			w = 1
+			if x1+w > tplinkCanonCanvasW {
+				x1 = tplinkCanonCanvasW - 1
+			}
+		}
+		if h <= 0 {
+			h = 1
+			if y1+h > tplinkCanonCanvasH {
+				y1 = tplinkCanonCanvasH - 1
+			}
+		}
+		zones = append(zones, PrivacyMaskZone{X: x1, Y: y1, W: w, H: h})
+	}
+	return PrivacyMaskConfig{
+		Enabled:  enabled,
+		MaxZones: maxZones,
+		CanvasW:  tplinkCanonCanvasW,
+		CanvasH:  tplinkCanonCanvasH,
+		Zones:    zones,
+	}
+}
+
+func tplinkZoneToONVIFPolygon(z PrivacyMaskZone) []tplink.ONVIFMaskPoint {
+	x1, yTop := canon704ToONVIFCoord(z.X, z.Y)
+	x2, yBot := canon704ToONVIFCoord(z.X+z.W, z.Y+z.H)
+	return []tplink.ONVIFMaskPoint{
+		{X: x1, Y: yTop},
+		{X: x2, Y: yTop},
+		{X: x2, Y: yBot},
+		{X: x1, Y: yBot},
+	}
+}
 
 func (t *tplinkCamera) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskConfig, error) {
 	ch, err := t.tplinkChannel(channel)
 	if err != nil {
 		return PrivacyMaskConfig{}, err
 	}
-	pm, err := t.client.GetPrivacyMask(ctx, ch)
-	if err != nil {
+	if err := t.ensurePlane(ctx); err != nil {
 		return PrivacyMaskConfig{}, wrapTPLinkErr("GetPrivacyMask", err)
 	}
-	maxZones := pm.MaxRegions
-	if maxZones <= 0 {
-		maxZones = tplinkMaxPrivacyZones
-	}
-	zones := make([]PrivacyMaskZone, 0, len(pm.Regions))
-	for _, r := range pm.Regions {
-		x, y := tplinkNormToCanon(r.X, r.Y)
-		w, h := tplinkNormToCanon(r.Width, r.Height)
-		if w > 0 && h > 0 {
-			zones = append(zones, PrivacyMaskZone{X: x, Y: y, W: w, H: h})
+	if !t.client.IsONVIFOnly() {
+		pm, err := t.client.GetPrivacyMask(ctx, ch)
+		if err != nil {
+			return PrivacyMaskConfig{}, wrapTPLinkErr("GetPrivacyMask", err)
 		}
+		maxZones := pm.MaxRegions
+		if maxZones <= 0 {
+			maxZones = tplinkMaxPrivacyZones
+		}
+		zones := make([]PrivacyMaskZone, 0, len(pm.Regions))
+		for _, r := range pm.Regions {
+			if r.Width <= 0 || r.Height <= 0 {
+				continue
+			}
+			zones = append(zones, tplinkRectToCanon(r.X, r.Y, r.Width, r.Height))
+		}
+		return PrivacyMaskConfig{
+			Enabled:  pm.Enabled,
+			MaxZones: maxZones,
+			CanvasW:  tplinkCanonCanvasW,
+			CanvasH:  tplinkCanonCanvasH,
+			Zones:    zones,
+		}, nil
 	}
-	return PrivacyMaskConfig{
-		Enabled:  pm.Enabled,
-		MaxZones: maxZones,
-		CanvasW:  tplinkCanonCanvasW,
-		CanvasH:  tplinkCanonCanvasH,
-		Zones:    zones,
-	}, nil
+
+	ob, err := t.client.ONVIF(ctx)
+	if err != nil {
+		return PrivacyMaskConfig{}, wrapTPLinkErr("ONVIF", err)
+	}
+	mb, ok := ob.(tplink.ONVIFMaskBackend)
+	if !ok {
+		return PrivacyMaskConfig{}, fmt.Errorf("tplink ONVIF backend does not support Media2 privacy masks: %w", ErrUnsupported)
+	}
+	masks, err := mb.GetMasks(ctx, ch)
+	if err != nil {
+		return PrivacyMaskConfig{}, wrapTPLinkErr("GetMasks(ONVIF)", err)
+	}
+	caps := mb.GetMaskCapabilities(ctx, ch)
+	return tplinkONVIFMasksToConfig(masks, caps.MaxMasks), nil
 }
 
 func (t *tplinkCamera) SetPrivacyMask(ctx context.Context, channel int, req PrivacyMaskUpdate) (PrivacyMaskConfig, error) {
@@ -710,11 +865,112 @@ func (t *tplinkCamera) SetPrivacyMask(ctx context.Context, channel int, req Priv
 	if err != nil {
 		return PrivacyMaskConfig{}, err
 	}
-	cur, err := t.client.GetPrivacyMask(ctx, ch)
-	if err != nil {
-		return PrivacyMaskConfig{}, wrapTPLinkErr("GetPrivacyMask", err)
+	if err := t.ensurePlane(ctx); err != nil {
+		return PrivacyMaskConfig{}, wrapTPLinkErr("SetPrivacyMask", err)
 	}
-	maxZones := cur.MaxRegions
+	if !t.client.IsONVIFOnly() {
+		cur, err := t.client.GetPrivacyMask(ctx, ch)
+		if err != nil {
+			return PrivacyMaskConfig{}, wrapTPLinkErr("GetPrivacyMask", err)
+		}
+		maxZones := cur.MaxRegions
+		if maxZones <= 0 {
+			maxZones = tplinkMaxPrivacyZones
+		}
+		prevIDs := make([]string, 0, len(cur.Regions))
+		for _, r := range cur.Regions {
+			if strings.TrimSpace(r.ID) != "" {
+				prevIDs = append(prevIDs, r.ID)
+			}
+		}
+		var expectedCanon []PrivacyMaskZone
+		if req.Zones != nil {
+			if len(*req.Zones) > maxZones {
+				return PrivacyMaskConfig{}, fmt.Errorf("too many privacy mask zones (%d > max %d): %w", len(*req.Zones), maxZones, ErrInvalidParam)
+			}
+			native10000 := false
+			for i, z := range *req.Zones {
+				if z.X < 0 || z.Y < 0 || z.W <= 0 || z.H <= 0 || z.X+z.W > tplinkNormSpace || z.Y+z.H > tplinkNormSpace {
+					return PrivacyMaskConfig{}, fmt.Errorf("invalid privacy mask zone %d (%+v): %w", i, z, ErrInvalidParam)
+				}
+				if z.X+z.W > tplinkCanonCanvasW || z.Y+z.H > tplinkCanonCanvasH {
+					native10000 = true
+				}
+			}
+			regs := make([]tplink.PrivacyRegion, 0, len(*req.Zones))
+			expectedCanon = make([]PrivacyMaskZone, 0, len(*req.Zones))
+			for i, z := range *req.Zones {
+				nx, ny, nw, nh := z.X, z.Y, z.W, z.H
+				if !native10000 {
+					nx, ny, nw, nh = canonRectToTPLink(z)
+				}
+				regs = append(regs, tplink.PrivacyRegion{
+					ID:     fmt.Sprintf("%d", i+1),
+					X:      nx,
+					Y:      ny,
+					Width:  nw,
+					Height: nh,
+				})
+				expectedCanon = append(expectedCanon, tplinkRectToCanon(nx, ny, nw, nh))
+			}
+			cur.Regions = regs
+			cur.PrevRegionIDs = prevIDs
+			cur.SkipRegions = false
+		} else {
+			cur.SkipRegions = true
+		}
+		if req.Enabled != nil {
+			cur.Enabled = *req.Enabled
+		}
+		if err := t.client.SetPrivacyMask(ctx, ch, cur); err != nil {
+			return PrivacyMaskConfig{}, wrapTPLinkErr("SetPrivacyMask", err)
+		}
+		after, err := t.GetPrivacyMask(ctx, channel)
+		if err != nil {
+			return PrivacyMaskConfig{}, err
+		}
+		// If firmware returned error_code=0 on method="set" for cover.enabled while
+		// silently ignoring inline region_info edits, reconcile via explicit
+		// del_regions + add_regions RPCs and verify on read-back.
+		if req.Zones != nil && !tplinkZonesApproxEqual(after.Zones, expectedCanon, 2) {
+			delIDs := prevIDs
+			if curAfter, gerr := t.client.GetPrivacyMask(ctx, ch); gerr == nil && len(curAfter.Regions) > 0 {
+				delIDs = delIDs[:0]
+				for _, r := range curAfter.Regions {
+					if strings.TrimSpace(r.ID) != "" {
+						delIDs = append(delIDs, r.ID)
+					}
+				}
+			}
+			if len(delIDs) > 0 {
+				if derr := t.client.DeletePrivacyRegions(ctx, ch, delIDs); derr != nil {
+					return PrivacyMaskConfig{}, wrapTPLinkErr("DeletePrivacyRegions", derr)
+				}
+			}
+			if len(cur.Regions) > 0 {
+				if aerr := t.client.AddPrivacyRegions(ctx, ch, cur.Regions); aerr != nil {
+					return PrivacyMaskConfig{}, wrapTPLinkErr("AddPrivacyRegions", aerr)
+				}
+			}
+			return t.GetPrivacyMask(ctx, channel)
+		}
+		return after, nil
+	}
+
+	ob, err := t.client.ONVIF(ctx)
+	if err != nil {
+		return PrivacyMaskConfig{}, wrapTPLinkErr("ONVIF", err)
+	}
+	mb, ok := ob.(tplink.ONVIFMaskBackend)
+	if !ok {
+		return PrivacyMaskConfig{}, fmt.Errorf("tplink ONVIF backend does not support Media2 privacy masks: %w", ErrUnsupported)
+	}
+	cur, err := mb.GetMasks(ctx, ch)
+	if err != nil {
+		return PrivacyMaskConfig{}, wrapTPLinkErr("GetMasks(ONVIF)", err)
+	}
+	caps := mb.GetMaskCapabilities(ctx, ch)
+	maxZones := caps.MaxMasks
 	if maxZones <= 0 {
 		maxZones = tplinkMaxPrivacyZones
 	}
@@ -722,28 +978,74 @@ func (t *tplinkCamera) SetPrivacyMask(ctx context.Context, channel int, req Priv
 		if len(*req.Zones) > maxZones {
 			return PrivacyMaskConfig{}, fmt.Errorf("too many privacy mask zones (%d > max %d): %w", len(*req.Zones), maxZones, ErrInvalidParam)
 		}
-		regs := make([]tplink.PrivacyRegion, 0, len(*req.Zones))
 		for i, z := range *req.Zones {
 			if z.X < 0 || z.Y < 0 || z.W <= 0 || z.H <= 0 || z.X+z.W > tplinkCanonCanvasW || z.Y+z.H > tplinkCanonCanvasH {
 				return PrivacyMaskConfig{}, fmt.Errorf("invalid privacy mask zone %d (%+v): %w", i, z, ErrInvalidParam)
 			}
-			nx, ny := canonToTPLinkNorm(z.X, z.Y)
-			nw, nh := canonToTPLinkNorm(z.W, z.H)
-			regs = append(regs, tplink.PrivacyRegion{
-				ID:     fmt.Sprintf("%d", i+1),
-				X:      nx,
-				Y:      ny,
-				Width:  nw,
-				Height: nh,
-			})
 		}
-		cur.Regions = regs
+	}
+	vscTok, err := mb.ResolveVideoSourceConfigToken(ctx, ch)
+	if err != nil {
+		return PrivacyMaskConfig{}, wrapTPLinkErr("ResolveVideoSourceConfigToken(ONVIF)", err)
+	}
+	enabled := false
+	defaultType := "Color"
+	if len(caps.Types) > 0 && strings.TrimSpace(caps.Types[0]) != "" {
+		defaultType = strings.TrimSpace(caps.Types[0])
+	}
+	for _, m := range cur {
+		if m.Enabled {
+			enabled = true
+		}
+		if strings.TrimSpace(m.Type) != "" {
+			defaultType = strings.TrimSpace(m.Type)
+		}
 	}
 	if req.Enabled != nil {
-		cur.Enabled = *req.Enabled
+		enabled = *req.Enabled
 	}
-	if err := t.client.SetPrivacyMask(ctx, ch, cur); err != nil {
-		return PrivacyMaskConfig{}, wrapTPLinkErr("SetPrivacyMask", err)
+	if req.Zones != nil {
+		target := *req.Zones
+		for i, z := range target {
+			mType := defaultType
+			if i < len(cur) && strings.TrimSpace(cur[i].Type) != "" {
+				mType = strings.TrimSpace(cur[i].Type)
+			}
+			mask := tplink.ONVIFMask{
+				ConfigurationToken: vscTok,
+				Polygon:            tplinkZoneToONVIFPolygon(z),
+				Type:               mType,
+				Enabled:            enabled,
+			}
+			if i < len(cur) {
+				mask.Token = cur[i].Token
+				if err := mb.ModifyMask(ctx, mask); err != nil {
+					return PrivacyMaskConfig{}, wrapTPLinkErr("ModifyMask(ONVIF)", err)
+				}
+			} else {
+				if _, err := mb.CreateMask(ctx, mask); err != nil {
+					return PrivacyMaskConfig{}, wrapTPLinkErr("CreateMask(ONVIF)", err)
+				}
+			}
+		}
+		for i := len(target); i < len(cur); i++ {
+			if err := mb.DeleteMask(ctx, cur[i].Token); err != nil {
+				return PrivacyMaskConfig{}, wrapTPLinkErr("DeleteMask(ONVIF)", err)
+			}
+		}
+	} else {
+		for _, m := range cur {
+			m.Enabled = enabled
+			if strings.TrimSpace(m.ConfigurationToken) == "" {
+				m.ConfigurationToken = vscTok
+			}
+			if strings.TrimSpace(m.Type) == "" {
+				m.Type = defaultType
+			}
+			if err := mb.ModifyMask(ctx, m); err != nil {
+				return PrivacyMaskConfig{}, wrapTPLinkErr("ModifyMask(ONVIF)", err)
+			}
+		}
 	}
 	return t.GetPrivacyMask(ctx, channel)
 }
@@ -1601,6 +1903,9 @@ func (t *tplinkCamera) GetDeviceCapabilities(ctx context.Context) (DeviceCapabil
 			}
 			if imgOpts, ierr := ob.GetImagingOptions(ctx, 0); ierr == nil {
 				info.HasWDR = len(imgOpts.WDRModes) > 0
+			}
+			if mb, ok := ob.(tplink.ONVIFMaskBackend); ok {
+				info.HasPrivacyMask = mb.GetMaskCapabilities(ctx, 0).Supported
 			}
 		}
 	}

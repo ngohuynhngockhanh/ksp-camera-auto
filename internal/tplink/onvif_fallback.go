@@ -298,6 +298,41 @@ type ONVIFBackend interface {
 	Close() error
 }
 
+// ONVIFMaskPoint represents one normalized vertex in ONVIF Media2 coordinates:
+// X runs -1.0 (left) -> +1.0 (right), Y runs +1.0 (TOP) -> -1.0 (BOTTOM).
+type ONVIFMaskPoint struct {
+	X float64
+	Y float64
+}
+
+// ONVIFMask describes one ONVIF Media2 privacy mask polygon.
+type ONVIFMask struct {
+	Token              string
+	ConfigurationToken string
+	Polygon            []ONVIFMaskPoint
+	Type               string // "Color" | "Pixelated" | "Mosaic" | "Blurred"
+	Enabled            bool
+}
+
+// ONVIFMaskCapabilities summarizes Media2 privacy mask support for a channel.
+type ONVIFMaskCapabilities struct {
+	Supported bool
+	MaxMasks  int
+	Types     []string
+}
+
+// ONVIFMaskBackend is an optional extension interface implemented by Plane 2
+// ONVIF backends (such as the shared *onvif.Client bridge) that support Media2
+// GetMasks / CreateMask / ModifyMask / DeleteMask (e.g. Tapo :2020 / VIGI).
+type ONVIFMaskBackend interface {
+	GetMaskCapabilities(ctx context.Context, channel int) ONVIFMaskCapabilities
+	ResolveVideoSourceConfigToken(ctx context.Context, channel int) (string, error)
+	GetMasks(ctx context.Context, channel int) ([]ONVIFMask, error)
+	CreateMask(ctx context.Context, mask ONVIFMask) (string, error)
+	ModifyMask(ctx context.Context, mask ONVIFMask) error
+	DeleteMask(ctx context.Context, token string) error
+}
+
 // ONVIFBackendConfig carries connection details for constructing an ONVIFBackend.
 type ONVIFBackendConfig struct {
 	Host        string

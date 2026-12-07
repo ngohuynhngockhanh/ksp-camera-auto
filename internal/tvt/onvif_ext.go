@@ -2990,3 +2990,201 @@ func (c *Client) GetRecordingSummaryONVIF(ctx context.Context) (ONVIFRecordingSu
 	}
 	return out, nil
 }
+
+// --- 10. Media2 Privacy Masks (Plane 2 ONVIF Fallback when Mask="true") ---
+
+// ONVIFMaskPoint represents one normalized vertex in ONVIF Media2 space:
+// X runs -1.0 (left) -> +1.0 (right), Y runs +1.0 (TOP) -> -1.0 (BOTTOM).
+type ONVIFMaskPoint struct {
+	X float64
+	Y float64
+}
+
+// ONVIFMask describes one ONVIF Media2 privacy mask polygon.
+type ONVIFMask struct {
+	Token              string
+	ConfigurationToken string
+	Polygon            []ONVIFMaskPoint
+	Type               string // "Color" | "Pixelated" | "Mosaic" | "Blurred"
+	Enabled            bool
+}
+
+// Media2MaskSupportedONVIF inspects Device.GetServices capabilities to determine
+// whether this TVT device explicitly advertises ONVIF Media2 Privacy Masks
+// (Mask="true"). TVT NVRs that omit Mask or report Mask="false" return false.
+func (c *Client) Media2MaskSupportedONVIF(ctx context.Context) (supported bool, maxMasks int) {
+	svcs, err := c.GetServicesONVIF(ctx)
+	if err != nil {
+		return false, 0
+	}
+	for _, s := range svcs {
+		if !strings.Contains(strings.ToLower(s.Namespace), "/ver20/media/") {
+			continue
+		}
+		if strings.TrimSpace(s.RawCaps) == "" {
+			continue
+		}
+		dec := xml.NewDecoder(strings.NewReader("<root>" + s.RawCaps + "</root>"))
+		for {
+			tok, derr := dec.Token()
+			if derr != nil {
+				break
+			}
+			se, ok := tok.(xml.StartElement)
+			if !ok {
+				continue
+			}
+			if !strings.EqualFold(se.Name.Local, "Capabilities") && !strings.EqualFold(se.Name.Local, "Capabilities2") {
+				continue
+			}
+			for _, a := range se.Attr {
+				val := strings.TrimSpace(a.Value)
+				switch strings.ToLower(a.Name.Local) {
+				case "mask":
+					supported = strings.EqualFold(val, "true") || val == "1"
+				case "maxmasks", "maximumnumberofmasks":
+					if n, nerr := strconv.Atoi(val); nerr == nil && n > 0 {
+						maxMasks = n
+					}
+				}
+			}
+		}
+	}
+	return supported, maxMasks
+}
+
+// ResolveVideoSourceConfigTokenONVIF resolves the Media2 ConfigurationToken for
+// 0-based channel ch0 (trying OSD VideoSourceToken discovery, then TVT's
+// entities_<ch1>_0_1 convention).
+func (c *Client) ResolveVideoSourceConfigTokenONVIF(ctx context.Context, ch0 int) string {
+	ch1 := ch0 + 1
+	if ch1 < 1 {
+		ch1 = 1
+	}
+	if chOSD, err := c.GetChannelOSDONVIF(ctx, ch0); err == nil && len(chOSD.All) > 0 {
+		if tok := strings.TrimSpace(chOSD.All[0].VideoSourceToken); tok != "" {
+			return tok
+		}
+	}
+	return fmt.Sprintf("entities_%d_0_1", ch1)
+}
+
+// GetMasksONVIF queries Media2 tr2:GetMasks for 0-based channel ch0.
+func (c *Client) GetMasksONVIF(ctx context.Context, ch0 int) ([]ONVIFMask, error) {
+	cfgTok := c.ResolveVideoSourceConfigTokenONVIF(ctx, ch0)
+	body := `<tr2:GetMasks/>`
+	if cfgTok != "" {
+		body = fmt.Sprintf(`<tr2:GetMasks><tr2:ConfigurationToken>%s</tr2:ConfigurationToken></tr2:GetMasks>`, xmlEscapeText(cfgTok))
+	}
+	data, err := c.soapCallPaths(ctx, onvifMedia2Paths, body)
+	if err != nil {
+		return nil, err
+	}
+	type rawMask struct {
+		Token              string `xml:"token,attr"`
+		ConfigurationToken string `xml:"ConfigurationToken"`
+		Polygon            struct {
+			Points []struct {
+				X float64 `xml:"x,attr"`
+				Y float64 `xml:"y,attr"`
+			} `xml:"Point"`
+		} `xml:"Polygon"`
+		Type    string `xml:"Type"`
+		Enabled bool   `xml:"Enabled"`
+	}
+	var env struct {
+		Body struct {
+			Resp struct {
+				Masks []rawMask `xml:"Masks"`
+				Mask  []rawMask `xml:"Mask"`
+			} `xml:"GetMasksResponse"`
+		} `xml:"Body"`
+	}
+	if err := xml.Unmarshal(data, &env); err != nil {
+		return nil, fmt.Errorf("tvt onvif GetMasks decode: %w", err)
+	}
+	rawList := env.Body.Resp.Masks
+	if len(rawList) == 0 && len(env.Body.Resp.Mask) > 0 {
+		rawList = env.Body.Resp.Mask
+	}
+	out := make([]ONVIFMask, 0, len(rawList))
+	for _, m := range rawList {
+		mCfg := strings.TrimSpace(m.ConfigurationToken)
+		if cfgTok != "" && mCfg != "" && mCfg != cfgTok {
+			continue
+		}
+		pts := make([]ONVIFMaskPoint, 0, len(m.Polygon.Points))
+		for _, pt := range m.Polygon.Points {
+			pts = append(pts, ONVIFMaskPoint{X: pt.X, Y: pt.Y})
+		}
+		out = append(out, ONVIFMask{
+			Token:              strings.TrimSpace(m.Token),
+			ConfigurationToken: mCfg,
+			Polygon:            pts,
+			Type:               strings.TrimSpace(m.Type),
+			Enabled:            m.Enabled,
+		})
+	}
+	return out, nil
+}
+
+func buildTVTONVIFMaskXML(m ONVIFMask) string {
+	mType := strings.TrimSpace(m.Type)
+	if mType == "" {
+		mType = "Color"
+	}
+	var pts strings.Builder
+	for _, p := range m.Polygon {
+		px := math.Round(onvifClampFloat(p.X, -1, 1)*1000) / 1000
+		py := math.Round(onvifClampFloat(p.Y, -1, 1)*1000) / 1000
+		fmt.Fprintf(&pts, `<tt:Point x="%s" y="%s"/>`, onvifFormatFloat(px), onvifFormatFloat(py))
+	}
+	return fmt.Sprintf(`<tr2:ConfigurationToken>%s</tr2:ConfigurationToken><tr2:Polygon>%s</tr2:Polygon><tr2:Type>%s</tr2:Type><tr2:Enabled>%t</tr2:Enabled>`,
+		xmlEscapeText(m.ConfigurationToken), pts.String(), xmlEscapeText(mType), m.Enabled)
+}
+
+// CreateMaskONVIF creates one Media2 privacy mask and returns its assigned token.
+func (c *Client) CreateMaskONVIF(ctx context.Context, m ONVIFMask) (string, error) {
+	if len(m.Polygon) < 3 {
+		return "", fmt.Errorf("tvt onvif CreateMask: polygon requires at least 3 points: %w", ErrInvalidParam)
+	}
+	body := fmt.Sprintf(`<tr2:CreateMask><tr2:Mask>%s</tr2:Mask></tr2:CreateMask>`, buildTVTONVIFMaskXML(m))
+	data, err := c.soapCallPaths(ctx, onvifMedia2Paths, body)
+	if err != nil {
+		return "", err
+	}
+	var env struct {
+		Body struct {
+			Resp struct {
+				Token string `xml:"Token"`
+			} `xml:"CreateMaskResponse"`
+		} `xml:"Body"`
+	}
+	_ = xml.Unmarshal(data, &env)
+	return strings.TrimSpace(env.Body.Resp.Token), nil
+}
+
+// ModifyMaskONVIF updates an existing Media2 privacy mask.
+func (c *Client) ModifyMaskONVIF(ctx context.Context, m ONVIFMask) error {
+	if strings.TrimSpace(m.Token) == "" {
+		return fmt.Errorf("tvt onvif ModifyMask: token is required: %w", ErrInvalidParam)
+	}
+	if len(m.Polygon) < 3 {
+		return fmt.Errorf("tvt onvif ModifyMask: polygon requires at least 3 points: %w", ErrInvalidParam)
+	}
+	body := fmt.Sprintf(`<tr2:ModifyMask><tr2:Mask token="%s">%s</tr2:Mask></tr2:ModifyMask>`,
+		xmlEscapeText(m.Token), buildTVTONVIFMaskXML(m))
+	_, err := c.soapCallPaths(ctx, onvifMedia2Paths, body)
+	return err
+}
+
+// DeleteMaskONVIF deletes a Media2 privacy mask by token.
+func (c *Client) DeleteMaskONVIF(ctx context.Context, token string) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return fmt.Errorf("tvt onvif DeleteMask: token is required: %w", ErrInvalidParam)
+	}
+	body := fmt.Sprintf(`<tr2:DeleteMask><tr2:Token>%s</tr2:Token></tr2:DeleteMask>`, xmlEscapeText(token))
+	_, err := c.soapCallPaths(ctx, onvifMedia2Paths, body)
+	return err
+}

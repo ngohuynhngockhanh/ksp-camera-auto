@@ -428,12 +428,26 @@ func onvifPolygonToZone(poly []onvif.Point) (PrivacyMaskZone, bool) {
 			maxY = pt.Y
 		}
 	}
+	if maxX <= minX || maxY <= minY {
+		return PrivacyMaskZone{}, false
+	}
+	// ONVIF Media2 coordinate plane: X runs -1.0 (left) -> +1.0 (right),
+	// whereas Y runs +1.0 (TOP) -> -1.0 (BOTTOM).
 	x1, y1 := onvifCoordToCanon704(minX, maxY) // top-left
 	x2, y2 := onvifCoordToCanon704(maxX, minY) // bottom-right
 	w := x2 - x1
 	h := y2 - y1
-	if w <= 0 || h <= 0 {
-		return PrivacyMaskZone{}, false
+	if w <= 0 {
+		w = 1
+		if x1+w > onvifCanonCanvasW {
+			x1 = onvifCanonCanvasW - 1
+		}
+	}
+	if h <= 0 {
+		h = 1
+		if y1+h > onvifCanonCanvasH {
+			y1 = onvifCanonCanvasH - 1
+		}
 	}
 	return PrivacyMaskZone{X: x1, Y: y1, W: w, H: h}, true
 }
@@ -449,26 +463,26 @@ func zoneToONVIFPolygon(z PrivacyMaskZone) []onvif.Point {
 	}
 }
 
-func (o *onvifCamera) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskConfig, error) {
-	ch, err := o.onvifChannel(channel)
-	if err != nil {
-		return PrivacyMaskConfig{}, err
+func onvifMasksToPrivacyConfig(masks []onvif.Mask, maxZones int) PrivacyMaskConfig {
+	if maxZones <= 0 {
+		maxZones = onvifMaxPrivacyZones
 	}
-	masks, err := o.client.GetMasks(ctx, ch)
-	if err != nil {
-		return PrivacyMaskConfig{}, wrapONVIFErr("GetMasks", err)
-	}
-	maxZones := onvifMaxPrivacyZones
-	if caps := o.client.Media2Caps(ctx); caps.MaxMasks > 0 {
-		maxZones = caps.MaxMasks
-	}
-	zones := make([]PrivacyMaskZone, 0, len(masks))
 	enabled := false
 	for _, m := range masks {
 		if m.Enabled {
 			enabled = true
+			break
 		}
-		if z, ok := onvifPolygonToZone(m.Polygon); ok && m.Enabled {
+	}
+	zones := make([]PrivacyMaskZone, 0, len(masks))
+	for _, m := range masks {
+		// When privacy masks are active, surface enabled zones; when all masks are
+		// toggled off (!enabled), preserve stored mask geometry on read-back so a
+		// disable -> re-enable round-trip never discards saved rectangles.
+		if enabled && !m.Enabled {
+			continue
+		}
+		if z, ok := onvifPolygonToZone(m.Polygon); ok {
 			zones = append(zones, z)
 		}
 	}
@@ -478,7 +492,46 @@ func (o *onvifCamera) GetPrivacyMask(ctx context.Context, channel int) (PrivacyM
 		CanvasW:  onvifCanonCanvasW,
 		CanvasH:  onvifCanonCanvasH,
 		Zones:    zones,
-	}, nil
+	}
+}
+
+func (o *onvifCamera) resolveONVIFMaskLimits(ctx context.Context, ch int, cur []onvif.Mask) (maxZones int, defaultType string) {
+	maxZones = onvifMaxPrivacyZones
+	defaultType = "Color"
+	caps := o.client.Media2Caps(ctx)
+	if caps.MaxMasks > 0 {
+		maxZones = caps.MaxMasks
+	}
+	for _, m := range cur {
+		if t := strings.TrimSpace(m.Type); t != "" {
+			defaultType = t
+			break
+		}
+	}
+	if caps.MaxMasks == 0 || len(cur) == 0 {
+		if opts, oerr := o.client.GetMaskOptions(ctx, ch); oerr == nil {
+			if opts.MaxMasks > 0 {
+				maxZones = opts.MaxMasks
+			}
+			if len(cur) == 0 && len(opts.Types) > 0 {
+				defaultType = opts.Types[0]
+			}
+		}
+	}
+	return maxZones, defaultType
+}
+
+func (o *onvifCamera) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskConfig, error) {
+	ch, err := o.onvifChannel(channel)
+	if err != nil {
+		return PrivacyMaskConfig{}, err
+	}
+	masks, err := o.client.GetMasks(ctx, ch)
+	if err != nil {
+		return PrivacyMaskConfig{}, wrapONVIFErr("GetMasks", err)
+	}
+	maxZones, _ := o.resolveONVIFMaskLimits(ctx, ch, masks)
+	return onvifMasksToPrivacyConfig(masks, maxZones), nil
 }
 
 func (o *onvifCamera) SetPrivacyMask(ctx context.Context, channel int, req PrivacyMaskUpdate) (PrivacyMaskConfig, error) {
@@ -490,10 +543,7 @@ func (o *onvifCamera) SetPrivacyMask(ctx context.Context, channel int, req Priva
 	if err != nil {
 		return PrivacyMaskConfig{}, wrapONVIFErr("GetMasks", err)
 	}
-	maxZones := onvifMaxPrivacyZones
-	if caps := o.client.Media2Caps(ctx); caps.MaxMasks > 0 {
-		maxZones = caps.MaxMasks
-	}
+	maxZones, defaultType := o.resolveONVIFMaskLimits(ctx, ch, cur)
 	if req.Zones != nil {
 		if len(*req.Zones) > maxZones {
 			return PrivacyMaskConfig{}, fmt.Errorf("too many privacy mask zones (%d > max %d): %w", len(*req.Zones), maxZones, ErrInvalidParam)
@@ -509,9 +559,9 @@ func (o *onvifCamera) SetPrivacyMask(ctx context.Context, channel int, req Priva
 	if err != nil {
 		return PrivacyMaskConfig{}, wrapONVIFErr("ResolveChannel", err)
 	}
-	vscTok := topoCh.VideoSourceConfigToken
+	vscTok := strings.TrimSpace(topoCh.VideoSourceConfigToken)
 	if vscTok == "" {
-		vscTok = topoCh.VideoSourceToken
+		vscTok = strings.TrimSpace(topoCh.VideoSourceToken)
 	}
 
 	enabled := false
@@ -528,10 +578,14 @@ func (o *onvifCamera) SetPrivacyMask(ctx context.Context, channel int, req Priva
 	if req.Zones != nil {
 		target := *req.Zones
 		for i, z := range target {
+			mType := defaultType
+			if i < len(cur) && strings.TrimSpace(cur[i].Type) != "" {
+				mType = strings.TrimSpace(cur[i].Type)
+			}
 			mask := onvif.Mask{
 				ConfigurationToken: vscTok,
 				Polygon:            zoneToONVIFPolygon(z),
-				Type:               "Color",
+				Type:               mType,
 				Enabled:            enabled,
 			}
 			if i < len(cur) {
@@ -553,6 +607,12 @@ func (o *onvifCamera) SetPrivacyMask(ctx context.Context, channel int, req Priva
 	} else {
 		for _, m := range cur {
 			m.Enabled = enabled
+			if strings.TrimSpace(m.ConfigurationToken) == "" {
+				m.ConfigurationToken = vscTok
+			}
+			if strings.TrimSpace(m.Type) == "" {
+				m.Type = defaultType
+			}
 			if err := o.client.ModifyMask(ctx, m); err != nil {
 				return PrivacyMaskConfig{}, wrapONVIFErr("ModifyMask", err)
 			}

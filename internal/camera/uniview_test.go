@@ -873,8 +873,14 @@ func TestUniviewCamera_All35InterfaceAssertionsAndIPCFullSuite(t *testing.T) {
 	if err != nil || len(pm.Zones) != 1 || pm.CanvasW != 704 {
 		t.Fatalf("SetPrivacyMask: %+v err=%v", pm, err)
 	}
-	// Reject out-of-canvas privacy zone.
-	badZones := []PrivacyMaskZone{{X: 600, Y: 100, W: 200, H: 100}}
+	// Accept native 0..10000 coordinates and scale losslessly back to 704x576.
+	nativeZones := []PrivacyMaskZone{{X: 2500, Y: 2500, W: 5000, H: 5000}}
+	pmNat, err := u.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &pmEn, Zones: &nativeZones})
+	if err != nil || len(pmNat.Zones) != 1 || pmNat.Zones[0] != (PrivacyMaskZone{X: 176, Y: 144, W: 352, H: 288}) {
+		t.Fatalf("SetPrivacyMask(native 10000): %+v err=%v", pmNat, err)
+	}
+	// Reject out-of-bounds (>10000) privacy zone.
+	badZones := []PrivacyMaskZone{{X: 9000, Y: 100, W: 2000, H: 100}}
 	if _, err := u.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Zones: &badZones}); !errors.Is(err, ErrInvalidParam) {
 		t.Fatalf("expected ErrInvalidParam on out-of-bounds mask, got %v", err)
 	}
@@ -1092,4 +1098,117 @@ func TestUniviewLinkedNVRIPCIgnoresNVRChannel(t *testing.T) {
 	if got := direct.resolveChannel(0); got != 3 {
 		t.Fatalf("direct NVR sub-channel resolveChannel(0) = %d, want 3", got)
 	}
+}
+
+func TestUniviewPrivacyMask_Scaling_SlotDeletion_Toggle_And_PartialPatchRescue(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Edge scaling: 9995+5=10000 must NEVER overflow 704x576.
+	edge := univiewRectToCanon(9995, 9995, 5, 5)
+	if edge.X+edge.W > 704 || edge.Y+edge.H > 576 || edge.W < 1 || edge.H < 1 {
+		t.Fatalf("univiewRectToCanon edge overflow: %+v", edge)
+	}
+
+	// 2. Partial-patch firmware that ignores shrinking Num on PUT until explicit disabled
+	// zero-rect slots are written for removed IDs!
+	var (
+		mu       sync.Mutex
+		enabled  = true
+		putCalls int
+		slotMap  = map[int]map[string]any{
+			1: {"ID": 1, "Enabled": true, "TopLeft": map[string]any{"X": 0, "Y": 0}, "BotRight": map[string]any{"X": 2500, "Y": 2500}},
+			2: {"ID": 2, "Enabled": true, "TopLeft": map[string]any{"X": 5000, "Y": 5000}, "BotRight": map[string]any{"X": 7500, "Y": 7500}},
+		}
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/LAPI/V1.0/System/DeviceBasicInfo":
+			writeMockLAPI(w, 0, "Succeed", map[string]any{"DeviceModel": "IPC2124LE", "DeviceType": "IPC", "SerialNumber": "UNV-PM-1"})
+		case "/LAPI/V1.0/Channels/0/Media/PrivacyMask":
+			w.WriteHeader(http.StatusNotFound)
+			writeMockLAPI(w, 1003, "Not Support", nil)
+		case "/LAPI/V1.0/Channels/0/Media/Video/PrivacyMask":
+			if r.Method == http.MethodGet {
+				list := make([]map[string]any, 0, len(slotMap))
+				for id := 1; id <= 4; id++ {
+					if m, ok := slotMap[id]; ok {
+						list = append(list, m)
+					}
+				}
+				writeMockLAPI(w, 0, "Succeed", map[string]any{
+					"Enabled":   enabled,
+					"MaxZones":  4,
+					"Nums":      len(list),
+					"CoverList": list,
+				})
+				return
+			}
+			putCalls++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if en, ok := body["Enabled"].(bool); ok {
+				enabled = en
+			}
+			// Simulate ID-merge firmware: only updates IDs explicitly sent in CoverList.
+			if cl, ok := body["CoverList"].([]any); ok {
+				for _, raw := range cl {
+					if m, ok := raw.(map[string]any); ok {
+						id := int(m["ID"].(float64))
+						en, _ := m["Enabled"].(bool)
+						wVal, _ := m["Width"].(float64)
+						if !en && wVal == 0 {
+							delete(slotMap, id)
+						} else {
+							slotMap[id] = m
+						}
+					}
+				}
+			}
+			writeMockLAPI(w, 0, "Succeed", nil)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+	dev := config.Device{ID: "unv-pm", Name: "UNV PM", Vendor: config.VendorUniview, Host: u.Hostname(), Port: port, Username: unvTestUser}
+	dev.Password = unvTestCred
+	rawCam, err := openUniview(ctx, dev, 5*time.Second)
+	if err != nil {
+		t.Fatalf("openUniview: %v", err)
+	}
+	defer rawCam.Close()
+	cam := rawCam.(*univiewCamera)
+
+	// Toggle off without Zones preserves both zones on read-back!
+	enFalse := false
+	pmOff, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &enFalse})
+	if err != nil || pmOff.Enabled || len(pmOff.Zones) != 2 {
+		t.Fatalf("disable toggle must preserve 2 zones, got (%+v, %v)", pmOff, err)
+	}
+
+	// Re-enable without Zones restores both active zones!
+	enTrue := true
+	pmOn, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &enTrue})
+	if err != nil || !pmOn.Enabled || len(pmOn.Zones) != 2 {
+		t.Fatalf("re-enable toggle must restore 2 zones, got (%+v, %v)", pmOn, err)
+	}
+
+	// Shrink from 2 -> 1 while enabled: read-back rescue detects stale active slot 2
+	// and sends an explicit disabled zero-rect slot for ID 2!
+	one := []PrivacyMaskZone{{X: 0, Y: 0, W: 176, H: 144}}
+	pmOne, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &enTrue, Zones: &one})
+	if err != nil || !pmOne.Enabled || len(pmOne.Zones) != 1 || pmOne.Zones[0] != one[0] {
+		t.Fatalf("shrink 2->1 with partial-patch rescue failed: (%+v, %v)", pmOne, err)
+	}
+	mu.Lock()
+	if len(slotMap) != 1 || putCalls != 4 {
+		mu.Unlock()
+		t.Fatalf("expected 4 PUTs (off, on, shrink, rescue-clear) and 1 remaining slot (slots=%d puts=%d)", len(slotMap), putCalls)
+	}
+	mu.Unlock()
 }

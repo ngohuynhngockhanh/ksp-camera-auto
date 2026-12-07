@@ -87,9 +87,11 @@ type PrivacyRegion struct {
 
 // PrivacyMaskConfig holds TP-Link `cover` module privacy mask settings.
 type PrivacyMaskConfig struct {
-	Enabled    bool
-	MaxRegions int
-	Regions    []PrivacyRegion
+	Enabled       bool
+	MaxRegions    int
+	Regions       []PrivacyRegion
+	PrevRegionIDs []string // existing region IDs to remove when falling back to del_regions/add_regions
+	SkipRegions   bool     // when true, SetPrivacyMask toggles cover.cover.enabled only
 }
 
 // AudioConfig holds TP-Link `audio_config` (`microphone` + `speaker`) settings.
@@ -1013,7 +1015,7 @@ func (c *Client) SetOSDLines(ctx context.Context, ch0 int, lines []string, enabl
 // GetPrivacyMask reads TP-Link `cover` module privacy mask settings.
 func (c *Client) GetPrivacyMask(ctx context.Context, ch0 int) (PrivacyMaskConfig, error) {
 	raw, err := c.DSGet(ctx, "cover", c.channelParamSpec(ch0, map[string]any{
-		"name":  "cover",
+		"name":  []string{"cover"},
 		"table": []string{"region_info"},
 	}))
 	if err != nil {
@@ -1026,8 +1028,16 @@ func (c *Client) GetPrivacyMask(ctx context.Context, ch0 int) (PrivacyMaskConfig
 	out := PrivacyMaskConfig{MaxRegions: 4}
 	if cov, ok := mod["cover"].(map[string]any); ok {
 		out.Enabled = parseTPLinkBool(cov["enabled"])
+		if mx := anyToInt(cov["max_regions"]); mx > 0 {
+			out.MaxRegions = mx
+		} else if mx := anyToInt(cov["max_num"]); mx > 0 {
+			out.MaxRegions = mx
+		}
 	}
 	parseReg := func(id string, m map[string]any) {
+		if id == "" {
+			id = anyToString(m["id"])
+		}
 		r := PrivacyRegion{
 			ID:     id,
 			X:      anyToInt(m["x_coor"]),
@@ -1039,7 +1049,8 @@ func (c *Client) GetPrivacyMask(ctx context.Context, ch0 int) (PrivacyMaskConfig
 			out.Regions = append(out.Regions, r)
 		}
 	}
-	if tbl, ok := mod["region_info"].([]any); ok {
+	switch tbl := mod["region_info"].(type) {
+	case []any:
 		for i, entry := range tbl {
 			if em, ok := entry.(map[string]any); ok {
 				if _, hasW := em["width"]; hasW {
@@ -1062,19 +1073,29 @@ func (c *Client) GetPrivacyMask(ctx context.Context, ch0 int) (PrivacyMaskConfig
 				}
 			}
 		}
+	case map[string]any:
+		keys := make([]string, 0, len(tbl))
+		for k := range tbl {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if inner, ok := tbl[k].(map[string]any); ok {
+				parseReg(k, inner)
+			}
+		}
 	}
 	return out, nil
 }
 
-// SetPrivacyMask updates TP-Link `cover` enabled toggle and mask regions (0..10000).
-func (c *Client) SetPrivacyMask(ctx context.Context, ch0 int, cfg PrivacyMaskConfig) error {
-	regions := make([]map[string]any, 0, len(cfg.Regions))
-	for i, r := range cfg.Regions {
-		id := r.ID
+func formatTPLinkPrivacyRegions(regions []PrivacyRegion) []map[string]any {
+	out := make([]map[string]any, 0, len(regions))
+	for i, r := range regions {
+		id := strings.TrimSpace(r.ID)
 		if id == "" {
 			id = strconv.Itoa(i + 1)
 		}
-		regions = append(regions, map[string]any{
+		out = append(out, map[string]any{
 			"id":     id,
 			"x_coor": strconv.Itoa(r.X),
 			"y_coor": strconv.Itoa(r.Y),
@@ -1082,13 +1103,100 @@ func (c *Client) SetPrivacyMask(ctx context.Context, ch0 int, cfg PrivacyMaskCon
 			"height": strconv.Itoa(r.Height),
 		})
 	}
+	return out
+}
+
+// DeletePrivacyRegions removes privacy mask regions by ID via `method: "do"`
+// (`cover.del_regions.region_info`), used on Tapo/VIGI firmwares that manage
+// `region_info` table rows via action RPCs rather than inline `set`.
+func (c *Client) DeletePrivacyRegions(ctx context.Context, ch0 int, ids []string) error {
+	clean := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if s := strings.TrimSpace(id); s != "" {
+			clean = append(clean, s)
+		}
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	_, err := c.DSDo(ctx, "cover", c.channelParamSpec(ch0, map[string]any{
+		"del_regions": map[string]any{
+			"region_info": clean,
+		},
+	}))
+	return err
+}
+
+// AddPrivacyRegions adds privacy mask regions via `method: "do"`
+// (`cover.add_regions.region_info`) in TP-Link's 0..10000 top-left coordinate space.
+func (c *Client) AddPrivacyRegions(ctx context.Context, ch0 int, regions []PrivacyRegion) error {
+	if len(regions) == 0 {
+		return nil
+	}
+	_, err := c.DSDo(ctx, "cover", c.channelParamSpec(ch0, map[string]any{
+		"add_regions": map[string]any{
+			"region_info": formatTPLinkPrivacyRegions(regions),
+		},
+	}))
+	return err
+}
+
+// SetPrivacyMask updates TP-Link `cover` enabled toggle and mask regions (0..10000).
+// When SkipRegions is true, only `cover.cover.enabled` is written. Otherwise it
+// first attempts full-list replacement via `method: "set"` and automatically falls
+// back to `set(cover.enabled)` + `do(del_regions)` + `do(add_regions)` when
+// firmware rejects inline `region_info` writes inside `set`.
+func (c *Client) SetPrivacyMask(ctx context.Context, ch0 int, cfg PrivacyMaskConfig) error {
+	if cfg.SkipRegions {
+		_, err := c.DSSet(ctx, "cover", c.channelParamSpec(ch0, map[string]any{
+			"cover": map[string]any{
+				"enabled": formatTPLinkOnOff(cfg.Enabled),
+			},
+		}))
+		return err
+	}
+	regions := formatTPLinkPrivacyRegions(cfg.Regions)
 	_, err := c.DSSet(ctx, "cover", c.channelParamSpec(ch0, map[string]any{
 		"cover": map[string]any{
 			"enabled": formatTPLinkOnOff(cfg.Enabled),
 		},
 		"region_info": regions,
 	}))
-	return err
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrAuthFailed) || errors.Is(err, ErrAccountLocked) || errors.Is(err, ErrAuthorityDenied) {
+		return err
+	}
+	// Fallback for Tapo/VIGI firmwares that require `do` del_regions / add_regions.
+	if _, serr := c.DSSet(ctx, "cover", c.channelParamSpec(ch0, map[string]any{
+		"cover": map[string]any{
+			"enabled": formatTPLinkOnOff(cfg.Enabled),
+		},
+	})); serr != nil {
+		return err
+	}
+	delIDs := cfg.PrevRegionIDs
+	if len(delIDs) == 0 {
+		if cur, gerr := c.GetPrivacyMask(ctx, ch0); gerr == nil {
+			for _, r := range cur.Regions {
+				if r.ID != "" {
+					delIDs = append(delIDs, r.ID)
+				}
+			}
+		}
+	}
+	if len(delIDs) > 0 {
+		if derr := c.DeletePrivacyRegions(ctx, ch0, delIDs); derr != nil {
+			return derr
+		}
+	}
+	if len(cfg.Regions) > 0 {
+		if aerr := c.AddPrivacyRegions(ctx, ch0, cfg.Regions); aerr != nil {
+			return aerr
+		}
+	}
+	return nil
 }
 
 // GetLensMask reads Tapo/VIGI privacy shutter state (`lens_mask.lens_mask_info`).

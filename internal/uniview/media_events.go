@@ -1308,59 +1308,196 @@ type PrivacyMaskArea struct {
 	Height  int // 0..10000
 }
 
-// PrivacyMaskConfig maps GET/PUT /LAPI/V1.0/Channels/<id>/Media/PrivacyMask.
+// PrivacyMaskConfig maps GET/PUT /LAPI/V1.0/Channels/<id>/Media/PrivacyMask
+// (with automatic fallback to /Media/Video/PrivacyMask and /Media/Cover).
 type PrivacyMaskConfig struct {
-	Enabled  bool
-	MaxZones int
-	Areas    []PrivacyMaskArea
+	Enabled      bool
+	MaxZones     int
+	Areas        []PrivacyMaskArea
+	EndpointPath string // discovered suffix: "/Media/PrivacyMask" | "/Media/Video/PrivacyMask" | "/Media/Cover"
+	ListKey      string // detected JSON array key: "MaskAreaList" | "CoverList" | "AreaList"
+	NumKey       string // detected count key: "Num" | "Nums"
+	CornerKey    string // detected bottom-right key: "BottomRight" | "BotRight"
+	Nested       bool   // true when firmware wraps payload inside {"PrivacyMask": {...}}
+	FixedSlots   bool   // true when firmware returns fixed slots with disabled/zero placeholders
+}
+
+var univiewPrivacyMaskPaths = []string{
+	"/Media/PrivacyMask",
+	"/Media/Video/PrivacyMask",
+	"/Media/Cover",
+}
+
+func (c *Client) cachedPrivacyMaskPath() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.privacyMaskPath
+}
+
+func (c *Client) setCachedPrivacyMaskPath(p string) {
+	c.mu.Lock()
+	c.privacyMaskPath = p
+	c.mu.Unlock()
 }
 
 func (c *Client) GetPrivacyMask(ctx context.Context, ch0 int) (PrivacyMaskConfig, error) {
+	var paths []string
+	if cached := c.cachedPrivacyMaskPath(); cached != "" {
+		paths = []string{cached}
+	} else {
+		paths = univiewPrivacyMaskPaths
+	}
+	var rawData json.RawMessage
+	var usedPath string
+	var lastErr error
+	for _, p := range paths {
+		var tmp json.RawMessage
+		if _, err := c.doChannelJSON(ctx, http.MethodGet, ch0, p, nil, &tmp); err != nil {
+			lastErr = err
+			if errors.Is(err, ErrUnsupported) {
+				continue
+			}
+			return PrivacyMaskConfig{}, err
+		}
+		rawData = tmp
+		usedPath = p
+		c.setCachedPrivacyMaskPath(p)
+		break
+	}
+	if usedPath == "" {
+		return PrivacyMaskConfig{}, lastErr
+	}
+
+	nested := false
+	innerData := rawData
+	var topMap map[string]json.RawMessage
+	if err := json.Unmarshal(rawData, &topMap); err == nil {
+		if sub, ok := topMap["PrivacyMask"]; ok && len(bytes.TrimSpace(sub)) > 0 {
+			nested = true
+			innerData = sub
+			_ = json.Unmarshal(innerData, &topMap)
+		}
+	}
+
+	type rawCorner struct {
+		X FlexInt `json:"X"`
+		Y FlexInt `json:"Y"`
+	}
+	type rawArea struct {
+		ID          FlexInt    `json:"ID"`
+		Index       FlexInt    `json:"Index"`
+		Enabled     *FlexBool  `json:"Enabled"`
+		Enable      *FlexBool  `json:"Enable"`
+		X           FlexInt    `json:"X"`
+		StartX      FlexInt    `json:"StartX"`
+		Y           FlexInt    `json:"Y"`
+		StartY      FlexInt    `json:"StartY"`
+		Width       FlexInt    `json:"Width"`
+		Height      FlexInt    `json:"Height"`
+		TopLeft     *rawCorner `json:"TopLeft"`
+		BottomRight *rawCorner `json:"BottomRight"`
+		BotRight    *rawCorner `json:"BotRight"`
+	}
 	var raw struct {
 		Enabled      *FlexBool `json:"Enabled"`
+		Enable       *FlexBool `json:"Enable"`
 		MaxZones     FlexInt   `json:"MaxZones"`
-		MaskAreaList []struct {
-			ID      FlexInt   `json:"ID"`
-			Enabled *FlexBool `json:"Enabled"`
-			X       FlexInt   `json:"X"`
-			Y       FlexInt   `json:"Y"`
-			Width   FlexInt   `json:"Width"`
-			Height  FlexInt   `json:"Height"`
-			TopLeft *struct {
-				X FlexInt `json:"X"`
-				Y FlexInt `json:"Y"`
-			} `json:"TopLeft"`
-			BottomRight *struct {
-				X FlexInt `json:"X"`
-				Y FlexInt `json:"Y"`
-			} `json:"BottomRight"`
-		} `json:"MaskAreaList"`
+		MaxNum       FlexInt   `json:"MaxNum"`
+		MaxCount     FlexInt   `json:"MaxCount"`
+		Num          *FlexInt  `json:"Num"`
+		Nums         *FlexInt  `json:"Nums"`
+		MaskAreaList []rawArea `json:"MaskAreaList"`
+		CoverList    []rawArea `json:"CoverList"`
+		AreaList     []rawArea `json:"AreaList"`
+		RegionList   []rawArea `json:"RegionList"`
 	}
-	if _, err := c.doChannelJSON(ctx, http.MethodGet, ch0, "/Media/PrivacyMask", nil, &raw); err != nil {
-		return PrivacyMaskConfig{}, err
+	if len(bytes.TrimSpace(innerData)) > 0 {
+		if err := json.Unmarshal(innerData, &raw); err != nil {
+			return PrivacyMaskConfig{}, fmt.Errorf("uniview GetPrivacyMask decode: %w", err)
+		}
 	}
+
 	maxZ := int(raw.MaxZones)
+	if maxZ <= 0 {
+		maxZ = int(raw.MaxNum)
+	}
+	if maxZ <= 0 {
+		maxZ = int(raw.MaxCount)
+	}
 	if maxZ <= 0 {
 		maxZ = 4
 	}
-	areas := make([]PrivacyMaskArea, 0, len(raw.MaskAreaList))
+
+	listKey := "MaskAreaList"
+	rawList := raw.MaskAreaList
+	switch {
+	case len(raw.MaskAreaList) > 0:
+		listKey = "MaskAreaList"
+		rawList = raw.MaskAreaList
+	case len(raw.CoverList) > 0:
+		listKey = "CoverList"
+		rawList = raw.CoverList
+	case len(raw.AreaList) > 0:
+		listKey = "AreaList"
+		rawList = raw.AreaList
+	case len(raw.RegionList) > 0:
+		listKey = "RegionList"
+		rawList = raw.RegionList
+	default:
+		if _, ok := topMap["CoverList"]; ok {
+			listKey = "CoverList"
+		} else if _, ok := topMap["AreaList"]; ok {
+			listKey = "AreaList"
+		} else if _, ok := topMap["RegionList"]; ok {
+			listKey = "RegionList"
+		}
+	}
+
+	numKey := "Num"
+	if raw.Nums != nil && raw.Num == nil {
+		numKey = "Nums"
+	} else if _, ok := topMap["Nums"]; ok {
+		if _, ok2 := topMap["Num"]; !ok2 {
+			numKey = "Nums"
+		}
+	}
+
+	cornerKey := "BottomRight"
+	areas := make([]PrivacyMaskArea, 0, len(rawList))
 	anyEn := false
-	for i, a := range raw.MaskAreaList {
+	fixedSlots := false
+	for i, a := range rawList {
 		x, y, w, h := int(a.X), int(a.Y), int(a.Width), int(a.Height)
-		if a.TopLeft != nil && a.BottomRight != nil {
+		if x == 0 && int(a.StartX) != 0 {
+			x = int(a.StartX)
+		}
+		if y == 0 && int(a.StartY) != 0 {
+			y = int(a.StartY)
+		}
+		br := a.BottomRight
+		if br == nil && a.BotRight != nil {
+			br = a.BotRight
+			cornerKey = "BotRight"
+		}
+		if a.TopLeft != nil && br != nil {
 			x = int(a.TopLeft.X)
 			y = int(a.TopLeft.Y)
-			w = int(a.BottomRight.X) - x
-			h = int(a.BottomRight.Y) - y
+			w = int(br.X) - x
+			h = int(br.Y) - y
 		}
 		en := true
 		if a.Enabled != nil {
 			en = bool(*a.Enabled)
+		} else if a.Enable != nil {
+			en = bool(*a.Enable)
 		}
 		if en && w > 0 && h > 0 {
 			anyEn = true
 		}
 		id := int(a.ID)
+		if id == 0 {
+			id = int(a.Index)
+		}
 		if id == 0 {
 			id = i + 1
 		}
@@ -1373,25 +1510,60 @@ func (c *Client) GetPrivacyMask(ctx context.Context, ch0 int) (PrivacyMaskConfig
 			Height:  h,
 		})
 	}
+
 	enabled := anyEn
 	if raw.Enabled != nil {
 		enabled = bool(*raw.Enabled)
+	} else if raw.Enable != nil {
+		enabled = bool(*raw.Enable)
+	}
+	for _, a := range areas {
+		if a.Width <= 0 || a.Height <= 0 || (enabled && !a.Enabled) {
+			fixedSlots = true
+			break
+		}
 	}
 	return PrivacyMaskConfig{
-		Enabled:  enabled,
-		MaxZones: maxZ,
-		Areas:    areas,
+		Enabled:      enabled,
+		MaxZones:     maxZ,
+		Areas:        areas,
+		EndpointPath: usedPath,
+		ListKey:      listKey,
+		NumKey:       numKey,
+		CornerKey:    cornerKey,
+		Nested:       nested,
+		FixedSlots:   fixedSlots,
 	}, nil
 }
 
 func (c *Client) SetPrivacyMask(ctx context.Context, ch0 int, cfg PrivacyMaskConfig) error {
+	endpoint := strings.TrimSpace(cfg.EndpointPath)
+	if endpoint == "" {
+		endpoint = c.cachedPrivacyMaskPath()
+	}
+	if endpoint == "" {
+		endpoint = "/Media/PrivacyMask"
+	}
+	listKey := strings.TrimSpace(cfg.ListKey)
+	if listKey == "" {
+		listKey = "MaskAreaList"
+	}
+	numKey := strings.TrimSpace(cfg.NumKey)
+	if numKey == "" {
+		numKey = "Num"
+	}
+	cornerKey := strings.TrimSpace(cfg.CornerKey)
+	if cornerKey == "" {
+		cornerKey = "BottomRight"
+	}
+
 	list := make([]map[string]any, 0, len(cfg.Areas))
 	for i, a := range cfg.Areas {
 		id := a.ID
 		if id <= 0 {
 			id = i + 1
 		}
-		list = append(list, map[string]any{
+		item := map[string]any{
 			"ID":      id,
 			"Enabled": a.Enabled,
 			"X":       a.X,
@@ -1402,18 +1574,23 @@ func (c *Client) SetPrivacyMask(ctx context.Context, ch0 int, cfg PrivacyMaskCon
 				"X": a.X,
 				"Y": a.Y,
 			},
-			"BottomRight": map[string]any{
+			cornerKey: map[string]any{
 				"X": a.X + a.Width,
 				"Y": a.Y + a.Height,
 			},
-		})
+		}
+		list = append(list, item)
 	}
-	payload := map[string]any{
-		"Enabled":      cfg.Enabled,
-		"Num":          len(list),
-		"MaskAreaList": list,
+	body := map[string]any{
+		"Enabled": cfg.Enabled,
+		numKey:    len(list),
+		listKey:   list,
 	}
-	_, err := c.doChannelJSON(ctx, http.MethodPut, ch0, "/Media/PrivacyMask", payload, nil)
+	var payload any = body
+	if cfg.Nested {
+		payload = map[string]any{"PrivacyMask": body}
+	}
+	_, err := c.doChannelJSON(ctx, http.MethodPut, ch0, endpoint, payload, nil)
 	return err
 }
 

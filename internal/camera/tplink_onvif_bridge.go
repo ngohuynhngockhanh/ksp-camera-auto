@@ -16,7 +16,10 @@ func init() {
 	tplink.RegisterONVIFBackendFactory(newSharedTPLinkONVIFBackend)
 }
 
-var _ tplink.ONVIFBackend = (*tplinkONVIFBridge)(nil)
+var (
+	_ tplink.ONVIFBackend     = (*tplinkONVIFBridge)(nil)
+	_ tplink.ONVIFMaskBackend = (*tplinkONVIFBridge)(nil)
+)
 
 // tplinkONVIFBridge plugs the full pure-Go *onvif.Client into TP-Link's Plane 2
 // ONVIF fallback (RegisterONVIFBackendFactory) with zero package import cycle.
@@ -667,4 +670,83 @@ func (b *tplinkONVIFBridge) GetRemoteDevices(ctx context.Context) ([]dahua.Remot
 		})
 	}
 	return out, nil
+}
+
+func (b *tplinkONVIFBridge) GetMaskCapabilities(ctx context.Context, channel int) tplink.ONVIFMaskCapabilities {
+	caps := b.client.Media2Caps(ctx)
+	out := tplink.ONVIFMaskCapabilities{
+		Supported: caps.Supported && caps.Mask,
+		MaxMasks:  caps.MaxMasks,
+	}
+	if out.Supported || (caps.Supported && !caps.MaskKnown) {
+		if opts, err := b.client.GetMaskOptions(ctx, channel); err == nil {
+			out.Supported = true
+			if opts.MaxMasks > 0 {
+				out.MaxMasks = opts.MaxMasks
+			}
+			out.Types = append([]string(nil), opts.Types...)
+		}
+	}
+	return out
+}
+
+func (b *tplinkONVIFBridge) ResolveVideoSourceConfigToken(ctx context.Context, channel int) (string, error) {
+	ch, err := b.client.ResolveChannel(ctx, channel)
+	if err != nil {
+		return "", mapONVIFToTPLinkErr(err)
+	}
+	tok := strings.TrimSpace(ch.VideoSourceConfigToken)
+	if tok == "" {
+		tok = strings.TrimSpace(ch.VideoSourceToken)
+	}
+	return tok, nil
+}
+
+func (b *tplinkONVIFBridge) GetMasks(ctx context.Context, channel int) ([]tplink.ONVIFMask, error) {
+	masks, err := b.client.GetMasks(ctx, channel)
+	if err != nil {
+		return nil, mapONVIFToTPLinkErr(err)
+	}
+	out := make([]tplink.ONVIFMask, 0, len(masks))
+	for _, m := range masks {
+		pts := make([]tplink.ONVIFMaskPoint, 0, len(m.Polygon))
+		for _, pt := range m.Polygon {
+			pts = append(pts, tplink.ONVIFMaskPoint{X: pt.X, Y: pt.Y})
+		}
+		out = append(out, tplink.ONVIFMask{
+			Token:              m.Token,
+			ConfigurationToken: m.ConfigurationToken,
+			Polygon:            pts,
+			Type:               m.Type,
+			Enabled:            m.Enabled,
+		})
+	}
+	return out, nil
+}
+
+func tplinkMaskToONVIF(m tplink.ONVIFMask) onvif.Mask {
+	pts := make([]onvif.Point, 0, len(m.Polygon))
+	for _, pt := range m.Polygon {
+		pts = append(pts, onvif.Point{X: pt.X, Y: pt.Y})
+	}
+	return onvif.Mask{
+		Token:              m.Token,
+		ConfigurationToken: m.ConfigurationToken,
+		Polygon:            pts,
+		Type:               m.Type,
+		Enabled:            m.Enabled,
+	}
+}
+
+func (b *tplinkONVIFBridge) CreateMask(ctx context.Context, mask tplink.ONVIFMask) (string, error) {
+	tok, err := b.client.CreateMask(ctx, tplinkMaskToONVIF(mask))
+	return tok, mapONVIFToTPLinkErr(err)
+}
+
+func (b *tplinkONVIFBridge) ModifyMask(ctx context.Context, mask tplink.ONVIFMask) error {
+	return mapONVIFToTPLinkErr(b.client.ModifyMask(ctx, tplinkMaskToONVIF(mask)))
+}
+
+func (b *tplinkONVIFBridge) DeleteMask(ctx context.Context, token string) error {
+	return mapONVIFToTPLinkErr(b.client.DeleteMask(ctx, token))
 }

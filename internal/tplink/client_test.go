@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -521,5 +522,135 @@ func TestVIGINVRChmngAndSafetyInvariants(t *testing.T) {
 	// Verify error messages NEVER leak raw stok token.
 	if sanitized := sanitizeStokText("POST https://1.2.3.4/stok="+clientTestTokenV3+"/ds: EOF", clientTestTokenV3); strings.Contains(sanitized, clientTestTokenV3) {
 		t.Fatalf("stok leaked in sanitized error: %s", sanitized)
+	}
+}
+
+func TestTPLinkPrivacyMask_DelAddRegionsFallback_And_MapTable(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		enabled        = "on"
+		regions        = map[string]map[string]any{"region_info_1": {"x_coor": "1000", "y_coor": "2000", "width": "3000", "height": "2500"}}
+		delCalls       int
+		addCalls       int
+		lastDelIDs     []string
+		toggleOnlySets int
+	)
+
+	srv, _ := newMockTapoV3Server(t, func(req map[string]any) map[string]any {
+		method, _ := req["method"].(string)
+		cov, _ := req["cover"].(map[string]any)
+		if cov == nil {
+			return map[string]any{"error_code": 0}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch method {
+		case "get":
+			// Return map-style region_info table and max_regions=4.
+			copyMap := make(map[string]any, len(regions))
+			for k, v := range regions {
+				copyMap[k] = v
+			}
+			return map[string]any{
+				"error_code": 0,
+				"cover": map[string]any{
+					"cover":       map[string]any{"enabled": enabled, "max_regions": "4"},
+					"region_info": copyMap,
+				},
+			}
+		case "set":
+			// Reject inline region_info in set (like Tapo/VIGI firmwares requiring do del_regions/add_regions).
+			if _, hasRegs := cov["region_info"]; hasRegs {
+				return map[string]any{"error_code": -40209}
+			}
+			if c, ok := cov["cover"].(map[string]any); ok {
+				if en, ok := c["enabled"].(string); ok {
+					enabled = en
+					toggleOnlySets++
+				}
+			}
+			return map[string]any{"error_code": 0}
+		case "do":
+			if dr, ok := cov["del_regions"].(map[string]any); ok {
+				delCalls++
+				if ids, ok := dr["region_info"].([]any); ok {
+					lastDelIDs = nil
+					for _, rawID := range ids {
+						s := anyToString(rawID)
+						lastDelIDs = append(lastDelIDs, s)
+						delete(regions, s)
+					}
+				}
+				return map[string]any{"error_code": 0}
+			}
+			if ar, ok := cov["add_regions"].(map[string]any); ok {
+				addCalls++
+				if list, ok := ar["region_info"].([]any); ok {
+					for i, raw := range list {
+						if rm, ok := raw.(map[string]any); ok {
+							id := anyToString(rm["id"])
+							if id == "" {
+								id = fmt.Sprintf("region_info_%d", i+1)
+							}
+							regions[id] = rm
+						}
+					}
+				}
+				return map[string]any{"error_code": 0}
+			}
+		}
+		return map[string]any{"error_code": 0}
+	})
+
+	host, port := parseServerHostPort(t, srv)
+	cl := New(host, port, clientTestUser, clientTestCred, 5*time.Second)
+	t.Cleanup(func() { _ = cl.Close() })
+	ctx := context.Background()
+
+	// 1. GET decodes map-style region_info table.
+	pm, err := cl.GetPrivacyMask(ctx, 0)
+	if err != nil || !pm.Enabled || pm.MaxRegions != 4 || len(pm.Regions) != 1 || pm.Regions[0].ID != "region_info_1" || pm.Regions[0].Width != 3000 {
+		t.Fatalf("GetPrivacyMask(map) = (%+v, %v)", pm, err)
+	}
+
+	// 2. Toggle-only SkipRegions writes cover.enabled without touching regions.
+	if err := cl.SetPrivacyMask(ctx, 0, PrivacyMaskConfig{Enabled: false, SkipRegions: true}); err != nil {
+		t.Fatalf("SetPrivacyMask(SkipRegions): %v", err)
+	}
+	pmOff, err := cl.GetPrivacyMask(ctx, 0)
+	if err != nil || pmOff.Enabled || len(pmOff.Regions) != 1 {
+		t.Fatalf("expected disabled with 1 preserved region, got %+v err=%v", pmOff, err)
+	}
+
+	// 3. Full region update falls back to set(enabled) + do(del_regions) + do(add_regions).
+	err = cl.SetPrivacyMask(ctx, 0, PrivacyMaskConfig{
+		Enabled:       true,
+		PrevRegionIDs: []string{"region_info_1"},
+		Regions: []PrivacyRegion{
+			{ID: "1", X: 500, Y: 600, Width: 2000, Height: 1500},
+			{ID: "2", X: 5000, Y: 5000, Width: 2500, Height: 2000},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SetPrivacyMask(fallback del/add): %v", err)
+	}
+	pm2, err := cl.GetPrivacyMask(ctx, 0)
+	if err != nil || !pm2.Enabled || len(pm2.Regions) != 2 {
+		t.Fatalf("GetPrivacyMask after del/add = (%+v, %v)", pm2, err)
+	}
+	mu.Lock()
+	dc, ac, delIDs, tog := delCalls, addCalls, append([]string(nil), lastDelIDs...), toggleOnlySets
+	mu.Unlock()
+	if dc != 1 || ac != 1 || len(delIDs) != 1 || delIDs[0] != "region_info_1" || tog < 2 {
+		t.Fatalf("unexpected fallback counters: del=%d add=%d delIDs=%v tog=%d", dc, ac, delIDs, tog)
+	}
+
+	// 4. Clearing all regions runs del_regions with 0 add_regions.
+	if err := cl.SetPrivacyMask(ctx, 0, PrivacyMaskConfig{Enabled: false, PrevRegionIDs: []string{"1", "2"}, Regions: nil}); err != nil {
+		t.Fatalf("SetPrivacyMask(clear): %v", err)
+	}
+	pmCleared, err := cl.GetPrivacyMask(ctx, 0)
+	if err != nil || pmCleared.Enabled || len(pmCleared.Regions) != 0 {
+		t.Fatalf("GetPrivacyMask after clear = (%+v, %v)", pmCleared, err)
 	}
 }

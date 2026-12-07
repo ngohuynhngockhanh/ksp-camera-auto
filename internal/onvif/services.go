@@ -192,11 +192,51 @@ func (c *Client) ServiceXAddr(ctx context.Context, namespace string) (string, bo
 }
 
 // Media2Caps returns parsed Media2 capability flags discovered from GetServices.
+// When GetServices advertises Media2 without inline Capabilities (MaskKnown=false),
+// it performs a single cached best-effort tr2:GetServiceCapabilities query.
 func (c *Client) Media2Caps(ctx context.Context) Media2Capabilities {
 	_ = c.EnsureServices(ctx)
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.media2Caps
+	caps := c.media2Caps
+	needProbe := caps.Supported && !caps.MaskKnown && !c.media2CapsProbed
+	c.mu.Unlock()
+
+	if needProbe {
+		data, err := c.callService(ctx, NSMedia2, `<tr2:GetServiceCapabilities/>`, false, false)
+		if err != nil && (c.username != "" || c.secret != "") {
+			data, err = c.callService(ctx, NSMedia2, `<tr2:GetServiceCapabilities/>`, true, false)
+		}
+		c.mu.Lock()
+		c.media2CapsProbed = true
+		if err == nil && len(data) > 0 {
+			probed := parseMedia2Capabilities(string(data))
+			if probed.MaskKnown {
+				c.media2Caps.Mask = probed.Mask
+				c.media2Caps.MaskKnown = true
+			}
+			if probed.MaxMasks > 0 && c.media2Caps.MaxMasks == 0 {
+				c.media2Caps.MaxMasks = probed.MaxMasks
+			}
+			if probed.OSD {
+				c.media2Caps.OSD = true
+			}
+			if probed.SnapshotUri {
+				c.media2Caps.SnapshotUri = true
+			}
+			if probed.Rotation {
+				c.media2Caps.Rotation = true
+			}
+			if probed.MaxProfiles > 0 && c.media2Caps.MaxProfiles == 0 {
+				c.media2Caps.MaxProfiles = probed.MaxProfiles
+			}
+			if probed.VideoSourceMod {
+				c.media2Caps.VideoSourceMod = true
+			}
+		}
+		caps = c.media2Caps
+		c.mu.Unlock()
+	}
+	return caps
 }
 
 // EnsureServices lazily runs GetServices (with GetCapabilities fallback) once
@@ -371,6 +411,11 @@ func parseMedia2Capabilities(rawCaps string) Media2Capabilities {
 			case "mask":
 				caps.Mask = strings.EqualFold(val, "true") || val == "1"
 				caps.MaskKnown = true
+			case "sourcemask":
+				if !caps.MaskKnown {
+					caps.Mask = strings.EqualFold(val, "true") || val == "1"
+					caps.MaskKnown = true
+				}
 			case "maxmasks", "maximumnumberofmasks":
 				if n, err := strconv.Atoi(val); err == nil && n > 0 {
 					caps.MaxMasks = n

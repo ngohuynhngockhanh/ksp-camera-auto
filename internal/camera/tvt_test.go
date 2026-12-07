@@ -7,9 +7,11 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1736,4 +1738,238 @@ func TestTVTLinkedNVRIPCIgnoresNVRChannel(t *testing.T) {
 	if got := direct.resolveChannel(0); got != 3 {
 		t.Fatalf("direct NVR sub-channel resolveChannel(0) = %d, want 3", got)
 	}
+}
+
+func TestTVTPrivacyMask_Scale10000_640x480_ColorPreserve_Toggle_And_ONVIFPlane2(t *testing.T) {
+	ctx := context.Background()
+
+	// --- Subtest 1: XML 0..10000 canvas, edge rounding, color preservation, toggle & shrink ---
+	t.Run("XML_10000_ColorPreserve_Toggle_Shrink", func(t *testing.T) {
+		var (
+			mu    sync.Mutex
+			zones = []tvt.PrivacyMaskZoneXML{
+				{Index: 1, Switch: true, X: 9995, Y: 9995, Width: 5, Height: 5, Color: "gray"},
+				{Index: 2, Switch: true, X: 1000, Y: 2000, Width: 3000, Height: 2500, Color: "white"},
+				{Index: 3, Switch: false, Color: "black"},
+				{Index: 4, Switch: false, Color: "black"},
+			}
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			defer mu.Unlock()
+			switch r.URL.Path {
+			case "/reqLogin":
+				writeTVTNVMSOK(w, `<content><nonce>n10k</nonce><sessionId>{SID-10K}</sessionId><token>t10k</token></content>`)
+			case "/doLogin":
+				writeTVTNVMSOK(w, `<content><securityVer>1</securityVer></content>`)
+			case "/queryDevList":
+				writeTVTNVMSOK(w, `<content><item id="{GUID-10K}"><chlIndex>1</chlIndex><name>Cam1</name></item></content>`)
+			case "/queryPrivacyMask":
+				var b strings.Builder
+				b.WriteString(`<content><chl id="{GUID-10K}"><privacyMask type="list" count="4" maxCount="4"><itemType><rectangle><X max="10000"/><Y max="10000"/><width max="10000"/><height max="10000"/></rectangle></itemType>`)
+				for _, z := range zones {
+					fmt.Fprintf(&b, `<item id="%d"><switch>%t</switch><rectangle><X>%d</X><Y>%d</Y><width>%d</width><height>%d</height></rectangle><color>%s</color></item>`,
+						z.Index, z.Switch, z.X, z.Y, z.Width, z.Height, z.Color)
+				}
+				b.WriteString(`</privacyMask></chl></content>`)
+				writeTVTNVMSOK(w, b.String())
+			case "/editPrivacyMask":
+				var env struct {
+					Content struct {
+						Chl struct {
+							PM struct {
+								Items []struct {
+									ID        int    `xml:"id,attr"`
+									Switch    string `xml:"switch"`
+									Color     string `xml:"color"`
+									Rectangle struct {
+										X      int `xml:"X"`
+										Y      int `xml:"Y"`
+										Width  int `xml:"width"`
+										Height int `xml:"height"`
+									} `xml:"rectangle"`
+								} `xml:"item"`
+							} `xml:"privacyMask"`
+						} `xml:"chl"`
+					} `xml:"content"`
+				}
+				_ = xml.Unmarshal(raw, &env)
+				zones = nil
+				for _, it := range env.Content.Chl.PM.Items {
+					zones = append(zones, tvt.PrivacyMaskZoneXML{
+						Index:  it.ID,
+						Switch: it.Switch == "true",
+						X:      it.Rectangle.X,
+						Y:      it.Rectangle.Y,
+						Width:  it.Rectangle.Width,
+						Height: it.Rectangle.Height,
+						Color:  it.Color,
+					})
+				}
+				writeTVTNVMSOK(w, `<content/>`)
+			case "/doLogout":
+				writeTVTNVMSOK(w, `<content/>`)
+			default:
+				writeTVTNVMSOK(w, `<content/>`)
+			}
+		}))
+		defer srv.Close()
+
+		cam := openTVTTestCam(t, srv, tvtTestFixtureAdminUser, tvtTestFixtureCred)
+		pm, err := cam.GetPrivacyMask(ctx, 0)
+		if err != nil || !pm.Enabled || len(pm.Zones) != 2 {
+			t.Fatalf("GetPrivacyMask(10000) = (%+v, %v)", pm, err)
+		}
+		// Edge box 9995+5=10000 must NEVER overflow 704x576!
+		if pm.Zones[0].X+pm.Zones[0].W > 704 || pm.Zones[0].Y+pm.Zones[0].H > 576 || pm.Zones[0].W < 1 || pm.Zones[0].H < 1 {
+			t.Fatalf("edge box overflowed 704x576: %+v", pm.Zones[0])
+		}
+
+		// Disable toggle without Zones must preserve both zones on read-back!
+		enFalse := false
+		pmOff, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &enFalse})
+		if err != nil || pmOff.Enabled || len(pmOff.Zones) != 2 {
+			t.Fatalf("disable toggle lost zones: (%+v, %v)", pmOff, err)
+		}
+
+		// Save 1 canonical 704x576 zone + enable: scales to 0..10000, preserves "gray", pads 4 slots!
+		enTrue := true
+		one := []PrivacyMaskZone{{X: 176, Y: 144, W: 352, H: 288}}
+		pmOne, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &enTrue, Zones: &one})
+		if err != nil || !pmOne.Enabled || len(pmOne.Zones) != 1 || pmOne.Zones[0] != one[0] {
+			t.Fatalf("SetPrivacyMask(704->10000->704) = (%+v, %v)", pmOne, err)
+		}
+		mu.Lock()
+		if len(zones) != 4 || zones[0].X != 2500 || zones[0].Y != 2500 || zones[0].Width != 5000 || zones[0].Height != 5000 || zones[0].Color != "gray" || zones[1].Switch || zones[1].Width != 0 {
+			mu.Unlock()
+			t.Fatalf("unexpected wire XML zones: %+v", zones)
+		}
+		mu.Unlock()
+
+		// Native 0..10000 input passes through cleanly and reads back scaled to 704x576.
+		nat := []PrivacyMaskZone{{X: 2500, Y: 2500, W: 5000, H: 5000}}
+		pmNat, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &enTrue, Zones: &nat})
+		if err != nil || len(pmNat.Zones) != 1 || pmNat.Zones[0] != (PrivacyMaskZone{X: 176, Y: 144, W: 352, H: 288}) {
+			t.Fatalf("SetPrivacyMask(native 10000) = (%+v, %v)", pmNat, err)
+		}
+		bad := []PrivacyMaskZone{{X: 9000, Y: 0, W: 2000, H: 1000}}
+		if _, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Zones: &bad}); !errors.Is(err, ErrInvalidParam) {
+			t.Fatalf("expected ErrInvalidParam on >10000 zone, got %v", err)
+		}
+	})
+
+	// --- Subtest 2: Plane 2 ONVIF Media2 fallback when TVT device advertises Mask="true" ---
+	t.Run("ONVIF_Plane2_MaskTrue_YAxis", func(t *testing.T) {
+		type wireMask struct {
+			tok, cfg, typ string
+			en            bool
+			pts           []tvt.ONVIFMaskPoint
+		}
+		var (
+			mu    sync.Mutex
+			masks []wireMask
+			seq   = 1
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			txt := string(raw)
+			mu.Lock()
+			defer mu.Unlock()
+			switch r.URL.Path {
+			case "/reqLogin":
+				writeTVTNVMSOK(w, `<content><nonce>n-onvif</nonce><sessionId>{SID-O}</sessionId><token>to</token></content>`)
+			case "/doLogin":
+				writeTVTNVMSFail(w, "536870953") // force Plane 2 ONVIF-only!
+			case "/onvif/device_service":
+				switch {
+				case strings.Contains(txt, "GetServices"):
+					w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tds:GetServicesResponse>` +
+						`<tds:Service><tds:Namespace>http://www.onvif.org/ver20/media/wsdl</tds:Namespace><tds:XAddr>http://192.168.1.253/onvif/Media2</tds:XAddr><tds:Capabilities><tr2:Capabilities Mask="true" MaxMasks="4"/></tds:Capabilities></tds:Service>` +
+						`</tds:GetServicesResponse></s:Body></s:Envelope>`))
+				case strings.Contains(txt, "GetDeviceInformation"):
+					w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tds:GetDeviceInformationResponse><tds:Manufacturer>TVT</tds:Manufacturer><tds:Model>TD-9442S4</tds:Model><tds:SerialNumber>SN-TVT-PM</tds:SerialNumber></tds:GetDeviceInformationResponse></s:Body></s:Envelope>`))
+				default:
+					w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body/></s:Envelope>`))
+				}
+			case "/onvif/Media2":
+				switch {
+				case strings.Contains(txt, "GetOSDs"):
+					w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tr2:GetOSDsResponse><tr2:OSDs token="osd1"><tt:VideoSourceConfigurationToken>vsc_1</tt:VideoSourceConfigurationToken><tt:TextString><tt:Type>Plain</tt:Type><tt:PlainText>Cam1</tt:PlainText></tt:TextString></tr2:OSDs></tr2:GetOSDsResponse></s:Body></s:Envelope>`))
+				case strings.Contains(txt, "GetMasks"):
+					var b strings.Builder
+					b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tr2:GetMasksResponse>`)
+					for _, m := range masks {
+						fmt.Fprintf(&b, `<tr2:Masks token="%s"><tr2:ConfigurationToken>%s</tr2:ConfigurationToken><tr2:Polygon>`, m.tok, m.cfg)
+						for _, p := range m.pts {
+							fmt.Fprintf(&b, `<tt:Point x="%v" y="%v"/>`, p.X, p.Y)
+						}
+						fmt.Fprintf(&b, `</tr2:Polygon><tr2:Type>%s</tr2:Type><tr2:Enabled>%t</tr2:Enabled></tr2:Masks>`, m.typ, m.en)
+					}
+					b.WriteString(`</tr2:GetMasksResponse></s:Body></s:Envelope>`)
+					w.Write([]byte(b.String()))
+				case strings.Contains(txt, "CreateMask"):
+					var env struct {
+						Body struct {
+							Create struct {
+								Mask struct {
+									Cfg     string `xml:"ConfigurationToken"`
+									Type    string `xml:"Type"`
+									Enabled bool   `xml:"Enabled"`
+									Poly    struct {
+										Pts []struct {
+											X float64 `xml:"x,attr"`
+											Y float64 `xml:"y,attr"`
+										} `xml:"Point"`
+									} `xml:"Polygon"`
+								} `xml:"Mask"`
+							} `xml:"CreateMask"`
+						} `xml:"Body"`
+					}
+					_ = xml.Unmarshal(raw, &env)
+					m := env.Body.Create.Mask
+					pts := make([]tvt.ONVIFMaskPoint, 0, len(m.Poly.Pts))
+					for _, p := range m.Poly.Pts {
+						pts = append(pts, tvt.ONVIFMaskPoint{X: p.X, Y: p.Y})
+					}
+					tok := fmt.Sprintf("tm%d", seq)
+					seq++
+					masks = append(masks, wireMask{tok: tok, cfg: m.Cfg, typ: m.Type, en: m.Enabled, pts: pts})
+					fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tr2:CreateMaskResponse><tr2:Token>%s</tr2:Token></tr2:CreateMaskResponse></s:Body></s:Envelope>`, tok)
+				case strings.Contains(txt, "DeleteMask"):
+					masks = nil
+					w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tr2:DeleteMaskResponse/></s:Body></s:Envelope>`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		cam := openTVTTestCam(t, srv, tvtTestFixtureONVIFUser, tvtTestFixtureCred)
+		caps, err := cam.GetDeviceCapabilities(ctx)
+		if err != nil || !caps.HasPrivacyMask {
+			t.Fatalf("Plane 2 Mask=true capabilities = (%+v, %v), want HasPrivacyMask=true", caps, err)
+		}
+		enTrue := true
+		topLeft := []PrivacyMaskZone{{X: 0, Y: 0, W: 176, H: 144}}
+		pm, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &enTrue, Zones: &topLeft})
+		if err != nil || !pm.Enabled || len(pm.Zones) != 1 || pm.Zones[0] != topLeft[0] {
+			t.Fatalf("TVT Plane 2 SetPrivacyMask = (%+v, %v)", pm, err)
+		}
+		mu.Lock()
+		if len(masks) != 1 || math.Abs(masks[0].pts[0].Y-1.0) > 0.002 || math.Abs(masks[0].pts[2].Y-0.5) > 0.002 {
+			mu.Unlock()
+			t.Fatalf("TVT Plane 2 ONVIF Y-axis wrong (must be +1.0 top -> +0.5): %+v", masks)
+		}
+		mu.Unlock()
+		empty := []PrivacyMaskZone{}
+		enFalse := false
+		pmClear, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &enFalse, Zones: &empty})
+		if err != nil || pmClear.Enabled || len(pmClear.Zones) != 0 {
+			t.Fatalf("TVT Plane 2 clear = (%+v, %v)", pmClear, err)
+		}
+	})
 }

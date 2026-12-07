@@ -509,9 +509,14 @@ type PrivacyMaskZoneXML struct {
 }
 
 // PrivacyMaskXML holds all privacy mask zones for one channel (typically 4).
+// CanvasW and CanvasH carry explicit device coordinate bounds when advertised
+// by firmware via XML max="..." attributes (e.g. 10000x10000 or 640x480); zero
+// means firmware omitted explicit bounds.
 type PrivacyMaskXML struct {
 	ChannelID string               `json:"channelId,omitempty"`
 	MaxCount  int                  `json:"maxCount"`
+	CanvasW   int                  `json:"canvasW,omitempty"`
+	CanvasH   int                  `json:"canvasH,omitempty"`
 	Zones     []PrivacyMaskZoneXML `json:"zones"`
 }
 
@@ -522,19 +527,34 @@ func (c *Client) GetPrivacyMask(ctx context.Context, ch0 int) (*PrivacyMaskXML, 
 	if err != nil {
 		return nil, err
 	}
+	type coordField struct {
+		Max   string `xml:"max,attr"`
+		Value string `xml:",chardata"`
+	}
+	type rectNode struct {
+		X      coordField `xml:"X"`
+		XLow   coordField `xml:"x"`
+		Y      coordField `xml:"Y"`
+		YLow   coordField `xml:"y"`
+		Width  coordField `xml:"width"`
+		WCap   coordField `xml:"Width"`
+		Height coordField `xml:"height"`
+		HCap   coordField `xml:"Height"`
+	}
 	type maskList struct {
 		Count    int `xml:"count,attr"`
 		MaxCount int `xml:"maxCount,attr"`
-		Items    []struct {
-			ID        string `xml:"id,attr"`
-			Switch    string `xml:"switch"`
-			Color     string `xml:"color"`
-			Rectangle struct {
-				X      string `xml:"X"`
-				Y      string `xml:"Y"`
-				Width  string `xml:"width"`
-				Height string `xml:"height"`
-			} `xml:"rectangle"`
+		ItemType struct {
+			Rectangle rectNode `xml:"rectangle"`
+			MaskArea  rectNode `xml:"maskArea"`
+		} `xml:"itemType"`
+		Items []struct {
+			ID        string   `xml:"id,attr"`
+			Switch    string   `xml:"switch"`
+			Enabled   string   `xml:"enabled"`
+			Color     string   `xml:"color"`
+			Rectangle rectNode `xml:"rectangle"`
+			MaskArea  rectNode `xml:"maskArea"`
 		} `xml:"item"`
 	}
 	var env struct {
@@ -544,8 +564,10 @@ func (c *Client) GetPrivacyMask(ctx context.Context, ch0 int) (*PrivacyMaskXML, 
 			Chl struct {
 				ID          string   `xml:"id,attr"`
 				PrivacyMask maskList `xml:"privacyMask"`
+				VideoMask   maskList `xml:"videoMask"`
 			} `xml:"chl"`
 			PrivacyMask maskList `xml:"privacyMask"`
+			VideoMask   maskList `xml:"videoMask"`
 		} `xml:"content"`
 	}
 	if err := xml.Unmarshal(data, &env); err != nil {
@@ -554,9 +576,18 @@ func (c *Client) GetPrivacyMask(ctx context.Context, ch0 int) (*PrivacyMaskXML, 
 	if err := xmlStatusErr("queryPrivacyMask", env.Status, env.ErrorCode); err != nil {
 		return nil, err
 	}
+	hasList := func(m maskList) bool {
+		return len(m.Items) > 0 || m.Count > 0 || m.MaxCount > 0
+	}
 	ml := env.Content.Chl.PrivacyMask
-	if len(ml.Items) == 0 && ml.Count == 0 && ml.MaxCount == 0 {
+	if !hasList(ml) && hasList(env.Content.Chl.VideoMask) {
+		ml = env.Content.Chl.VideoMask
+	}
+	if !hasList(ml) && hasList(env.Content.PrivacyMask) {
 		ml = env.Content.PrivacyMask
+	}
+	if !hasList(ml) && hasList(env.Content.VideoMask) {
+		ml = env.Content.VideoMask
 	}
 	maxCnt := ml.MaxCount
 	if maxCnt <= 0 {
@@ -569,9 +600,48 @@ func (c *Client) GetPrivacyMask(ctx context.Context, ch0 int) (*PrivacyMaskXML, 
 	if id == "" {
 		id = chID
 	}
+
+	pickCoord := func(a, b coordField) (int, int) {
+		val := strings.TrimSpace(a.Value)
+		if val == "" {
+			val = strings.TrimSpace(b.Value)
+		}
+		mx := parseFlexibleInt(a.Max)
+		if mx <= 0 {
+			mx = parseFlexibleInt(b.Max)
+		}
+		return parseFlexibleInt(val), mx
+	}
+	extractRect := func(r, alt rectNode) (x, y, w, h, maxW, maxH int) {
+		hasR := strings.TrimSpace(r.X.Value) != "" || strings.TrimSpace(r.XLow.Value) != "" ||
+			strings.TrimSpace(r.Width.Value) != "" || strings.TrimSpace(r.WCap.Value) != "" ||
+			strings.TrimSpace(r.X.Max) != "" || strings.TrimSpace(r.Width.Max) != ""
+		node := r
+		if !hasR {
+			node = alt
+		}
+		var mx1, mx2, my1, my2 int
+		x, mx1 = pickCoord(node.X, node.XLow)
+		y, my1 = pickCoord(node.Y, node.YLow)
+		w, mx2 = pickCoord(node.Width, node.WCap)
+		h, my2 = pickCoord(node.Height, node.HCap)
+		maxW = mx2
+		if mx1 > maxW {
+			maxW = mx1
+		}
+		maxH = my2
+		if my1 > maxH {
+			maxH = my1
+		}
+		return x, y, w, h, maxW, maxH
+	}
+
+	_, _, _, _, canvasW, canvasH := extractRect(ml.ItemType.Rectangle, ml.ItemType.MaskArea)
 	res := &PrivacyMaskXML{
 		ChannelID: id,
 		MaxCount:  maxCnt,
+		CanvasW:   canvasW,
+		CanvasH:   canvasH,
 		Zones:     make([]PrivacyMaskZoneXML, 0, len(ml.Items)),
 	}
 	for i, it := range ml.Items {
@@ -583,13 +653,24 @@ func (c *Client) GetPrivacyMask(ctx context.Context, ch0 int) (*PrivacyMaskXML, 
 		if color == "" {
 			color = "black"
 		}
+		swStr := strings.TrimSpace(it.Switch)
+		if swStr == "" {
+			swStr = strings.TrimSpace(it.Enabled)
+		}
+		x, y, w, h, mw, mh := extractRect(it.Rectangle, it.MaskArea)
+		if res.CanvasW == 0 && mw > 0 {
+			res.CanvasW = mw
+		}
+		if res.CanvasH == 0 && mh > 0 {
+			res.CanvasH = mh
+		}
 		res.Zones = append(res.Zones, PrivacyMaskZoneXML{
 			Index:  idx,
-			Switch: xmlBool(it.Switch),
-			X:      parseFlexibleInt(it.Rectangle.X),
-			Y:      parseFlexibleInt(it.Rectangle.Y),
-			Width:  parseFlexibleInt(it.Rectangle.Width),
-			Height: parseFlexibleInt(it.Rectangle.Height),
+			Switch: xmlBool(swStr),
+			X:      x,
+			Y:      y,
+			Width:  w,
+			Height: h,
 			Color:  color,
 		})
 	}

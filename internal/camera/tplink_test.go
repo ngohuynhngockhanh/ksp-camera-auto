@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1336,4 +1339,320 @@ func TestTPLinkLinkedNVRIPCIgnoresNVRChannel(t *testing.T) {
 	if got := direct.resolveChannel(0); got != 3 {
 		t.Fatalf("direct NVR sub-channel resolveChannel(0) = %d, want 3", got)
 	}
+}
+
+func TestTPLinkPrivacyMask_SilentIgnoreRescue_EdgeScaling_And_TapoONVIFPlane2(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Edge scaling: 9995+5=10000 never overflows 704x576 or drops thin edge zones.
+	edge := tplinkRectToCanon(9995, 9995, 5, 5)
+	if edge.X+edge.W > 704 || edge.Y+edge.H > 576 || edge.W < 1 || edge.H < 1 {
+		t.Fatalf("tplinkRectToCanon edge overflow: %+v", edge)
+	}
+
+	// 2. Plane 1 stok firmware that returns error_code=0 on method="set" while silently
+	// ignoring inline region_info edits -> read-back detects mismatch and runs del_regions + add_regions!
+	t.Run("Stok_SilentIgnore_DelAddRescue_And_Native10000", func(t *testing.T) {
+		var (
+			mu       sync.Mutex
+			enabled  = "on"
+			regs     = []map[string]any{{"id": "reg_old", "x_coor": "0", "y_coor": "0", "width": "2500", "height": "2500"}}
+			delCount int
+			addCount int
+		)
+		srv := newMockTPLinkCoverOnlyV3(t, func(req map[string]any) map[string]any {
+			method, _ := req["method"].(string)
+			cov, _ := req["cover"].(map[string]any)
+			if cov == nil {
+				return map[string]any{"error_code": 0}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			switch method {
+			case "get":
+				cp := append([]map[string]any(nil), regs...)
+				return map[string]any{
+					"error_code": 0,
+					"cover":      map[string]any{"cover": map[string]any{"enabled": enabled}, "region_info": cp},
+				}
+			case "set":
+				// Apply cover.enabled ONLY; silently ignore region_info!
+				if c, ok := cov["cover"].(map[string]any); ok {
+					if en, ok := c["enabled"].(string); ok {
+						enabled = en
+					}
+				}
+				return map[string]any{"error_code": 0}
+			case "do":
+				if dr, ok := cov["del_regions"].(map[string]any); ok {
+					delCount++
+					if ids, ok := dr["region_info"].([]any); ok {
+						kill := make(map[string]bool)
+						for _, v := range ids {
+							if s, ok := v.(string); ok {
+								kill[s] = true
+							}
+						}
+						var kept []map[string]any
+						for _, r := range regs {
+							if id, _ := r["id"].(string); !kill[id] {
+								kept = append(kept, r)
+							}
+						}
+						regs = kept
+					}
+				}
+				if ar, ok := cov["add_regions"].(map[string]any); ok {
+					addCount++
+					if list, ok := ar["region_info"].([]any); ok {
+						for _, raw := range list {
+							if rm, ok := raw.(map[string]any); ok {
+								regs = append(regs, rm)
+							}
+						}
+					}
+				}
+				return map[string]any{"error_code": 0}
+			}
+			return map[string]any{"error_code": 0}
+		})
+		cam := openTPTestCam(t, srv, tpTestAdminUser, tpTestFixtureCred, false)
+
+		// Toggle enabled=false without Zones preserves existing region.
+		pmOff, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: tpBoolPtr(false)})
+		if err != nil || pmOff.Enabled || len(pmOff.Zones) != 1 {
+			t.Fatalf("toggle off = (%+v, %v)", pmOff, err)
+		}
+
+		// Replace with new native 0..10000 zone -> silent-ignore rescue runs del_regions + add_regions!
+		nat := []PrivacyMaskZone{{X: 5000, Y: 5000, W: 2500, H: 2500}}
+		pmNew, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: tpBoolPtr(true), Zones: &nat})
+		if err != nil || !pmNew.Enabled || len(pmNew.Zones) != 1 || pmNew.Zones[0] != (PrivacyMaskZone{X: 352, Y: 288, W: 176, H: 144}) {
+			t.Fatalf("silent-ignore rescue = (%+v, %v)", pmNew, err)
+		}
+		mu.Lock()
+		dc, ac := delCount, addCount
+		mu.Unlock()
+		if dc != 1 || ac != 1 {
+			t.Fatalf("expected delCount=1 addCount=1, got del=%d add=%d", dc, ac)
+		}
+
+		// Clear all zones -> del_regions removes remaining zone!
+		empty := []PrivacyMaskZone{}
+		pmCleared, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: tpBoolPtr(false), Zones: &empty})
+		if err != nil || pmCleared.Enabled || len(pmCleared.Zones) != 0 {
+			t.Fatalf("clear zones = (%+v, %v)", pmCleared, err)
+		}
+	})
+
+	// 3. Plane 2 Tapo :2020 ONVIF Media2 fallback (shared Y-axis top-left <-> [-1..1] math!).
+	t.Run("Tapo_ONVIF_Plane2_Media2_YAxis", func(t *testing.T) {
+		stokReject := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"error_code":-40401}`))
+		}))
+		t.Cleanup(stokReject.Close)
+
+		type wireMask struct {
+			tok, cfg, typ string
+			en            bool
+			pts           []struct {
+				X float64 `xml:"x,attr"`
+				Y float64 `xml:"y,attr"`
+			}
+		}
+		var (
+			mu    sync.Mutex
+			masks []wireMask
+			seq   = 1
+		)
+		onvifSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			txt := string(raw)
+			w.Header().Set("Content-Type", "application/soap+xml; charset=utf-8")
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.Contains(txt, "GetSystemDateAndTime"):
+				now := time.Now().UTC()
+				fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:DateTimeType>Manual</tt:DateTimeType><tt:UTCDateTime><tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time><tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse></s:Body></s:Envelope>`,
+					now.Hour(), now.Minute(), now.Second(), now.Year(), int(now.Month()), now.Day())
+			case strings.Contains(txt, "GetServices"):
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tds:GetServicesResponse>` +
+					`<tds:Service><tds:Namespace>http://www.onvif.org/ver10/device/wsdl</tds:Namespace><tds:XAddr>http://192.168.1.90:2020/onvif/device_service</tds:XAddr></tds:Service>` +
+					`<tds:Service><tds:Namespace>http://www.onvif.org/ver20/media/wsdl</tds:Namespace><tds:XAddr>http://192.168.1.90:2020/onvif/Media2</tds:XAddr><tds:Capabilities><tr2:Capabilities Mask="true" MaxMasks="4"/></tds:Capabilities></tds:Service>` +
+					`</tds:GetServicesResponse></s:Body></s:Envelope>`))
+			case strings.Contains(txt, "GetDeviceInformation"):
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tds:GetDeviceInformationResponse><tds:Manufacturer>TP-Link</tds:Manufacturer><tds:Model>Tapo C320WS</tds:Model><tds:SerialNumber>TAPO-PM-320</tds:SerialNumber></tds:GetDeviceInformationResponse></s:Body></s:Envelope>`))
+			case strings.Contains(txt, "GetProfiles"):
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tr2:GetProfilesResponse><tr2:Profiles token="p1"><tr2:Configurations><tr2:VideoSource token="vsc1"><tt:SourceToken>vs1</tt:SourceToken></tr2:VideoSource><tr2:VideoEncoder token="ve1"><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>2560</tt:Width><tt:Height>1440</tt:Height></tt:Resolution></tr2:VideoEncoder></tr2:Configurations></tr2:Profiles></tr2:GetProfilesResponse></s:Body></s:Envelope>`))
+			case strings.Contains(txt, "GetMaskOptions"):
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tr2:GetMaskOptionsResponse><tr2:Options MaxMasks="4"><tr2:Types>Color</tr2:Types></tr2:Options></tr2:GetMaskOptionsResponse></s:Body></s:Envelope>`))
+			case strings.Contains(txt, "GetMasks"):
+				var b strings.Builder
+				b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tr2:GetMasksResponse>`)
+				for _, m := range masks {
+					fmt.Fprintf(&b, `<tr2:Masks token="%s"><tr2:ConfigurationToken>%s</tr2:ConfigurationToken><tr2:Polygon>`, m.tok, m.cfg)
+					for _, p := range m.pts {
+						fmt.Fprintf(&b, `<tt:Point x="%v" y="%v"/>`, p.X, p.Y)
+					}
+					fmt.Fprintf(&b, `</tr2:Polygon><tr2:Type>%s</tr2:Type><tr2:Enabled>%t</tr2:Enabled></tr2:Masks>`, m.typ, m.en)
+				}
+				b.WriteString(`</tr2:GetMasksResponse></s:Body></s:Envelope>`)
+				_, _ = w.Write([]byte(b.String()))
+			case strings.Contains(txt, "CreateMask"):
+				var env struct {
+					Body struct {
+						Create struct {
+							Mask struct {
+								Cfg     string `xml:"ConfigurationToken"`
+								Type    string `xml:"Type"`
+								Enabled bool   `xml:"Enabled"`
+								Poly    struct {
+									Pts []struct {
+										X float64 `xml:"x,attr"`
+										Y float64 `xml:"y,attr"`
+									} `xml:"Point"`
+								} `xml:"Polygon"`
+							} `xml:"Mask"`
+						} `xml:"CreateMask"`
+					} `xml:"Body"`
+				}
+				_ = xml.Unmarshal(raw, &env)
+				m := env.Body.Create.Mask
+				tok := fmt.Sprintf("tp%d", seq)
+				seq++
+				masks = append(masks, wireMask{tok: tok, cfg: m.Cfg, typ: m.Type, en: m.Enabled, pts: m.Poly.Pts})
+				fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tr2:CreateMaskResponse><tr2:Token>%s</tr2:Token></tr2:CreateMaskResponse></s:Body></s:Envelope>`, tok)
+			case strings.Contains(txt, "ModifyMask"):
+				var env struct {
+					Body struct {
+						Mod struct {
+							Mask struct {
+								Token   string `xml:"token,attr"`
+								Cfg     string `xml:"ConfigurationToken"`
+								Type    string `xml:"Type"`
+								Enabled bool   `xml:"Enabled"`
+								Poly    struct {
+									Pts []struct {
+										X float64 `xml:"x,attr"`
+										Y float64 `xml:"y,attr"`
+									} `xml:"Point"`
+								} `xml:"Polygon"`
+							} `xml:"Mask"`
+						} `xml:"ModifyMask"`
+					} `xml:"Body"`
+				}
+				_ = xml.Unmarshal(raw, &env)
+				m := env.Body.Mod.Mask
+				for i := range masks {
+					if masks[i].tok == m.Token {
+						masks[i].cfg = m.Cfg
+						masks[i].typ = m.Type
+						masks[i].en = m.Enabled
+						masks[i].pts = m.Poly.Pts
+					}
+				}
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tr2:ModifyMaskResponse/></s:Body></s:Envelope>`))
+			case strings.Contains(txt, "DeleteMask"):
+				masks = nil
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tr2:DeleteMaskResponse/></s:Body></s:Envelope>`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(onvifSrv.Close)
+
+		_, onvifPort := tpHostPort(t, onvifSrv)
+		cam := openTPTestCam(t, stokReject, tpTestONVIFUser, tpTestFixtureCred, false)
+		cam.client.SetONVIFPort(onvifPort)
+
+		caps, err := cam.GetDeviceCapabilities(ctx)
+		if err != nil || !caps.HasPrivacyMask {
+			t.Fatalf("Tapo Plane 2 caps = (%+v, %v), want HasPrivacyMask=true", caps, err)
+		}
+
+		// Save bottom-right zone {528, 432, 176, 144} -> ONVIF X=[0.5..1.0], Y=[-0.5..-1.0] (-1 is BOTTOM!).
+		br := []PrivacyMaskZone{{X: 528, Y: 432, W: 176, H: 144}}
+		pm, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: tpBoolPtr(true), Zones: &br})
+		if err != nil || !pm.Enabled || len(pm.Zones) != 1 || pm.Zones[0] != br[0] {
+			t.Fatalf("Tapo Plane 2 SetPrivacyMask = (%+v, %v)", pm, err)
+		}
+		mu.Lock()
+		if len(masks) != 1 || math.Abs(masks[0].pts[0].Y-(-0.5)) > 0.002 || math.Abs(masks[0].pts[2].Y-(-1.0)) > 0.002 {
+			mu.Unlock()
+			t.Fatalf("Tapo Plane 2 ONVIF Y-axis wrong (bottom-right must be -0.5..-1.0): %+v", masks)
+		}
+		mu.Unlock()
+
+		// Toggle off preserves geometry; clear deletes mask.
+		pmOff, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: tpBoolPtr(false)})
+		if err != nil || pmOff.Enabled || len(pmOff.Zones) != 1 {
+			t.Fatalf("Tapo Plane 2 toggle off = (%+v, %v)", pmOff, err)
+		}
+		empty := []PrivacyMaskZone{}
+		pmClr, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: tpBoolPtr(false), Zones: &empty})
+		if err != nil || pmClr.Enabled || len(pmClr.Zones) != 0 {
+			t.Fatalf("Tapo Plane 2 clear = (%+v, %v)", pmClr, err)
+		}
+	})
+}
+
+func newMockTPLinkCoverOnlyV3(t *testing.T, handler func(req map[string]any) map[string]any) *httptest.Server {
+	t.Helper()
+	var (
+		mu    sync.Mutex
+		nonce = "cover99"
+		stok  = "covstok"
+		lsk   []byte
+		ivb   []byte
+	)
+	hashedPwd := tplink.HashPasswordSHA256(tpTestFixtureCred)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		_ = json.Unmarshal(body, &req)
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+		if m, _ := req["method"].(string); m == "login" {
+			params, _ := req["params"].(map[string]any)
+			cnonce, _ := params["cnonce"].(string)
+			if _, ok := params["digest_passwd"]; !ok {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error_code": -40413,
+					"result":     map[string]any{"data": map[string]any{"nonce": nonce, "encrypt_type": []string{"3"}}},
+				})
+				return
+			}
+			lsk, ivb = tplink.DeriveSessionKeysV3(hashedPwd, cnonce, nonce)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error_code": 0,
+				"result":     map[string]any{"stok": stok, "start_seq": 1},
+			})
+			return
+		}
+		if m, _ := req["method"].(string); m == "securePassthrough" {
+			params, _ := req["params"].(map[string]any)
+			encReq, _ := params["request"].(string)
+			plain, err := tplink.DecryptAES128CBCBase64(lsk, ivb, encReq)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var inner map[string]any
+			_ = json.Unmarshal(plain, &inner)
+			respObj := handler(inner)
+			respPlain, _ := json.Marshal(respObj)
+			encResp, _ := tplink.EncryptAES128CBCBase64(lsk, ivb, respPlain)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error_code": 0,
+				"result":     map[string]any{"response": encResp},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(handler(req))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
 }

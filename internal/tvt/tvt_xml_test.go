@@ -1112,3 +1112,51 @@ func TestConcurrentXMLAccessRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestTVTPrivacyMaskXML_VariantsAndBounds(t *testing.T) {
+	ctx := context.Background()
+
+	// Variant 1: <itemType> declares 0..10000 bounds on <rectangle>.
+	cl1, _ := newMockNVMSClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/reqLogin":
+			writeNVMSOK(w, `<content><nonce>pm1</nonce><sessionId>{SID-PM1}</sessionId><token>tpm1</token></content>`)
+		case "/doLogin":
+			writeNVMSOK(w, `<content><securityVer>1</securityVer></content>`)
+		case "/queryDevList":
+			writeNVMSOK(w, `<content><item id="{GUID-PM1}"><chlIndex>1</chlIndex><name>Cam1</name></item></content>`)
+		case "/queryPrivacyMask":
+			writeNVMSOK(w, `<content><chl id="{GUID-PM1}"><privacyMask type="list" count="2" maxCount="4"><itemType><rectangle><X min="0" max="10000"/><Y min="0" max="10000"/><width min="0" max="10000"/><height min="0" max="10000"/></rectangle></itemType><item id="1"><switch>true</switch><rectangle><X>1000</X><Y>2000</Y><width>3000</width><height>2500</height></rectangle><color>gray</color></item><item id="2"><switch>false</switch><rectangle><X>0</X><Y>0</Y><width>0</width><height>0</height></rectangle><color>black</color></item></privacyMask></chl></content>`)
+		case "/doLogout":
+			writeNVMSOK(w, "")
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	pm1, err := cl1.GetPrivacyMask(ctx, 0)
+	if err != nil || pm1.CanvasW != 10000 || pm1.CanvasH != 10000 || pm1.MaxCount != 4 || len(pm1.Zones) != 2 || pm1.Zones[0].X != 1000 || pm1.Zones[0].Color != "gray" {
+		t.Fatalf("GetPrivacyMask(10000) = (%+v, %v)", pm1, err)
+	}
+
+	// Variant 2: <videoMask> + <maskArea> with lowercase <x>/<y> and 640x480 max attrs.
+	cl2, _ := newMockNVMSClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/reqLogin":
+			writeNVMSOK(w, `<content><nonce>pm2</nonce><sessionId>{SID-PM2}</sessionId><token>tpm2</token></content>`)
+		case "/doLogin":
+			writeNVMSOK(w, `<content><securityVer>1</securityVer></content>`)
+		case "/queryDevList":
+			writeNVMSOK(w, `<content><item id="{GUID-PM2}"><chlIndex>1</chlIndex><name>Cam2</name></item></content>`)
+		case "/queryPrivacyMask":
+			writeNVMSOK(w, `<content><chl id="{GUID-PM2}"><videoMask type="list" count="1" maxCount="4"><item id="1"><enabled>true</enabled><maskArea><x max="640">64</x><y max="480">48</y><Width>160</Width><Height>120</Height></maskArea><color>white</color></item></videoMask></chl></content>`)
+		case "/doLogout":
+			writeNVMSOK(w, "")
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	pm2, err := cl2.GetPrivacyMask(ctx, 0)
+	if err != nil || pm2.CanvasW != 640 || pm2.CanvasH != 480 || len(pm2.Zones) != 1 || !pm2.Zones[0].Switch || pm2.Zones[0].X != 64 || pm2.Zones[0].Y != 48 || pm2.Zones[0].Width != 160 || pm2.Zones[0].Height != 120 || pm2.Zones[0].Color != "white" {
+		t.Fatalf("GetPrivacyMask(videoMask/640x480) = (%+v, %v)", pm2, err)
+	}
+}

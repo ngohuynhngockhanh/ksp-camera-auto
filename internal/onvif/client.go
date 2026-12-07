@@ -128,11 +128,12 @@ type Client struct {
 	clockOffset     time.Duration
 	devLoc          *time.Location
 	authSucceeded   bool
-	servicesLoaded  bool
-	services        map[string]ServiceInfo
-	serviceList     []ServiceInfo
-	media2Caps      Media2Capabilities
-	topologyLoaded  bool
+	servicesLoaded   bool
+	services         map[string]ServiceInfo
+	serviceList      []ServiceInfo
+	media2Caps       Media2Capabilities
+	media2CapsProbed bool
+	topologyLoaded   bool
 	topology        []ChannelTopology
 	devInfo         *DeviceInfo
 	digestChallenge *digestChallenge
@@ -411,16 +412,23 @@ func (c *Client) classifySOAPFault(path string, statusCode int, subcode, reason,
 	subLow := strings.ToLower(subcode)
 	switch {
 	case strings.Contains(subLow, "actionnotsupported"),
+		strings.Contains(subLow, "methodnotsupported"),
 		strings.Contains(subLow, "optionalactionnotimplemented"),
 		strings.Contains(subLow, "notimplemented"),
 		strings.Contains(subLow, "noptz"),
 		strings.Contains(subLow, "noimaging"),
+		strings.Contains(subLow, "nomask"),
+		strings.Contains(subLow, "masknotsupported"),
 		strings.Contains(subLow, "invalidaction"),
 		strings.Contains(combined, "action not supported"),
+		strings.Contains(combined, "method not supported"),
 		strings.Contains(combined, "not implemented"):
 		return fmt.Errorf("%w: %w", ErrUnsupported, baseErr)
 	case strings.Contains(subLow, "invalidarg"),
 		strings.Contains(subLow, "invalidparam"),
+		strings.Contains(subLow, "invalidmask"),
+		strings.Contains(subLow, "invalidpolygon"),
+		strings.Contains(subLow, "maxmasks"),
 		strings.Contains(subLow, "settingsinvalid"),
 		strings.Contains(subLow, "invalidnetworkinterface"),
 		strings.Contains(subLow, "invalidipv4"),

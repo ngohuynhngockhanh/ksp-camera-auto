@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -352,5 +353,115 @@ func TestClient_FlexDecoders_And_DeterrenceUnsupported(t *testing.T) {
 	liveURL := BuildRTSPLiveURL("192.168.1.50", 554, "admin", "p@ss", true, 2, 1)
 	if !strings.Contains(liveURL, "admin:p%40ss@192.168.1.50:554/unicast/c2/s1/live") {
 		t.Fatalf("unexpected live URL: %q", liveURL)
+	}
+}
+
+func TestClient_PrivacyMask_VideoFallback_CoverList_BotRight_And_NVRChannel(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		oldPathHits    int
+		videoPathHits  int
+		lastPutPath    string
+		lastPutPayload map[string]any
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case p == "/LAPI/V1.0/System/DeviceBasicInfo":
+			writeLAPI(w, 0, "Succeed", map[string]any{"DeviceModel": "NVR302-16S2", "DeviceType": "NVR", "SerialNumber": "UNV-NVR-PM"})
+		case strings.HasSuffix(p, "/Media/PrivacyMask"):
+			mu.Lock()
+			oldPathHits++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+			writeLAPI(w, 1003, "Not Support", nil)
+		case strings.HasSuffix(p, "/Media/Video/PrivacyMask"):
+			mu.Lock()
+			videoPathHits++
+			if r.Method == http.MethodPut {
+				lastPutPath = p
+				_ = json.NewDecoder(r.Body).Decode(&lastPutPayload)
+				mu.Unlock()
+				writeLAPI(w, 0, "Succeed", nil)
+				return
+			}
+			mu.Unlock()
+			writeLAPI(w, 0, "Succeed", map[string]any{
+				"PrivacyMask": map[string]any{
+					"Enable": 1,
+					"MaxNum": 4,
+					"Nums":   1,
+					"CoverList": []map[string]any{
+						{
+							"Index":    1,
+							"Enable":   1,
+							"TopLeft":  map[string]any{"X": 1000, "Y": 2000},
+							"BotRight": map[string]any{"X": 4000, "Y": 5500},
+						},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	h, ps, _ := net.SplitHostPort(u.Host)
+	port, _ := strconv.Atoi(ps)
+	cl := New(h, port, testFixtureUser, testFixtureCred, 5*time.Second)
+	cl.SetNVRHint(true)
+	defer cl.Close()
+	ctx := context.Background()
+
+	// NVR ch0=1 resolves to /LAPI/V1.0/Channels/2/Media/Video/PrivacyMask after /Media/PrivacyMask 404.
+	pm, err := cl.GetPrivacyMask(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetPrivacyMask fallback: %v", err)
+	}
+	if !pm.Enabled || pm.MaxZones != 4 || pm.EndpointPath != "/Media/Video/PrivacyMask" ||
+		pm.ListKey != "CoverList" || pm.NumKey != "Nums" || pm.CornerKey != "BotRight" || !pm.Nested ||
+		len(pm.Areas) != 1 || pm.Areas[0].X != 1000 || pm.Areas[0].Y != 2000 || pm.Areas[0].Width != 3000 || pm.Areas[0].Height != 3500 {
+		t.Fatalf("unexpected decoded CoverList/BotRight PrivacyMask: %+v", pm)
+	}
+
+	// Second GET uses cached /Media/Video/PrivacyMask directly (no second 404 on /Media/PrivacyMask).
+	if _, err := cl.GetPrivacyMask(ctx, 1); err != nil {
+		t.Fatalf("second GetPrivacyMask: %v", err)
+	}
+	mu.Lock()
+	oHits, vHits := oldPathHits, videoPathHits
+	mu.Unlock()
+	if oHits != 1 || vHits != 2 {
+		t.Fatalf("expected cached fallback path (old=%d video=%d), want old=1 video=2", oHits, vHits)
+	}
+
+	// PUT emits nested PrivacyMask with CoverList, Nums, BotRight on /Channels/2/Media/Video/PrivacyMask.
+	if err := cl.SetPrivacyMask(ctx, 1, pm); err != nil {
+		t.Fatalf("SetPrivacyMask: %v", err)
+	}
+	mu.Lock()
+	putPath := lastPutPath
+	putBody := lastPutPayload
+	mu.Unlock()
+	if putPath != "/LAPI/V1.0/Channels/2/Media/Video/PrivacyMask" {
+		t.Fatalf("PUT path = %q, want /LAPI/V1.0/Channels/2/Media/Video/PrivacyMask", putPath)
+	}
+	inner, ok := putBody["PrivacyMask"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected nested PrivacyMask payload, got %+v", putBody)
+	}
+	if _, hasNums := inner["Nums"]; !hasNums {
+		t.Fatalf("expected Nums key in PUT payload: %+v", inner)
+	}
+	list, ok := inner["CoverList"].([]any)
+	if !ok || len(list) != 1 {
+		t.Fatalf("expected CoverList in PUT payload: %+v", inner)
+	}
+	item0, _ := list[0].(map[string]any)
+	br, ok := item0["BotRight"].(map[string]any)
+	if !ok || br["X"] != float64(4000) || br["Y"] != float64(5500) {
+		t.Fatalf("expected BotRight {4000,5500}, got %+v", item0)
 	}
 }

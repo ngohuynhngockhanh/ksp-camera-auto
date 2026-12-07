@@ -220,8 +220,9 @@ type Client struct {
 	chBase       int  // -1 unknown, 0 standalone IPC, 1 NVR
 	isNVR        bool
 	nvrHint      bool
-	basicInfo    *DeviceBasicInfo
-	recSchedPath string // cached "/Record/Schedule" or "/Storage/Schedule/Record"
+	basicInfo       *DeviceBasicInfo
+	recSchedPath    string // cached "/Record/Schedule" or "/Storage/Schedule/Record"
+	privacyMaskPath string // cached "/Media/PrivacyMask", "/Media/Video/PrivacyMask", or "/Media/Cover"
 }
 
 // New constructs a pure-Go Uniview LAPI V1.0 Client. No network I/O occurs

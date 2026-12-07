@@ -210,12 +210,23 @@ type OSDOptions struct {
 }
 
 // Mask represents one ONVIF Media2 Privacy Mask polygon.
+// Coordinates follow the ONVIF normalized plane: X in [-1.0 (left) .. +1.0 (right)],
+// Y in [+1.0 (TOP) .. -1.0 (BOTTOM)].
 type Mask struct {
 	Token              string
 	ConfigurationToken string // VideoSourceConfigurationToken
 	Polygon            []Point
-	Type               string // "Color" | "Pixelated" | "Blurred"
+	Type               string // "Color" | "Pixelated" | "Blurred" | "Mosaic"
 	Enabled            bool
+}
+
+// MaskOptions summarizes tr2:GetMaskOptions capabilities for a channel.
+type MaskOptions struct {
+	MaxMasks        int
+	MaxPoints       int
+	Types           []string
+	RectangleOnly   bool
+	SingleColorOnly bool
 }
 
 // NormalizeVideoCodec maps ONVIF wire codec strings (H265/H264/JPEG) to canonical labels.
@@ -2303,18 +2314,95 @@ func (c *Client) checkMaskCapability(ctx context.Context) error {
 	return nil
 }
 
+// GetMaskOptions queries Media2 tr2:GetMaskOptions for channel ch0 to obtain
+// MaxMasks, supported mask rendering Types (Color/Pixelated/Mosaic/Blurred),
+// and polygon constraints.
+func (c *Client) GetMaskOptions(ctx context.Context, ch0 int) (MaskOptions, error) {
+	if err := c.checkMaskCapability(ctx); err != nil {
+		return MaskOptions{}, err
+	}
+	cfgTok := ""
+	if ch0 >= 0 {
+		ch, err := c.ResolveChannel(ctx, ch0)
+		if err != nil {
+			return MaskOptions{}, err
+		}
+		cfgTok = strings.TrimSpace(ch.VideoSourceConfigToken)
+		if cfgTok == "" {
+			cfgTok = strings.TrimSpace(ch.VideoSourceToken)
+		}
+	}
+	body := `<tr2:GetMaskOptions/>`
+	if cfgTok != "" {
+		body = fmt.Sprintf(`<tr2:GetMaskOptions><tr2:ConfigurationToken>%s</tr2:ConfigurationToken></tr2:GetMaskOptions>`, xmlEscapeText(cfgTok))
+	}
+	data, err := c.callService(ctx, NSMedia2, body, true, false)
+	if err != nil {
+		return MaskOptions{}, err
+	}
+	var env struct {
+		Body struct {
+			Resp struct {
+				Options struct {
+					MaxMasks        int      `xml:"MaxMasks,attr"`
+					MaxPoints       int      `xml:"MaxPoints,attr"`
+					RectangleOnly   string   `xml:"RectangleOnly,attr"`
+					SingleColorOnly string   `xml:"SingleColorOnly,attr"`
+					MaxMasksElem    int      `xml:"MaxMasks"`
+					MaxPointsElem   int      `xml:"MaxPoints"`
+					Types           []string `xml:"Types"`
+					Type            []string `xml:"Type"`
+				} `xml:"Options"`
+			} `xml:"GetMaskOptionsResponse"`
+		} `xml:"Body"`
+	}
+	if err := xml.Unmarshal(data, &env); err != nil {
+		return MaskOptions{}, fmt.Errorf("onvif GetMaskOptions decode: %w", err)
+	}
+	opt := env.Body.Resp.Options
+	maxMasks := opt.MaxMasks
+	if maxMasks <= 0 {
+		maxMasks = opt.MaxMasksElem
+	}
+	maxPoints := opt.MaxPoints
+	if maxPoints <= 0 {
+		maxPoints = opt.MaxPointsElem
+	}
+	seen := make(map[string]bool)
+	var types []string
+	for _, raw := range append(opt.Types, opt.Type...) {
+		t := strings.TrimSpace(raw)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			types = append(types, t)
+		}
+	}
+	return MaskOptions{
+		MaxMasks:        maxMasks,
+		MaxPoints:       maxPoints,
+		Types:           types,
+		RectangleOnly:   strings.EqualFold(strings.TrimSpace(opt.RectangleOnly), "true") || strings.TrimSpace(opt.RectangleOnly) == "1",
+		SingleColorOnly: strings.EqualFold(strings.TrimSpace(opt.SingleColorOnly), "true") || strings.TrimSpace(opt.SingleColorOnly) == "1",
+	}, nil
+}
+
 // GetMasks lists Media2 privacy masks for channel ch0 (or all if ch0 < 0).
 func (c *Client) GetMasks(ctx context.Context, ch0 int) ([]Mask, error) {
 	if err := c.checkMaskCapability(ctx); err != nil {
 		return nil, err
 	}
 	cfgTok := ""
+	vsTok := ""
 	if ch0 >= 0 {
 		ch, err := c.ResolveChannel(ctx, ch0)
 		if err != nil {
 			return nil, err
 		}
-		cfgTok = ch.VideoSourceConfigToken
+		cfgTok = strings.TrimSpace(ch.VideoSourceConfigToken)
+		vsTok = strings.TrimSpace(ch.VideoSourceToken)
+		if cfgTok == "" {
+			cfgTok = vsTok
+		}
 	}
 	body := `<tr2:GetMasks/>`
 	if cfgTok != "" {
@@ -2324,36 +2412,48 @@ func (c *Client) GetMasks(ctx context.Context, ch0 int) ([]Mask, error) {
 	if err != nil {
 		return nil, err
 	}
+	type rawMask struct {
+		Token              string `xml:"token,attr"`
+		ConfigurationToken string `xml:"ConfigurationToken"`
+		Polygon            struct {
+			Points []struct {
+				X float64 `xml:"x,attr"`
+				Y float64 `xml:"y,attr"`
+			} `xml:"Point"`
+		} `xml:"Polygon"`
+		Type    string `xml:"Type"`
+		Enabled bool   `xml:"Enabled"`
+	}
 	var env struct {
 		Body struct {
 			Resp struct {
-				Masks []struct {
-					Token              string `xml:"token,attr"`
-					ConfigurationToken string `xml:"ConfigurationToken"`
-					Polygon            struct {
-						Points []struct {
-							X float64 `xml:"x,attr"`
-							Y float64 `xml:"y,attr"`
-						} `xml:"Point"`
-					} `xml:"Polygon"`
-					Type    string `xml:"Type"`
-					Enabled bool   `xml:"Enabled"`
-				} `xml:"Masks"`
+				Masks []rawMask `xml:"Masks"`
+				Mask  []rawMask `xml:"Mask"`
 			} `xml:"GetMasksResponse"`
 		} `xml:"Body"`
 	}
 	if err := xml.Unmarshal(data, &env); err != nil {
 		return nil, fmt.Errorf("onvif GetMasks decode: %w", err)
 	}
-	out := make([]Mask, 0, len(env.Body.Resp.Masks))
-	for _, m := range env.Body.Resp.Masks {
+	rawList := env.Body.Resp.Masks
+	if len(rawList) == 0 && len(env.Body.Resp.Mask) > 0 {
+		rawList = env.Body.Resp.Mask
+	}
+	out := make([]Mask, 0, len(rawList))
+	for _, m := range rawList {
+		mCfgTok := strings.TrimSpace(m.ConfigurationToken)
+		// Guard against NVRs that ignore the ConfigurationToken request filter and
+		// return masks across all channels.
+		if ch0 >= 0 && cfgTok != "" && mCfgTok != "" && mCfgTok != cfgTok && (vsTok == "" || mCfgTok != vsTok) {
+			continue
+		}
 		pts := make([]Point, 0, len(m.Polygon.Points))
 		for _, pt := range m.Polygon.Points {
 			pts = append(pts, Point{X: pt.X, Y: pt.Y})
 		}
 		out = append(out, Mask{
 			Token:              strings.TrimSpace(m.Token),
-			ConfigurationToken: strings.TrimSpace(m.ConfigurationToken),
+			ConfigurationToken: mCfgTok,
 			Polygon:            pts,
 			Type:               strings.TrimSpace(m.Type),
 			Enabled:            m.Enabled,
@@ -2406,6 +2506,9 @@ func (c *Client) ModifyMask(ctx context.Context, m Mask) error {
 	}
 	if strings.TrimSpace(m.Token) == "" {
 		return fmt.Errorf("%w: ModifyMask requires non-empty token", ErrInvalidParam)
+	}
+	if len(m.Polygon) < 3 {
+		return fmt.Errorf("%w: privacy mask polygon requires at least 3 points", ErrInvalidParam)
 	}
 	body := fmt.Sprintf(`<tr2:ModifyMask><tr2:Mask token="%s">%s</tr2:Mask></tr2:ModifyMask>`,
 		xmlEscapeText(m.Token), buildMaskXML(m))

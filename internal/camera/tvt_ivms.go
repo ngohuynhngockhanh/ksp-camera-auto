@@ -1060,13 +1060,149 @@ func (t *tvtCamera) SetOSDConfig(ctx context.Context, channel int, req OSDConfig
 }
 
 // ============================================================================
-// 5. PrivacyMaskManager (XML-only: 4-zone queryPrivacyMask / editPrivacyMask)
+// 5. PrivacyMaskManager (Plane 1 XML queryPrivacyMask/editPrivacyMask +
+//    Plane 2 ONVIF Media2 GetMasks/CreateMask/ModifyMask/DeleteMask fallback)
 // ============================================================================
+
+const tvtNormPrivacyScale = 10000
+
+func tvtDetectPrivacyCanvas(pm *tvt.PrivacyMaskXML) (int, int) {
+	if pm != nil {
+		if pm.CanvasW > 0 && pm.CanvasH > 0 {
+			return pm.CanvasW, pm.CanvasH
+		}
+		for _, z := range pm.Zones {
+			if z.X+z.Width > tvtCanonCanvasW || z.Y+z.Height > tvtCanonCanvasH {
+				return tvtNormPrivacyScale, tvtNormPrivacyScale
+			}
+		}
+	}
+	return tvtCanonCanvasW, tvtCanonCanvasH
+}
+
+func scaleTVTRect(x, y, w, h, srcW, srcH, dstW, dstH int) (int, int, int, int) {
+	if srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
+		return x, y, w, h
+	}
+	if srcW == dstW && srcH == dstH {
+		return x, y, w, h
+	}
+	scaleCoord := func(v, sMax, dMax int) int {
+		return clampIntRange(int(math.Round(float64(clampIntRange(v, 0, sMax))*float64(dMax)/float64(sMax))), 0, dMax)
+	}
+	x1 := scaleCoord(x, srcW, dstW)
+	y1 := scaleCoord(y, srcH, dstH)
+	x2 := scaleCoord(x+w, srcW, dstW)
+	y2 := scaleCoord(y+h, srcH, dstH)
+	rw := x2 - x1
+	rh := y2 - y1
+	if rw <= 0 {
+		rw = 1
+		if x1+rw > dstW {
+			x1 = dstW - 1
+		}
+	}
+	if rh <= 0 {
+		rh = 1
+		if y1+rh > dstH {
+			y1 = dstH - 1
+		}
+	}
+	return x1, y1, rw, rh
+}
+
+func tvtONVIFMasksToConfig(masks []tvt.ONVIFMask, maxZones int) PrivacyMaskConfig {
+	if maxZones <= 0 {
+		maxZones = tvtMaxPrivacyZones
+	}
+	enabled := false
+	for _, m := range masks {
+		if m.Enabled {
+			enabled = true
+			break
+		}
+	}
+	zones := make([]PrivacyMaskZone, 0, len(masks))
+	for _, m := range masks {
+		if enabled && !m.Enabled {
+			continue
+		}
+		if len(m.Polygon) < 3 {
+			continue
+		}
+		minX, maxX := m.Polygon[0].X, m.Polygon[0].X
+		minY, maxY := m.Polygon[0].Y, m.Polygon[0].Y
+		for _, pt := range m.Polygon[1:] {
+			if pt.X < minX {
+				minX = pt.X
+			}
+			if pt.X > maxX {
+				maxX = pt.X
+			}
+			if pt.Y < minY {
+				minY = pt.Y
+			}
+			if pt.Y > maxY {
+				maxY = pt.Y
+			}
+		}
+		if maxX <= minX || maxY <= minY {
+			continue
+		}
+		// ONVIF Media2: X runs -1..+1 (left->right), Y runs +1..-1 (TOP->BOTTOM).
+		x1, y1 := onvifPosToCanon(minX, maxY) // top-left
+		x2, y2 := onvifPosToCanon(maxX, minY) // bottom-right
+		w, h := x2-x1, y2-y1
+		if w <= 0 {
+			w = 1
+			if x1+w > tvtCanonCanvasW {
+				x1 = tvtCanonCanvasW - 1
+			}
+		}
+		if h <= 0 {
+			h = 1
+			if y1+h > tvtCanonCanvasH {
+				y1 = tvtCanonCanvasH - 1
+			}
+		}
+		zones = append(zones, PrivacyMaskZone{X: x1, Y: y1, W: w, H: h})
+	}
+	return PrivacyMaskConfig{
+		Enabled:  enabled,
+		MaxZones: maxZones,
+		CanvasW:  tvtCanonCanvasW,
+		CanvasH:  tvtCanonCanvasH,
+		Zones:    zones,
+	}
+}
+
+func tvtZoneToONVIFPolygon(z PrivacyMaskZone) []tvt.ONVIFMaskPoint {
+	x1, yTop := canonPosToONVIF(z.X, z.Y)
+	x2, yBot := canonPosToONVIF(z.X+z.W, z.Y+z.H)
+	return []tvt.ONVIFMaskPoint{
+		{X: x1, Y: yTop},
+		{X: x2, Y: yTop},
+		{X: x2, Y: yBot},
+		{X: x1, Y: yBot},
+	}
+}
 
 func (t *tvtCamera) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskConfig, error) {
 	ch, err := t.tvtChannel(channel)
 	if err != nil {
 		return PrivacyMaskConfig{}, err
+	}
+	if err := t.ensurePlane(ctx); err != nil {
+		return PrivacyMaskConfig{}, wrapTVTErr("GetPrivacyMask", err)
+	}
+	if t.client.IsONVIFOnly() {
+		if supported, maxMasks := t.client.Media2MaskSupportedONVIF(ctx); supported {
+			masks, merr := t.client.GetMasksONVIF(ctx, ch)
+			if merr != nil {
+				return PrivacyMaskConfig{}, wrapTVTErr("GetMasksONVIF", merr)
+			}
+			return tvtONVIFMasksToConfig(masks, maxMasks), nil
+		}
 	}
 	pm, err := t.client.GetPrivacyMask(ctx, ch)
 	if err != nil {
@@ -1076,15 +1212,24 @@ func (t *tvtCamera) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMas
 	if maxZones <= 0 {
 		maxZones = tvtMaxPrivacyZones
 	}
-	zones := make([]PrivacyMaskZone, 0, len(pm.Zones))
+	devW, devH := tvtDetectPrivacyCanvas(pm)
 	enabled := false
 	for _, z := range pm.Zones {
 		if z.Switch {
 			enabled = true
+			break
 		}
-		if z.Switch && z.Width > 0 && z.Height > 0 {
-			zones = append(zones, PrivacyMaskZone{X: z.X, Y: z.Y, W: z.Width, H: z.Height})
+	}
+	zones := make([]PrivacyMaskZone, 0, len(pm.Zones))
+	for _, z := range pm.Zones {
+		if z.Width <= 0 || z.Height <= 0 {
+			continue
 		}
+		if enabled && !z.Switch {
+			continue
+		}
+		cx, cy, cw, chH := scaleTVTRect(z.X, z.Y, z.Width, z.Height, devW, devH, tvtCanonCanvasW, tvtCanonCanvasH)
+		zones = append(zones, PrivacyMaskZone{X: cx, Y: cy, W: cw, H: chH})
 	}
 	return PrivacyMaskConfig{
 		Enabled:  enabled,
@@ -1100,6 +1245,14 @@ func (t *tvtCamera) SetPrivacyMask(ctx context.Context, channel int, req Privacy
 	if err != nil {
 		return PrivacyMaskConfig{}, err
 	}
+	if err := t.ensurePlane(ctx); err != nil {
+		return PrivacyMaskConfig{}, wrapTVTErr("SetPrivacyMask", err)
+	}
+	if t.client.IsONVIFOnly() {
+		if supported, maxMasks := t.client.Media2MaskSupportedONVIF(ctx); supported {
+			return t.setPrivacyMaskONVIF(ctx, channel, ch, maxMasks, req)
+		}
+	}
 	cur, err := t.client.GetPrivacyMask(ctx, ch)
 	if err != nil {
 		return PrivacyMaskConfig{}, wrapTVTErr("GetPrivacyMask", err)
@@ -1108,13 +1261,25 @@ func (t *tvtCamera) SetPrivacyMask(ctx context.Context, channel int, req Privacy
 	if maxZones <= 0 {
 		maxZones = tvtMaxPrivacyZones
 	}
+	devW, devH := tvtDetectPrivacyCanvas(cur)
+	nativeDevCoords := false
 	if req.Zones != nil {
 		if len(*req.Zones) > maxZones {
 			return PrivacyMaskConfig{}, fmt.Errorf("too many privacy mask zones (%d > max %d): %w", len(*req.Zones), maxZones, ErrInvalidParam)
 		}
+		maxBoundW, maxBoundH := tvtCanonCanvasW, tvtCanonCanvasH
+		if devW > maxBoundW {
+			maxBoundW = devW
+		}
+		if devH > maxBoundH {
+			maxBoundH = devH
+		}
 		for i, z := range *req.Zones {
-			if z.X < 0 || z.Y < 0 || z.W <= 0 || z.H <= 0 || z.X+z.W > 10000 || z.Y+z.H > 10000 {
+			if z.X < 0 || z.Y < 0 || z.W <= 0 || z.H <= 0 || z.X+z.W > maxBoundW || z.Y+z.H > maxBoundH {
 				return PrivacyMaskConfig{}, fmt.Errorf("invalid privacy mask zone %d (%+v): %w", i, z, ErrInvalidParam)
+			}
+			if z.X+z.W > tvtCanonCanvasW || z.Y+z.H > tvtCanonCanvasH {
+				nativeDevCoords = true
 			}
 		}
 	}
@@ -1133,18 +1298,26 @@ func (t *tvtCamera) SetPrivacyMask(ctx context.Context, channel int, req Privacy
 
 	nextZones := make([]tvt.PrivacyMaskZoneXML, maxZones)
 	for i := 0; i < maxZones; i++ {
-		nextZones[i] = tvt.PrivacyMaskZoneXML{Index: i + 1, Color: "black"}
+		color := "black"
+		if i < len(cur.Zones) && strings.TrimSpace(cur.Zones[i].Color) != "" {
+			color = strings.TrimSpace(cur.Zones[i].Color)
+		}
+		nextZones[i] = tvt.PrivacyMaskZoneXML{Index: i + 1, Color: color}
 	}
 	if req.Zones != nil {
 		for i, z := range *req.Zones {
+			dx, dy, dw, dh := z.X, z.Y, z.W, z.H
+			if !nativeDevCoords {
+				dx, dy, dw, dh = scaleTVTRect(z.X, z.Y, z.W, z.H, tvtCanonCanvasW, tvtCanonCanvasH, devW, devH)
+			}
 			nextZones[i] = tvt.PrivacyMaskZoneXML{
 				Index:  i + 1,
 				Switch: enabled,
-				X:      z.X,
-				Y:      z.Y,
-				Width:  z.W,
-				Height: z.H,
-				Color:  "black",
+				X:      dx,
+				Y:      dy,
+				Width:  dw,
+				Height: dh,
+				Color:  nextZones[i].Color,
 			}
 		}
 	} else {
@@ -1153,6 +1326,9 @@ func (t *tvtCamera) SetPrivacyMask(ctx context.Context, channel int, req Privacy
 				break
 			}
 			z.Index = i + 1
+			if strings.TrimSpace(z.Color) == "" {
+				z.Color = "black"
+			}
 			if z.Width > 0 && z.Height > 0 {
 				z.Switch = enabled
 			}
@@ -1163,9 +1339,90 @@ func (t *tvtCamera) SetPrivacyMask(ctx context.Context, channel int, req Privacy
 	if err := t.client.SetPrivacyMask(ctx, ch, tvt.PrivacyMaskXML{
 		ChannelID: cur.ChannelID,
 		MaxCount:  maxZones,
+		CanvasW:   devW,
+		CanvasH:   devH,
 		Zones:     nextZones,
 	}); err != nil {
 		return PrivacyMaskConfig{}, wrapTVTErr("SetPrivacyMask", err)
+	}
+	return t.GetPrivacyMask(ctx, channel)
+}
+
+func (t *tvtCamera) setPrivacyMaskONVIF(ctx context.Context, channel, ch, maxMasks int, req PrivacyMaskUpdate) (PrivacyMaskConfig, error) {
+	cur, err := t.client.GetMasksONVIF(ctx, ch)
+	if err != nil {
+		return PrivacyMaskConfig{}, wrapTVTErr("GetMasksONVIF", err)
+	}
+	maxZones := maxMasks
+	if maxZones <= 0 {
+		maxZones = tvtMaxPrivacyZones
+	}
+	if req.Zones != nil {
+		if len(*req.Zones) > maxZones {
+			return PrivacyMaskConfig{}, fmt.Errorf("too many privacy mask zones (%d > max %d): %w", len(*req.Zones), maxZones, ErrInvalidParam)
+		}
+		for i, z := range *req.Zones {
+			if z.X < 0 || z.Y < 0 || z.W <= 0 || z.H <= 0 || z.X+z.W > tvtCanonCanvasW || z.Y+z.H > tvtCanonCanvasH {
+				return PrivacyMaskConfig{}, fmt.Errorf("invalid privacy mask zone %d (%+v): %w", i, z, ErrInvalidParam)
+			}
+		}
+	}
+	vscTok := t.client.ResolveVideoSourceConfigTokenONVIF(ctx, ch)
+	enabled := false
+	defaultType := "Color"
+	for _, m := range cur {
+		if m.Enabled {
+			enabled = true
+		}
+		if defaultType == "Color" && strings.TrimSpace(m.Type) != "" {
+			defaultType = strings.TrimSpace(m.Type)
+		}
+	}
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	if req.Zones != nil {
+		target := *req.Zones
+		for i, z := range target {
+			mType := defaultType
+			if i < len(cur) && strings.TrimSpace(cur[i].Type) != "" {
+				mType = strings.TrimSpace(cur[i].Type)
+			}
+			mask := tvt.ONVIFMask{
+				ConfigurationToken: vscTok,
+				Polygon:            tvtZoneToONVIFPolygon(z),
+				Type:               mType,
+				Enabled:            enabled,
+			}
+			if i < len(cur) {
+				mask.Token = cur[i].Token
+				if err := t.client.ModifyMaskONVIF(ctx, mask); err != nil {
+					return PrivacyMaskConfig{}, wrapTVTErr("ModifyMaskONVIF", err)
+				}
+			} else {
+				if _, err := t.client.CreateMaskONVIF(ctx, mask); err != nil {
+					return PrivacyMaskConfig{}, wrapTVTErr("CreateMaskONVIF", err)
+				}
+			}
+		}
+		for i := len(target); i < len(cur); i++ {
+			if err := t.client.DeleteMaskONVIF(ctx, cur[i].Token); err != nil {
+				return PrivacyMaskConfig{}, wrapTVTErr("DeleteMaskONVIF", err)
+			}
+		}
+	} else {
+		for _, m := range cur {
+			m.Enabled = enabled
+			if strings.TrimSpace(m.ConfigurationToken) == "" {
+				m.ConfigurationToken = vscTok
+			}
+			if strings.TrimSpace(m.Type) == "" {
+				m.Type = defaultType
+			}
+			if err := t.client.ModifyMaskONVIF(ctx, m); err != nil {
+				return PrivacyMaskConfig{}, wrapTVTErr("ModifyMaskONVIF", err)
+			}
+		}
 	}
 	return t.GetPrivacyMask(ctx, channel)
 }
@@ -2259,7 +2516,11 @@ func (t *tvtCamera) GetDeviceCapabilities(ctx context.Context) (DeviceCapabiliti
 		}
 	} else {
 		info.ShowStringNumber = 1
-		info.HasPrivacyMask = false
+		if sup, _ := t.client.Media2MaskSupportedONVIF(ctx); sup {
+			info.HasPrivacyMask = true
+		} else {
+			info.HasPrivacyMask = false
+		}
 		info.HasLogoOverlay = false
 		info.SupportsSMART = false
 		info.SupportsAuditLogs = false

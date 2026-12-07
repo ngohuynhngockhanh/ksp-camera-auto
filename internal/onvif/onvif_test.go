@@ -1315,3 +1315,100 @@ func TestSetSynchronizationPointMedia2FallbackAndUnsupported(t *testing.T) {
 		})
 	}
 }
+
+func TestMedia2Masks_GetMaskOptions_MultiChannelFilter_And_GetServiceCapabilities(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		svcCapsCalls   int
+		lastModifyBody string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		txt := string(raw)
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.Contains(txt, "GetSystemDateAndTime"):
+			now := time.Now().UTC()
+			fmt.Fprintf(w, soapOK(`<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:DateTimeType>Manual</tt:DateTimeType><tt:UTCDateTime><tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time><tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>`),
+				now.Hour(), now.Minute(), now.Second(), now.Year(), int(now.Month()), now.Day())
+		case strings.Contains(txt, "GetServices"):
+			// Omit Capabilities on Media2 so Media2Caps lazily probes tr2:GetServiceCapabilities.
+			w.Write([]byte(soapOK(`<tds:GetServicesResponse>` +
+				`<tds:Service><tds:Namespace>http://www.onvif.org/ver10/device/wsdl</tds:Namespace><tds:XAddr>http://192.168.77.205/onvif/device_service</tds:XAddr></tds:Service>` +
+				`<tds:Service><tds:Namespace>http://www.onvif.org/ver20/media/wsdl</tds:Namespace><tds:XAddr>http://192.168.77.205/onvif/Media2</tds:XAddr></tds:Service>` +
+				`</tds:GetServicesResponse>`)))
+		case strings.Contains(txt, "GetServiceCapabilities"):
+			svcCapsCalls++
+			w.Write([]byte(soapOK(`<tr2:GetServiceCapabilitiesResponse><tr2:Capabilities Mask="true" OSD="true" SnapshotUri="true"/></tr2:GetServiceCapabilitiesResponse>`)))
+		case strings.Contains(txt, "GetProfiles"):
+			w.Write([]byte(soapOK(`<tr2:GetProfilesResponse>` +
+				`<tr2:Profiles token="p1"><tr2:Configurations><tr2:VideoSource token="vsc1"><tt:SourceToken>vs1</tt:SourceToken></tr2:VideoSource><tr2:VideoEncoder token="ve1"><tt:Encoding>H265</tt:Encoding><tt:Resolution><tt:Width>1920</tt:Width><tt:Height>1080</tt:Height></tt:Resolution></tr2:VideoEncoder></tr2:Configurations></tr2:Profiles>` +
+				`<tr2:Profiles token="p2"><tr2:Configurations><tr2:VideoSource token="vsc2"><tt:SourceToken>vs2</tt:SourceToken></tr2:VideoSource><tr2:VideoEncoder token="ve2"><tt:Encoding>H265</tt:Encoding><tt:Resolution><tt:Width>1920</tt:Width><tt:Height>1080</tt:Height></tt:Resolution></tr2:VideoEncoder></tr2:Configurations></tr2:Profiles>` +
+				`</tr2:GetProfilesResponse>`)))
+		case strings.Contains(txt, "GetMaskOptions"):
+			w.Write([]byte(soapOK(`<tr2:GetMaskOptionsResponse><tr2:Options MaxMasks="6" MaxPoints="4" RectangleOnly="true"><tr2:Types>Mosaic</tr2:Types><tr2:Types>Color</tr2:Types></tr2:Options></tr2:GetMaskOptionsResponse>`)))
+		case strings.Contains(txt, "GetMasks"):
+			// Simulate NVR returning masks from BOTH vsc1 and vsc2 (using singular <Mask> element).
+			w.Write([]byte(soapOK(`<tr2:GetMasksResponse>` +
+				`<tr2:Mask token="m1"><tr2:ConfigurationToken>vsc1</tr2:ConfigurationToken><tr2:Polygon><tt:Point x="-1" y="1"/><tt:Point x="-0.5" y="1"/><tt:Point x="-0.5" y="0.5"/><tt:Point x="-1" y="0.5"/></tr2:Polygon><tr2:Type>Mosaic</tr2:Type><tr2:Enabled>true</tr2:Enabled></tr2:Mask>` +
+				`<tr2:Mask token="m2"><tr2:ConfigurationToken>vsc2</tr2:ConfigurationToken><tr2:Polygon><tt:Point x="0.5" y="-0.5"/><tt:Point x="1" y="-0.5"/><tt:Point x="1" y="-1"/><tt:Point x="0.5" y="-1"/></tr2:Polygon><tr2:Type>Color</tr2:Type><tr2:Enabled>true</tr2:Enabled></tr2:Mask>` +
+				`</tr2:GetMasksResponse>`)))
+		case strings.Contains(txt, "ModifyMask"):
+			lastModifyBody = txt
+			w.Write([]byte(soapOK(`<tr2:ModifyMaskResponse/>`)))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cl, err := NewWithBaseURL(srv.URL, testFixtureUser, testFixtureCred, 5*time.Second)
+	if err != nil {
+		t.Fatalf("NewWithBaseURL: %v", err)
+	}
+	defer cl.Close()
+	ctx := context.Background()
+
+	// Lazy tr2:GetServiceCapabilities runs once and discovers Mask=true.
+	caps := cl.Media2Caps(ctx)
+	if !caps.Supported || !caps.MaskKnown || !caps.Mask {
+		t.Fatalf("expected Mask=true via GetServiceCapabilities, got %+v", caps)
+	}
+	_ = cl.Media2Caps(ctx)
+	mu.Lock()
+	calls := svcCapsCalls
+	mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected 1 cached GetServiceCapabilities call, got %d", calls)
+	}
+
+	opts, err := cl.GetMaskOptions(ctx, 0)
+	if err != nil || opts.MaxMasks != 6 || !opts.RectangleOnly || len(opts.Types) != 2 || opts.Types[0] != "Mosaic" {
+		t.Fatalf("GetMaskOptions = (%+v, %v)", opts, err)
+	}
+
+	// Channel 0 must isolate vsc1 and ignore vsc2!
+	ch0Masks, err := cl.GetMasks(ctx, 0)
+	if err != nil || len(ch0Masks) != 1 || ch0Masks[0].Token != "m1" || ch0Masks[0].Type != "Mosaic" {
+		t.Fatalf("GetMasks(0) = (%+v, %v)", ch0Masks, err)
+	}
+	ch1Masks, err := cl.GetMasks(ctx, 1)
+	if err != nil || len(ch1Masks) != 1 || ch1Masks[0].Token != "m2" {
+		t.Fatalf("GetMasks(1) = (%+v, %v)", ch1Masks, err)
+	}
+
+	// ModifyMask rejects <3 polygon points.
+	if err := cl.ModifyMask(ctx, Mask{Token: "m1", ConfigurationToken: "vsc1", Polygon: []Point{{X: 0, Y: 0}}}); !errors.Is(err, ErrInvalidParam) {
+		t.Fatalf("ModifyMask(<3 pts) err = %v, want ErrInvalidParam", err)
+	}
+	if err := cl.ModifyMask(ctx, ch0Masks[0]); err != nil {
+		t.Fatalf("ModifyMask: %v", err)
+	}
+	mu.Lock()
+	modXML := lastModifyBody
+	mu.Unlock()
+	if !strings.Contains(modXML, "<tr2:Type>Mosaic</tr2:Type>") {
+		t.Fatalf("ModifyMask did not preserve Mosaic type: %s", modXML)
+	}
+}
