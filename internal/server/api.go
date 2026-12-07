@@ -1726,8 +1726,8 @@ const notDahuaErr = "camera này không hỗ trợ tính năng này"
 // handlePicture handles GET /api/picture?id=&channel=&timeoutSeconds= (read
 // color+options+caps) and POST /api/picture (write changes), mirroring the
 // GET/POST split already used by /api/channel-info + /api/channel-name.
-// Dahua-only: the underlying camera.Camera must implement
-// camera.PictureSettings (Hikvision does not).
+// Supported by cameras implementing camera.PictureSettings (Dahua/KBVision,
+// Hikvision/EZVIZ, and Raysharp).
 func (s *Server) handlePicture(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -1781,6 +1781,7 @@ func (s *Server) handlePictureGet(w http.ResponseWriter, r *http.Request) {
 type pictureSetReq struct {
 	ID             string         `json:"id"`
 	Channel        int            `json:"channel"`
+	Config         *int           `json:"config,omitempty"`
 	Color          map[string]any `json:"color"`
 	Options        map[string]any `json:"options"`
 	TimeoutSeconds int            `json:"timeoutSeconds"`

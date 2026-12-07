@@ -115,6 +115,8 @@ func TestServer_ToolsList(t *testing.T) {
 		"kspcam_set_osd",
 		"kspcam_reboot_camera",
 		"kspcam_change_password",
+		"kspcam_get_picture",
+		"kspcam_set_picture",
 		"kspcam_scan_lan",
 		"kspcam_try_password",
 		"kspcam_wifi_scan",

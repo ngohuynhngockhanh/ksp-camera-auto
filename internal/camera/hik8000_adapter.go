@@ -527,6 +527,13 @@ func mapPTZCodeToHik8000(code string) (uint32, bool) {
 	}
 }
 
+const (
+	hikPicModeUnknown     = 0
+	hikPicModeCCD         = 1
+	hikPicModeISAPI       = 2
+	hikPicModeVideoEffect = 3
+)
+
 func videoEffectToMap(eff hik8000.VideoEffect) map[string]any {
 	return map[string]any{
 		"Brightness": int(eff.Brightness),
@@ -536,7 +543,7 @@ func videoEffectToMap(eff hik8000.VideoEffect) map[string]any {
 	}
 }
 
-func toByteClamped(v any) (uint8, bool) {
+func toIntClamped(v any, minVal, maxVal int) (int, bool) {
 	var f float64
 	switch n := v.(type) {
 	case float64:
@@ -547,8 +554,14 @@ func toByteClamped(v any) (uint8, bool) {
 		f = float64(n)
 	case int64:
 		f = float64(n)
+	case int32:
+		f = float64(n)
 	case uint8:
-		return n, true
+		f = float64(n)
+	case uint16:
+		f = float64(n)
+	case uint32:
+		f = float64(n)
 	case uint:
 		f = float64(n)
 	case string:
@@ -563,84 +576,1121 @@ func toByteClamped(v any) (uint8, bool) {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, false
 	}
-	r := math.Round(f)
-	if r < 0 {
+	r := int(math.Round(f))
+	if r < minVal {
+		return minVal, true
+	}
+	if r > maxVal {
+		return maxVal, true
+	}
+	return r, true
+}
+
+func toByteClamped(v any) (uint8, bool) {
+	n, ok := toIntClamped(v, 0, 255)
+	if !ok {
+		return 0, false
+	}
+	return uint8(n), true
+}
+
+func toBoolValue(v any) (bool, bool) {
+	switch b := v.(type) {
+	case bool:
+		return b, true
+	case int:
+		return b != 0, true
+	case int64:
+		return b != 0, true
+	case float64:
+		if math.IsNaN(b) || math.IsInf(b, 0) {
+			return false, false
+		}
+		return b != 0, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(b)) {
+		case "true", "1", "yes", "on":
+			return true, true
+		case "false", "0", "no", "off":
+			return false, true
+		default:
+			return false, false
+		}
+	default:
+		return false, false
+	}
+}
+
+// ccdFilterTypeToDayNightColor maps Hikvision CCD DayNightFilterType
+// (0=Day, 1=Night, 2=Auto, 3=Timing) to canonical DayNightColor matching
+// internal/scheduler/action_daynight.go (0=Full Color, 1=Auto, 2=B&W).
+func ccdFilterTypeToDayNightColor(filterType uint8) int {
+	switch filterType {
+	case hik8000.CCDDayNightDay:
+		return 0
+	case hik8000.CCDDayNightNight:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func parseDayNightColorToCCD(v any) (uint8, bool) {
+	if s, ok := v.(string); ok {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "day", "color", "fullcolor", "full-color":
+			return hik8000.CCDDayNightDay, true
+		case "auto", "brightness":
+			return hik8000.CCDDayNightAuto, true
+		case "night", "bw", "b&w", "blackwhite":
+			return hik8000.CCDDayNightNight, true
+		}
+	}
+	n, ok := toIntClamped(v, 0, 2)
+	if !ok {
+		return 0, false
+	}
+	switch n {
+	case 0:
+		return hik8000.CCDDayNightDay, true
+	case 1:
+		return hik8000.CCDDayNightAuto, true
+	case 2:
+		return hik8000.CCDDayNightNight, true
+	default:
+		return 0, false
+	}
+}
+
+func dayNightColorToISAPI(dnc int) string {
+	switch dnc {
+	case 0:
+		return "day"
+	case 2:
+		return "night"
+	default:
+		return "auto"
+	}
+}
+
+func isapiIrcutToDayNightColor(t string) int {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "day":
+		return 0
+	case "night":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func parseWDREnableCode(v any) (uint8, bool) {
+	if b, ok := v.(bool); ok {
+		if b {
+			return 1, true
+		}
 		return 0, true
 	}
-	if r > 255 {
-		return 255, true
+	if s, ok := v.(string); ok {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "close", "off", "false", "disable":
+			return 0, true
+		case "open", "on", "true", "enable":
+			return 1, true
+		case "auto":
+			return 2, true
+		}
 	}
-	return uint8(r), true
+	n, ok := toIntClamped(v, 0, 2)
+	if !ok {
+		return 0, false
+	}
+	return uint8(n), true
 }
 
-// GetPicture reads Brightness/Contrast/Saturation/Hue (0..255) over Port 8000
-// (0x30007). HTTP-only Hikvision returns ErrUnsupported.
-func (h *hikCamera) GetPicture(ctx context.Context, channel int) (map[string]any, map[string]any, error) {
-	if h.sdk == nil {
-		return nil, nil, fmt.Errorf("hik: picture settings require Port 8000/8443 session: %w", ErrUnsupported)
+func wdrCodeToISAPI(code uint8) string {
+	switch code {
+	case 1:
+		return "open"
+	case 2:
+		return "auto"
+	default:
+		return "close"
 	}
-	eff, err := h.sdk.GetVideoEffect(ctx, h.resolveChannel1(channel))
-	if err != nil {
-		return nil, nil, err
-	}
-	return videoEffectToMap(eff), map[string]any{}, nil
 }
 
-// SetPicture merges Brightness/Contrast/Saturation/Hue changes over Port 8000
-// (0x30008) and reads back the live values (0x30007).
-func (h *hikCamera) SetPicture(ctx context.Context, channel int, colorChanges, _ map[string]any) (map[string]any, map[string]any, error) {
-	if h.sdk == nil {
-		return nil, nil, fmt.Errorf("hik: picture settings require Port 8000/8443 session: %w", ErrUnsupported)
+func isapiWDRToCode(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "open", "on", "true":
+		return 1
+	case "auto":
+		return 2
+	default:
+		return 0
 	}
-	ch := h.resolveChannel1(channel)
-	eff, err := h.sdk.GetVideoEffect(ctx, ch)
-	if err != nil {
-		return nil, nil, err
-	}
-	if v, ok := colorChanges["Brightness"]; ok {
-		if b, valid := toByteClamped(v); valid {
-			eff.Brightness = b
-		}
-	}
-	if v, ok := colorChanges["Contrast"]; ok {
-		if b, valid := toByteClamped(v); valid {
-			eff.Contrast = b
-		}
-	}
-	if v, ok := colorChanges["Saturation"]; ok {
-		if b, valid := toByteClamped(v); valid {
-			eff.Saturation = b
-		}
-	}
-	if v, ok := colorChanges["Hue"]; ok {
-		if b, valid := toByteClamped(v); valid {
-			eff.Hue = b
-		}
-	}
-	if err := h.sdk.SetVideoEffect(ctx, ch, eff); err != nil {
-		return nil, nil, err
-	}
-	after, err := h.sdk.GetVideoEffect(ctx, ch)
-	if err != nil {
-		return videoEffectToMap(eff), map[string]any{}, nil
-	}
-	return videoEffectToMap(after), map[string]any{}, nil
 }
 
-// GetPictureCaps reports that Port 8000 VideoEffect supports color sliders only
-// (disabling Dahua-specific Flip/Rotate/WhiteBalance controls in the UI).
-func (h *hikCamera) GetPictureCaps(_ context.Context, _ int) (map[string]any, error) {
-	if h.sdk == nil {
-		return nil, fmt.Errorf("hik: picture caps require Port 8000/8443 session: %w", ErrUnsupported)
+func parseBacklightModeCode(v any) (uint8, bool) {
+	if s, ok := v.(string); ok {
+		switch strings.ToUpper(strings.TrimSpace(s)) {
+		case "OFF", "CLOSE":
+			return 0, true
+		case "UP":
+			return 1, true
+		case "DOWN":
+			return 2, true
+		case "LEFT":
+			return 3, true
+		case "RIGHT":
+			return 4, true
+		case "CENTER", "AUTO":
+			return 5, true
+		case "CUSTOM":
+			return 6, true
+		}
+	}
+	n, ok := toIntClamped(v, 0, 6)
+	if !ok {
+		return 0, false
+	}
+	return uint8(n), true
+}
+
+func backlightCodeToISAPI(code uint8) string {
+	switch code {
+	case 1:
+		return "UP"
+	case 2:
+		return "DOWN"
+	case 3:
+		return "LEFT"
+	case 4:
+		return "RIGHT"
+	case 5:
+		return "CENTER"
+	case 6:
+		return "CUSTOM"
+	default:
+		return "OFF"
+	}
+}
+
+func isapiBLCToCode(mode string) int {
+	switch strings.ToUpper(strings.TrimSpace(mode)) {
+	case "UP":
+		return 1
+	case "DOWN":
+		return 2
+	case "LEFT":
+		return 3
+	case "RIGHT":
+		return 4
+	case "CENTER", "AUTO":
+		return 5
+	case "CUSTOM":
+		return 6
+	default:
+		return 0
+	}
+}
+
+func parseAntiFlickerCode(v any) (uint8, bool) {
+	if s, ok := v.(string); ok {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "50hz", "50":
+			return 0, true
+		case "60hz", "60":
+			return 1, true
+		}
+	}
+	n, ok := toIntClamped(v, 0, 1)
+	if !ok {
+		return 0, false
+	}
+	return uint8(n), true
+}
+
+func antiFlickerCodeToISAPI(code uint8) string {
+	if code == 1 {
+		return "60hz"
+	}
+	return "50hz"
+}
+
+func isapiPowerLineToCode(freq string) int {
+	if strings.Contains(strings.ToLower(freq), "60") {
+		return 1
+	}
+	return 0
+}
+
+func parseWhiteBalanceCode(v any) (uint8, bool) {
+	if s, ok := v.(string); ok {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "mwb", "manual":
+			return 0, true
+		case "awb1", "auto1":
+			return 1, true
+		case "awb2", "auto2":
+			return 2, true
+		case "locked", "lock":
+			return 3, true
+		case "outdoor":
+			return 4, true
+		case "indoor":
+			return 5, true
+		case "fluorescent":
+			return 6, true
+		case "sodium":
+			return 7, true
+		case "auto":
+			return 13, true
+		case "incandescent":
+			return 14, true
+		case "warm", "warmlight":
+			return 15, true
+		case "natural", "naturallight":
+			return 16, true
+		}
+	}
+	n, ok := toIntClamped(v, 0, 16)
+	if !ok {
+		return 0, false
+	}
+	return uint8(n), true
+}
+
+func whiteBalanceCodeToISAPI(code uint8) string {
+	switch code {
+	case 0:
+		return "manual"
+	case 1:
+		return "auto1"
+	case 2:
+		return "auto2"
+	case 3:
+		return "locked"
+	case 4:
+		return "outdoor"
+	case 5:
+		return "indoor"
+	case 6:
+		return "fluorescent"
+	case 7:
+		return "sodium"
+	case 14:
+		return "incandescent"
+	case 15:
+		return "warm"
+	case 16:
+		return "natural"
+	default:
+		return "auto"
+	}
+}
+
+func isapiWhiteBalanceToCode(style string) int {
+	if c, ok := parseWhiteBalanceCode(style); ok {
+		return int(c)
+	}
+	return 13 // Auto
+}
+
+func parseNoiseReduceModeCode(v any) (uint8, bool) {
+	if s, ok := v.(string); ok {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "close", "off", "disable":
+			return 0, true
+		case "general", "normal":
+			return 1, true
+		case "advanced", "expert":
+			return 2, true
+		}
+	}
+	n, ok := toIntClamped(v, 0, 2)
+	if !ok {
+		return 0, false
+	}
+	return uint8(n), true
+}
+
+func noiseReduceCodeToISAPI(code uint8) string {
+	switch code {
+	case 1:
+		return "general"
+	case 2:
+		return "advanced"
+	default:
+		return "close"
+	}
+}
+
+func isapiNoiseReduceToCode(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "general", "normal":
+		return 1
+	case "advanced", "expert":
+		return 2
+	default:
+		return 0
+	}
+}
+
+func parseExposureModeCode(v any) (uint8, bool) {
+	if s, ok := v.(string); ok {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "manual":
+			return 0, true
+		case "auto":
+			return 1, true
+		}
+	}
+	n, ok := toIntClamped(v, 0, 1)
+	if !ok {
+		return 0, false
+	}
+	return uint8(n), true
+}
+
+func exposureCodeToISAPI(code uint8) string {
+	if code == 0 {
+		return "manual"
+	}
+	return "auto"
+}
+
+func isapiExposureToCode(t string) int {
+	if strings.EqualFold(strings.TrimSpace(t), "manual") {
+		return 0
+	}
+	return 1
+}
+
+func isapiFlipToAxes(enabled bool, style string) (flip, mirror bool) {
+	if !enabled {
+		return false, false
+	}
+	switch strings.ToUpper(strings.TrimSpace(style)) {
+	case "LEFTRIGHT":
+		return false, true
+	case "UPDOWN":
+		return true, false
+	case "CENTER":
+		return true, true
+	default:
+		return false, false
+	}
+}
+
+func axesToISAPIFlip(flip, mirror bool) (enabled bool, style string) {
+	switch {
+	case flip && mirror:
+		return true, "CENTER"
+	case flip:
+		return true, "UPDOWN"
+	case mirror:
+		return true, "LEFTRIGHT"
+	default:
+		return false, "CLOSE"
+	}
+}
+
+func ccdParamToMaps(cfg *hik8000.CCDParamCfg) (color, options map[string]any) {
+	color = map[string]any{
+		"Brightness": int(cfg.Brightness),
+		"Contrast":   int(cfg.Contrast),
+		"Saturation": int(cfg.Saturation),
+		"Sharpness":  int(cfg.Sharpness),
+		"Hue":        int(cfg.Hue),
+	}
+	options = map[string]any{
+		"Flip":                (cfg.Mirror & 0x02) != 0,
+		"Mirror":              (cfg.Mirror & 0x01) != 0,
+		"DayNightColor":       ccdFilterTypeToDayNightColor(cfg.DayNightFilterType),
+		"DayNightSensitivity": int(cfg.DayNightN2D),
+		"DayNightFilterTime":  int(cfg.DayNightFilterTime),
+		"WDREnable":           int(cfg.WDREnabled),
+		"WideDynamicRange":    int(cfg.WDRLevel1),
+		"BacklightMode":       int(cfg.BackLightMode),
+		"BacklightLevel":      int(cfg.BackLightLevel),
+		"HLC":                 (cfg.EnableFunc & hik8000.CCDEnableFuncLightInhibit) != 0,
+		"SmartIR":             (cfg.EnableFunc & hik8000.CCDEnableFuncSmartIR) != 0,
+		"AntiFlicker":         int(cfg.PowerLineFreq),
+		"WhiteBalance":        int(cfg.WhiteBalanceMode),
+		"NoiseReduceMode":     int(cfg.NoiseRemoveEnable),
+		"NoiseReduceLevel":    int(cfg.NoiseRemoveLevel),
+		"ExposureMode":        int(cfg.ExposureMode),
+		"GainLevel":           int(cfg.GainLevel),
+	}
+	return color, options
+}
+
+func applyPictureChangesToCCD(cfg *hik8000.CCDParamCfg, colorChanges, optionsChanges map[string]any) {
+	if colorChanges != nil {
+		if v, ok := colorChanges["Brightness"]; ok {
+			if n, valid := toIntClamped(v, 0, 100); valid {
+				cfg.Brightness = uint8(n)
+			}
+		}
+		if v, ok := colorChanges["Contrast"]; ok {
+			if n, valid := toIntClamped(v, 0, 100); valid {
+				cfg.Contrast = uint8(n)
+			}
+		}
+		if v, ok := colorChanges["Saturation"]; ok {
+			if n, valid := toIntClamped(v, 0, 100); valid {
+				cfg.Saturation = uint8(n)
+			}
+		}
+		if v, ok := colorChanges["Sharpness"]; ok {
+			if n, valid := toIntClamped(v, 0, 100); valid {
+				cfg.Sharpness = uint8(n)
+			}
+		}
+		if v, ok := colorChanges["Hue"]; ok {
+			if n, valid := toIntClamped(v, 0, 100); valid {
+				cfg.Hue = uint8(n)
+			}
+		}
+	}
+	if optionsChanges == nil {
+		return
+	}
+
+	// Orientation (bit0 = Mirror LR, bit1 = Flip UD). Preserve untouched axis!
+	if v, ok := optionsChanges["Mirror"]; ok {
+		if on, valid := toBoolValue(v); valid {
+			if on {
+				cfg.Mirror |= 0x01
+			} else {
+				cfg.Mirror &^= 0x01
+			}
+		}
+	}
+	if v, ok := optionsChanges["Flip"]; ok {
+		if on, valid := toBoolValue(v); valid {
+			if on {
+				cfg.Mirror |= 0x02
+			} else {
+				cfg.Mirror &^= 0x02
+			}
+		}
+	}
+
+	if v, ok := optionsChanges["DayNightColor"]; ok {
+		if ft, valid := parseDayNightColorToCCD(v); valid {
+			cfg.DayNightFilterType = ft
+		}
+	}
+	if v, ok := optionsChanges["DayNightSensitivity"]; ok {
+		if n, valid := toIntClamped(v, 0, 7); valid {
+			cfg.DayNightN2D = uint8(n)
+			cfg.DayNightD2N = uint8(n)
+		}
+	}
+	if v, ok := optionsChanges["DayNightFilterTime"]; ok {
+		if n, valid := toIntClamped(v, 0, 120); valid {
+			cfg.DayNightFilterTime = uint8(n)
+		}
+	}
+
+	if v, ok := optionsChanges["WDREnable"]; ok {
+		if code, valid := parseWDREnableCode(v); valid {
+			cfg.WDREnabled = code
+		}
+	}
+	if v, ok := optionsChanges["WideDynamicRange"]; ok {
+		if n, valid := toIntClamped(v, 0, 100); valid {
+			cfg.WDRLevel1 = uint8(n)
+		}
+	}
+
+	if v, ok := optionsChanges["BacklightMode"]; ok {
+		if code, valid := parseBacklightModeCode(v); valid {
+			cfg.BackLightMode = code
+		}
+	}
+	if v, ok := optionsChanges["BacklightLevel"]; ok {
+		if n, valid := toIntClamped(v, 0, 15); valid {
+			cfg.BackLightLevel = uint8(n)
+		}
+	}
+
+	if v, ok := optionsChanges["HLC"]; ok {
+		if on, valid := toBoolValue(v); valid {
+			if on {
+				cfg.EnableFunc |= hik8000.CCDEnableFuncLightInhibit
+			} else {
+				cfg.EnableFunc &^= hik8000.CCDEnableFuncLightInhibit
+			}
+		}
+	}
+	if v, ok := optionsChanges["SmartIR"]; ok {
+		if on, valid := toBoolValue(v); valid {
+			if on {
+				cfg.EnableFunc |= hik8000.CCDEnableFuncSmartIR
+			} else {
+				cfg.EnableFunc &^= hik8000.CCDEnableFuncSmartIR
+			}
+		}
+	}
+
+	if v, ok := optionsChanges["AntiFlicker"]; ok {
+		if code, valid := parseAntiFlickerCode(v); valid {
+			cfg.PowerLineFreq = code
+		}
+	}
+	if v, ok := optionsChanges["WhiteBalance"]; ok {
+		if code, valid := parseWhiteBalanceCode(v); valid {
+			cfg.WhiteBalanceMode = code
+		}
+	}
+
+	if v, ok := optionsChanges["NoiseReduceMode"]; ok {
+		if code, valid := parseNoiseReduceModeCode(v); valid {
+			cfg.NoiseRemoveEnable = code
+		}
+	}
+	if v, ok := optionsChanges["NoiseReduceLevel"]; ok {
+		if n, valid := toIntClamped(v, 0, 100); valid {
+			cfg.NoiseRemoveLevel = uint8(n)
+			if cfg.NoiseRemoveEnable == 2 {
+				cfg.NoiseRemoveSpectral = uint8(n)
+				cfg.NoiseRemoveTemporal = uint8(n)
+			}
+		}
+	}
+
+	if v, ok := optionsChanges["ExposureMode"]; ok {
+		if code, valid := parseExposureModeCode(v); valid {
+			cfg.ExposureMode = code
+		}
+	}
+	if v, ok := optionsChanges["GainLevel"]; ok {
+		if n, valid := toIntClamped(v, 0, 100); valid {
+			cfg.GainLevel = uint8(n)
+		}
+	}
+}
+
+func isapiImageToMaps(img *hik.ImageConfig) (color, options map[string]any) {
+	color = map[string]any{}
+	options = map[string]any{}
+	if img == nil {
+		return color, options
+	}
+	if img.HasColor {
+		color["Brightness"] = img.Brightness
+		color["Contrast"] = img.Contrast
+		color["Saturation"] = img.Saturation
+		if img.HasHue {
+			color["Hue"] = img.Hue
+		}
+	}
+	if img.HasSharpness {
+		color["Sharpness"] = img.Sharpness
+	}
+	if img.HasImageFlip {
+		flip, mirror := isapiFlipToAxes(img.FlipEnabled, img.FlipStyle)
+		options["Flip"] = flip
+		options["Mirror"] = mirror
+	}
+	if img.HasIrcutFilter {
+		options["DayNightColor"] = isapiIrcutToDayNightColor(img.IrcutFilterType)
+		if img.HasFilterLevel {
+			options["DayNightSensitivity"] = img.NightToDayLevel
+		}
+		if img.HasFilterTime {
+			options["DayNightFilterTime"] = img.NightToDayFilterTime
+		}
+	}
+	if img.HasWDR {
+		options["WDREnable"] = isapiWDRToCode(img.WDRMode)
+		options["WideDynamicRange"] = img.WDRLevel
+	}
+	if img.HasBLC {
+		options["BacklightMode"] = isapiBLCToCode(img.BLCMode)
+		if img.HasBLCLevel {
+			options["BacklightLevel"] = img.BLCLevel
+		}
+	}
+	if img.HasHLC {
+		options["HLC"] = img.HLCEnabled
+	}
+	if img.HasSmartIR {
+		options["SmartIR"] = img.SmartIREnabled
+	}
+	if img.HasPowerLine {
+		options["AntiFlicker"] = isapiPowerLineToCode(img.PowerLineFreq)
+	}
+	if img.HasWhiteBalance {
+		options["WhiteBalance"] = isapiWhiteBalanceToCode(img.WhiteBalanceStyle)
+	}
+	if img.HasNoiseReduce {
+		options["NoiseReduceMode"] = isapiNoiseReduceToCode(img.NoiseReduceMode)
+		options["NoiseReduceLevel"] = img.NoiseReduceLevel
+	}
+	if img.HasExposure {
+		options["ExposureMode"] = isapiExposureToCode(img.ExposureType)
+	}
+	if img.HasGain {
+		options["GainLevel"] = img.GainLevel
+	}
+	return color, options
+}
+
+func buildISAPIImageUpdate(cur *hik.ImageConfig, colorChanges, optionsChanges map[string]any) hik.ImageUpdate {
+	var upd hik.ImageUpdate
+	if colorChanges != nil {
+		if v, ok := colorChanges["Brightness"]; ok {
+			if n, valid := toIntClamped(v, 0, 100); valid {
+				upd.Brightness = &n
+			}
+		}
+		if v, ok := colorChanges["Contrast"]; ok {
+			if n, valid := toIntClamped(v, 0, 100); valid {
+				upd.Contrast = &n
+			}
+		}
+		if v, ok := colorChanges["Saturation"]; ok {
+			if n, valid := toIntClamped(v, 0, 100); valid {
+				upd.Saturation = &n
+			}
+		}
+		if v, ok := colorChanges["Hue"]; ok {
+			if n, valid := toIntClamped(v, 0, 100); valid {
+				upd.Hue = &n
+			}
+		}
+		if v, ok := colorChanges["Sharpness"]; ok {
+			if n, valid := toIntClamped(v, 0, 100); valid {
+				upd.Sharpness = &n
+			}
+		}
+	}
+	if optionsChanges == nil {
+		return upd
+	}
+
+	_, hasFlip := optionsChanges["Flip"]
+	_, hasMirror := optionsChanges["Mirror"]
+	if hasFlip || hasMirror {
+		curFlip, curMirror := false, false
+		if cur != nil && cur.HasImageFlip {
+			curFlip, curMirror = isapiFlipToAxes(cur.FlipEnabled, cur.FlipStyle)
+		}
+		if hasFlip {
+			if b, valid := toBoolValue(optionsChanges["Flip"]); valid {
+				curFlip = b
+			}
+		}
+		if hasMirror {
+			if b, valid := toBoolValue(optionsChanges["Mirror"]); valid {
+				curMirror = b
+			}
+		}
+		en, style := axesToISAPIFlip(curFlip, curMirror)
+		upd.FlipEnabled = &en
+		upd.FlipStyle = &style
+	}
+
+	if v, ok := optionsChanges["DayNightColor"]; ok {
+		if ft, valid := parseDayNightColorToCCD(v); valid {
+			s := dayNightColorToISAPI(ccdFilterTypeToDayNightColor(ft))
+			upd.IrcutFilterType = &s
+		}
+	}
+	if v, ok := optionsChanges["DayNightSensitivity"]; ok {
+		if n, valid := toIntClamped(v, 0, 7); valid {
+			upd.NightToDayLevel = &n
+		}
+	}
+	if v, ok := optionsChanges["DayNightFilterTime"]; ok {
+		if n, valid := toIntClamped(v, 0, 120); valid {
+			upd.NightToDayFilterTime = &n
+		}
+	}
+
+	if v, ok := optionsChanges["WDREnable"]; ok {
+		if code, valid := parseWDREnableCode(v); valid {
+			s := wdrCodeToISAPI(code)
+			upd.WDRMode = &s
+		}
+	}
+	if v, ok := optionsChanges["WideDynamicRange"]; ok {
+		if n, valid := toIntClamped(v, 0, 100); valid {
+			upd.WDRLevel = &n
+		}
+	}
+
+	if v, ok := optionsChanges["BacklightMode"]; ok {
+		if code, valid := parseBacklightModeCode(v); valid {
+			s := backlightCodeToISAPI(code)
+			upd.BLCMode = &s
+		}
+	}
+	if v, ok := optionsChanges["BacklightLevel"]; ok {
+		if n, valid := toIntClamped(v, 0, 15); valid {
+			upd.BLCLevel = &n
+		}
+	}
+
+	if v, ok := optionsChanges["HLC"]; ok {
+		if on, valid := toBoolValue(v); valid {
+			upd.HLCEnabled = &on
+		}
+	}
+	if v, ok := optionsChanges["SmartIR"]; ok {
+		if on, valid := toBoolValue(v); valid {
+			upd.SmartIREnabled = &on
+		}
+	}
+
+	if v, ok := optionsChanges["AntiFlicker"]; ok {
+		if code, valid := parseAntiFlickerCode(v); valid {
+			s := antiFlickerCodeToISAPI(code)
+			upd.PowerLineFreq = &s
+		}
+	}
+	if v, ok := optionsChanges["WhiteBalance"]; ok {
+		if code, valid := parseWhiteBalanceCode(v); valid {
+			s := whiteBalanceCodeToISAPI(code)
+			upd.WhiteBalanceStyle = &s
+		}
+	}
+
+	if v, ok := optionsChanges["NoiseReduceMode"]; ok {
+		if code, valid := parseNoiseReduceModeCode(v); valid {
+			s := noiseReduceCodeToISAPI(code)
+			upd.NoiseReduceMode = &s
+		}
+	}
+	if v, ok := optionsChanges["NoiseReduceLevel"]; ok {
+		if n, valid := toIntClamped(v, 0, 100); valid {
+			upd.NoiseReduceLevel = &n
+		}
+	}
+
+	if v, ok := optionsChanges["ExposureMode"]; ok {
+		if code, valid := parseExposureModeCode(v); valid {
+			s := exposureCodeToISAPI(code)
+			upd.ExposureType = &s
+		}
+	}
+	if v, ok := optionsChanges["GainLevel"]; ok {
+		if n, valid := toIntClamped(v, 0, 100); valid {
+			upd.GainLevel = &n
+		}
+	}
+	return upd
+}
+
+func ccdPictureCaps() map[string]any {
+	return map[string]any{
+		"colorMax":        100,
+		"SetColor":        "true",
+		"Sharpness":       "true",
+		"Flip":            "true",
+		"Mirror":          "true",
+		"Rotate90":        "false",
+		"DayNightColor":   "true",
+		"WDREnable":       "true",
+		"BacklightMode":   "true",
+		"HLC":             "true",
+		"SmartIR":         "true",
+		"AntiFlicker":     "true",
+		"WhiteBalance":    "true",
+		"NoiseReduceMode": "true",
+		"ExposureMode":    "true",
+		"NightOptions":    "false",
+	}
+}
+
+func isapiPictureCaps(img *hik.ImageConfig) map[string]any {
+	boolCap := func(b bool) string {
+		if b {
+			return "true"
+		}
+		return "false"
+	}
+	wb := "0"
+	if img != nil && img.HasWhiteBalance {
+		wb = "true"
 	}
 	return map[string]any{
+		"colorMax":        100,
+		"SetColor":        boolCap(img != nil && img.HasColor),
+		"Sharpness":       boolCap(img != nil && img.HasSharpness),
+		"Flip":            boolCap(img != nil && img.HasImageFlip),
+		"Mirror":          boolCap(img != nil && img.HasImageFlip),
+		"Rotate90":        "false",
+		"DayNightColor":   boolCap(img != nil && img.HasIrcutFilter),
+		"WDREnable":       boolCap(img != nil && img.HasWDR),
+		"BacklightMode":   boolCap(img != nil && img.HasBLC),
+		"HLC":             boolCap(img != nil && img.HasHLC),
+		"SmartIR":         boolCap(img != nil && img.HasSmartIR),
+		"AntiFlicker":     boolCap(img != nil && img.HasPowerLine),
+		"WhiteBalance":    wb,
+		"NoiseReduceMode": boolCap(img != nil && img.HasNoiseReduce),
+		"ExposureMode":    boolCap(img != nil && img.HasExposure),
+		"NightOptions":    "false",
+	}
+}
+
+func videoEffectPictureCaps() map[string]any {
+	return map[string]any{
+		"colorMax":      255,
+		"SetColor":      "true",
 		"Flip":          "false",
 		"Mirror":        "false",
 		"Rotate90":      "false",
 		"DayNightColor": "false",
 		"WhiteBalance":  "0",
 		"NightOptions":  "false",
-	}, nil
+	}
+}
+
+func isHikCCDNotSupported(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, hik8000.ErrUnsupported) {
+		return true
+	}
+	var se *hik8000.StatusError
+	if errors.As(err, &se) {
+		return se.Status == 13 || se.Status == 6 || se.Status == 14
+	}
+	return false
+}
+
+func isISAPIImageUnsupported(err error) bool {
+	if err == nil {
+		return false
+	}
+	var httpErr *isapi.HTTPStatusError
+	if errors.As(err, &httpErr) {
+		switch httpErr.StatusCode {
+		case 403, 404, 405, 501:
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "notsupport") ||
+		strings.Contains(msg, "invalidoperation") ||
+		strings.Contains(msg, "statuscode=4")
+}
+
+func (h *hikCamera) setPicMode(mode int, isapiCaps map[string]any) {
+	h.picMu.Lock()
+	h.picMode = mode
+	if isapiCaps != nil {
+		h.picISAPICaps = isapiCaps
+	}
+	h.picMu.Unlock()
+}
+
+func (h *hikCamera) getPicMode() (int, map[string]any) {
+	h.picMu.Lock()
+	defer h.picMu.Unlock()
+	if h.picISAPICaps == nil {
+		return h.picMode, nil
+	}
+	cp := make(map[string]any, len(h.picISAPICaps))
+	for k, v := range h.picISAPICaps {
+		cp[k] = v
+	}
+	return h.picMode, cp
+}
+
+// GetPicture reads picture/color/ISP parameters with priority:
+//  1. Port 8000/8443 binary CCDParamCfg (0x111096 / Ex 0x111098) — native 0..100 + full ISP options
+//  2. ISAPI /ISAPI/Image/channels/{ch} (HTTP :80 or Port 8000 STDXMLConfig) — native 0..100 + ISP options
+//  3. Legacy Port 8000 GetVideoEffect (0x30007) fallback — 0..255 color only
+func (h *hikCamera) GetPicture(ctx context.Context, channel int) (map[string]any, map[string]any, error) {
+	ch := h.resolveChannel1(channel)
+	var ccdErr error
+
+	// Priority 1: Port 8000 binary CCDParamCfg (works on all EZVIZ & Hikvision IPCs)
+	if h.sdk != nil {
+		cfg, err := h.sdk.GetCCDParamCfg(ctx, ch)
+		if err == nil {
+			h.setPicMode(hikPicModeCCD, nil)
+			col, opts := ccdParamToMaps(cfg)
+			return col, opts, nil
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return nil, nil, err
+		}
+		ccdErr = err
+		if !isHikCCDNotSupported(err) {
+			return nil, nil, err
+		}
+	}
+
+	// Priority 2: ISAPI /ISAPI/Image/channels/{ch} (HTTP :80 or Port 8000 STDXML)
+	if h.client != nil && (h.sdk == nil || h.supportsSTDXML(ctx)) {
+		img, err := h.client.GetImageChannel(ctx, ch)
+		if err == nil {
+			h.setPicMode(hikPicModeISAPI, isapiPictureCaps(img))
+			col, opts := isapiImageToMaps(img)
+			return col, opts, nil
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return nil, nil, err
+		}
+		if h.sdk == nil {
+			if isISAPIImageUnsupported(err) {
+				return nil, nil, fmt.Errorf("hik: ISAPI image channel %d unsupported (%v): %w", ch, err, ErrUnsupported)
+			}
+			return nil, nil, err
+		}
+	}
+
+	// Priority 3: Legacy Port 8000 GetVideoEffect (0x30007) fallback
+	if h.sdk != nil {
+		eff, err := h.sdk.GetVideoEffect(ctx, ch)
+		if err == nil {
+			h.setPicMode(hikPicModeVideoEffect, nil)
+			return videoEffectToMap(eff), map[string]any{}, nil
+		}
+		if ccdErr != nil {
+			return nil, nil, fmt.Errorf("hik8000: CCDParamCfg (%v) and VideoEffect (%w) failed", ccdErr, err)
+		}
+		return nil, nil, err
+	}
+
+	return nil, nil, fmt.Errorf("hik: picture settings unavailable: %w", ErrUnsupported)
+}
+
+// SetPicture performs a lossless read-modify-write update of picture/color/ISP
+// settings using the same Priority 1 (CCDParamCfg) -> 2 (ISAPI Image) -> 3
+// (legacy VideoEffect) order, then reads back live device state to verify.
+func (h *hikCamera) SetPicture(ctx context.Context, channel int, colorChanges, optionsChanges map[string]any) (map[string]any, map[string]any, error) {
+	ch := h.resolveChannel1(channel)
+	var ccdErr error
+
+	// Priority 1: Port 8000 binary CCDParamCfg lossless RMW
+	if h.sdk != nil {
+		cfg, err := h.sdk.GetCCDParamCfg(ctx, ch)
+		if err == nil {
+			h.setPicMode(hikPicModeCCD, nil)
+			applyPictureChangesToCCD(cfg, colorChanges, optionsChanges)
+			if err := h.sdk.SetCCDParamCfg(ctx, ch, cfg); err != nil {
+				return nil, nil, err
+			}
+			after, rerr := h.sdk.GetCCDParamCfg(ctx, ch)
+			if rerr != nil {
+				col, opts := ccdParamToMaps(cfg)
+				return col, opts, nil
+			}
+			col, opts := ccdParamToMaps(after)
+			return col, opts, nil
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return nil, nil, err
+		}
+		ccdErr = err
+		if !isHikCCDNotSupported(err) {
+			return nil, nil, err
+		}
+	}
+
+	// Priority 2: ISAPI /ISAPI/Image/channels/{ch} lossless XML RMW
+	if h.client != nil && (h.sdk == nil || h.supportsSTDXML(ctx)) {
+		cur, err := h.client.GetImageChannel(ctx, ch)
+		if err == nil {
+			h.setPicMode(hikPicModeISAPI, isapiPictureCaps(cur))
+			upd := buildISAPIImageUpdate(cur, colorChanges, optionsChanges)
+			if err := h.client.UpdateImageChannel(ctx, ch, upd); err != nil {
+				return nil, nil, err
+			}
+			after, rerr := h.client.GetImageChannel(ctx, ch)
+			if rerr != nil {
+				col, opts := isapiImageToMaps(cur)
+				return col, opts, nil
+			}
+			h.setPicMode(hikPicModeISAPI, isapiPictureCaps(after))
+			col, opts := isapiImageToMaps(after)
+			return col, opts, nil
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return nil, nil, err
+		}
+		if h.sdk == nil {
+			if isISAPIImageUnsupported(err) {
+				return nil, nil, fmt.Errorf("hik: ISAPI image channel %d unsupported (%v): %w", ch, err, ErrUnsupported)
+			}
+			return nil, nil, err
+		}
+	}
+
+	// Priority 3: Legacy Port 8000 SetVideoEffect (0x30008) fallback
+	if h.sdk != nil {
+		eff, err := h.sdk.GetVideoEffect(ctx, ch)
+		if err != nil {
+			if ccdErr != nil {
+				return nil, nil, fmt.Errorf("hik8000: CCDParamCfg (%v) and VideoEffect (%w) failed", ccdErr, err)
+			}
+			return nil, nil, err
+		}
+		h.setPicMode(hikPicModeVideoEffect, nil)
+		if v, ok := colorChanges["Brightness"]; ok {
+			if b, valid := toByteClamped(v); valid {
+				eff.Brightness = b
+			}
+		}
+		if v, ok := colorChanges["Contrast"]; ok {
+			if b, valid := toByteClamped(v); valid {
+				eff.Contrast = b
+			}
+		}
+		if v, ok := colorChanges["Saturation"]; ok {
+			if b, valid := toByteClamped(v); valid {
+				eff.Saturation = b
+			}
+		}
+		if v, ok := colorChanges["Hue"]; ok {
+			if b, valid := toByteClamped(v); valid {
+				eff.Hue = b
+			}
+		}
+		if err := h.sdk.SetVideoEffect(ctx, ch, eff); err != nil {
+			return nil, nil, err
+		}
+		after, err := h.sdk.GetVideoEffect(ctx, ch)
+		if err != nil {
+			return videoEffectToMap(eff), map[string]any{}, nil
+		}
+		return videoEffectToMap(after), map[string]any{}, nil
+	}
+
+	return nil, nil, fmt.Errorf("hik: picture settings unavailable: %w", ErrUnsupported)
+}
+
+// GetPictureCaps returns real Hikvision/EZVIZ picture capability flags (including
+// colorMax: 100 for CCDParamCfg/ISAPI, or colorMax: 255 on legacy VideoEffect).
+func (h *hikCamera) GetPictureCaps(ctx context.Context, channel int) (map[string]any, error) {
+	mode, cachedCaps := h.getPicMode()
+	if mode == hikPicModeUnknown {
+		if _, _, err := h.GetPicture(ctx, channel); err != nil {
+			return nil, err
+		}
+		mode, cachedCaps = h.getPicMode()
+	}
+	switch mode {
+	case hikPicModeCCD:
+		return ccdPictureCaps(), nil
+	case hikPicModeISAPI:
+		if cachedCaps != nil {
+			return cachedCaps, nil
+		}
+		return ccdPictureCaps(), nil
+	case hikPicModeVideoEffect:
+		return videoEffectPictureCaps(), nil
+	default:
+		return nil, fmt.Errorf("hik: picture caps unavailable: %w", ErrUnsupported)
+	}
 }
 
 // GetTimeConfig reads the device clock (0x20500) and NTP config (0x20112) over

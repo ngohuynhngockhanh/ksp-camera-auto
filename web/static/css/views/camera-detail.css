@@ -103,6 +103,266 @@
     color: var(--accent);
   }
 
+  /* Picture / Color Editor (Hikvision/EZVIZ + Dahua/Raysharp) */
+  .pf-section-body .pf-row-wide {
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .pf-presets {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+    margin-bottom: 12px;
+  }
+  .pf-presets-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    margin-bottom: 8px;
+  }
+  .pf-presets-title {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--text-2);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .pf-presets-hint {
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .pf-presets-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pf-preset-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 32px;
+    padding: 4px 12px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background var(--transition), border-color var(--transition), color var(--transition);
+  }
+  .pf-preset-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--surface-hover);
+  }
+  .pf-preset-btn.is-active {
+    background: var(--glass-bg-accent);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .pf-preset-btn.pf-preset-reset {
+    border-style: dashed;
+    color: var(--text-2);
+  }
+  .pf-preset-btn.pf-preset-reset:hover:not(:disabled) {
+    color: var(--text);
+  }
+
+  .pf-group {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg);
+    margin-bottom: 10px;
+    overflow: hidden;
+  }
+  .pf-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  .pf-group-title {
+    margin: 0;
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .pf-group-badge {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--muted);
+    padding: 1px 7px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    white-space: nowrap;
+  }
+  .pf-group-body {
+    padding: 12px 14px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+    gap: 10px 14px;
+    align-items: end;
+  }
+  .pf-group-body .pf-row {
+    margin: 0;
+    max-width: none;
+    min-width: 0;
+  }
+  .pf-group-body .pf-row-wide {
+    grid-column: 1 / -1;
+  }
+  .pf-row.is-dimmed {
+    opacity: 0.56;
+    transition: opacity var(--transition);
+  }
+  .pf-row.is-dimmed:focus-within,
+  .pf-row.is-dimmed:hover {
+    opacity: 0.92;
+  }
+
+  .pf-flip180-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background var(--transition), border-color var(--transition);
+  }
+  .pf-flip180-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--surface-hover);
+  }
+  .pf-flip180-btn.is-active {
+    background: var(--glass-bg-accent);
+    border-color: var(--accent);
+  }
+  .pf-flip180-btn:disabled {
+    opacity: 0.52;
+    cursor: not-allowed;
+  }
+  .pf-flip180-icon {
+    flex: 0 0 auto;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1rem;
+    color: var(--accent);
+  }
+  .pf-flip180-btn.is-active .pf-flip180-icon {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+  .pf-flip180-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .pf-flip180-text strong {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .pf-flip180-text small {
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .pf-flip180-pill {
+    flex: 0 0 auto;
+    padding: 3px 9px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+  .pf-flip180-btn.is-active .pf-flip180-pill {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+
+  .pf-toggle-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 38px;
+    padding: 7px 10px;
+    margin: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 0.85rem;
+    font-weight: 500;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color var(--transition), background var(--transition);
+  }
+  .pf-toggle-row:hover {
+    border-color: var(--accent);
+    background: var(--surface-hover);
+  }
+  .pf-toggle-row:has(input:disabled) {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .pf-toggle-row input[type="checkbox"] {
+    flex: 0 0 auto;
+    margin: 0;
+    width: 18px;
+    min-width: 18px;
+    height: 18px;
+    accent-color: var(--accent);
+  }
+  .pf-toggle-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    line-height: 1.3;
+  }
+
+  .pf-num-unit {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .pf-num-unit input[type="number"] {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .pf-unit {
+    flex: 0 0 auto;
+    font-size: 0.8rem;
+    color: var(--muted);
+    font-family: var(--font-mono);
+  }
+
   /* Fullscreen rules live at the bottom of @layer views so they override mobile max-height: 148px */
 
   /* Raysharp AI Workspace */
@@ -218,8 +478,15 @@
 
   @media (max-width: 767px) {
     #ce-tabs .tab-btn,
-    .detail-preview-actions .btn {
+    .detail-preview-actions .btn,
+    .pf-preset-btn,
+    .pf-flip180-btn,
+    .pf-toggle-row {
       min-height: var(--tap-min);
+    }
+    .pf-group-body {
+      padding: 10px 12px;
+      gap: 10px;
     }
     #ce-panel-ptz .ptz-pad {
       max-width: 240px;

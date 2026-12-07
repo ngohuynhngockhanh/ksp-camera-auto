@@ -199,13 +199,12 @@ type Camera interface {
 	Close() error
 }
 
-// PictureSettings is implemented by cameras that support Dahua-style
-// color/picture tuning (VideoColor + VideoInOptions — brightness/contrast/
-// hue/saturation, flip/mirror/rotate, white balance, and the day/night
-// exposure sub-profiles). Only dahuaCamera implements it: Hikvision has no
-// equivalent in this codebase, and this deliberately isn't folded into the
-// common Camera interface (unlike ChannelInfo/OSD, which both vendors
-// support in some form) — callers must type-assert:
+// PictureSettings is implemented by cameras that support color/picture/ISP
+// tuning (brightness/contrast/saturation/sharpness/hue, flip/mirror,
+// day/night, WDR/BLC/HLC/SmartIR, white balance, noise reduction, exposure).
+// Implemented by dahuaCamera, hikCamera (Hikvision/EZVIZ via Port 8000
+// CCDParamCfg, ISAPI /ISAPI/Image/channels/{ch}, or legacy VideoEffect
+// fallback), and raysharpCamera. Callers type-assert:
 //
 //	ps, ok := cam.(camera.PictureSettings)
 type PictureSettings interface {
@@ -1109,6 +1108,10 @@ type hikCamera struct {
 	devCfgLoaded bool
 	devCfg       *hik8000.DeviceCfgV40
 	isEZVIZ      bool
+
+	picMu        sync.Mutex
+	picMode      int // 0=unknown, 1=ccd, 2=isapi, 3=videoEffect
+	picISAPICaps map[string]any
 }
 
 func (h *hikCamera) Close() error {

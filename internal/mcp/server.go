@@ -50,6 +50,7 @@ func NewServer(cfg *config.Config, inv *config.Inventory, shinobiClient *shinobi
 	registry := NewRegistry()
 	registerCameraInventoryTools(registry, cfg, inv)
 	registerCameraConfigTools(registry, cfg, inv)
+	registerPictureTools(registry, cfg, inv)
 	registerDiscoveryDiagnosisTools(registry, cfg, inv)
 	registerShinobiTools(registry, cfg, inv, shinobiClient)
 	registerRedbidaTools(registry, cfg, rSvc)

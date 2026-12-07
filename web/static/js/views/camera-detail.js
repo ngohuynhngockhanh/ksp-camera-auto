@@ -31,6 +31,7 @@ export const ctx = {
     const t = ctx.tile;
     return t ? (bridge().getCameras?.() || []).find(c => c.id === t.camId) || null : null;
   },
+  refreshPreview: () => loadPreview(true),
 };
 
 // Lazy tab loaders; a tab loads once per camera (per channel for PER_CHANNEL_TABS).
@@ -139,7 +140,7 @@ function applyCapabilities(cam) {
   const supportsPTZ = isFull || cam.vendor === 'xiongmai' || cam.vendor === 'hikvision';
   const supportsMaint = isFull || cam.vendor === 'xiongmai' || cam.vendor === 'hikvision';
   const fullOnly = `Chỉ Dahua/KBVision và Raysharp hỗ trợ — camera này là ${cam.vendor}.`;
-  const picOnly = `Chỉ Dahua/KBVision, Hikvision/EZVIZ (cổng 8000) và Raysharp hỗ trợ — camera này là ${cam.vendor}.`;
+  const picOnly = `Chỉ Dahua/KBVision, Hikvision/EZVIZ và Raysharp hỗ trợ — camera này là ${cam.vendor}.`;
   const ptzMaintOnly = `Chỉ Dahua/KBVision, Hikvision/EZVIZ (cổng 8000), Raysharp và Xiongmai hỗ trợ — camera này là ${cam.vendor}.`;
   const caps = {
     picture: [supportsPicture, picOnly],

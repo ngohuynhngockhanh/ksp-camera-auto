@@ -36,7 +36,9 @@ type mockHikConfig struct {
 	step1Base64    bool // Status 100 instead of 99
 	salted         bool
 	sha256Mode     bool
+	support2       byte
 	support4       byte
+	support6       byte
 	support7       byte
 	supportExt0    byte
 	supportExt8    byte
@@ -365,8 +367,10 @@ func (s *mockHikServer) handleLogin(conn net.Conn, peek [16]byte, totalLen uint3
 	devInfo[0x36] = 1 // startChan=1
 	devInfo[0x39] = 1 // 1 disk
 	devInfo[0x3B] = 1 // 1 audio
+	devInfo[0x41] = s.cfg.support2
 	binary.BigEndian.PutUint16(devInfo[0x42:0x44], 0x2266)
 	devInfo[0x49] = s.cfg.support4
+	devInfo[0x4F] = s.cfg.support6
 	devInfo[0x50] = s.cfg.support7
 	binary.BigEndian.PutUint16(devInfo[0x54:0x56], 512)
 	devInfo[0x56] = 1
