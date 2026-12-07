@@ -551,6 +551,113 @@ func (c *CGITransport) ModifyPassword(ctx context.Context, user, oldPass, newPas
 	return err
 }
 
+// QueryLogs fetches one page (up to 128 entries) of audit logs via /cgi-bin/getlog.cgi.
+func (c *CGITransport) QueryLogs(ctx context.Context, beginTime, endTime string, logPos int, logType string) ([]LogEntry, error) {
+	if strings.TrimSpace(logType) == "" {
+		logType = "LogAll"
+	}
+	if logPos < 0 {
+		logPos = 0
+	}
+	resp, err := c.doCGI(ctx, "OPLogQuery", "/cgi-bin/getlog.cgi", map[string]any{
+		"Name": "OPLogQuery",
+		"OPLogQuery": map[string]any{
+			"BeginTime":   beginTime,
+			"EndTime":     endTime,
+			"LogPosition": logPos,
+			"Type":        logType,
+		},
+	})
+	if err != nil {
+		if errors.Is(err, ErrNoRecordings) {
+			return []LogEntry{}, nil
+		}
+		return nil, err
+	}
+	return parseLogEntries(resp), nil
+}
+
+// GetUsers returns sanitized device user accounts via /cgi-bin/usermanager.cgi (GetAllUser).
+// Password hashes are never populated or serialized.
+func (c *CGITransport) GetUsers(ctx context.Context) ([]DeviceUser, error) {
+	resp, err := c.doCGI(ctx, "GetAllUser", "/cgi-bin/usermanager.cgi", map[string]any{
+		"Name": "GetAllUser",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parseDeviceUsers(resp), nil
+}
+
+// GetGroups returns device permission groups via /cgi-bin/usermanager.cgi (GetAllGroup).
+func (c *CGITransport) GetGroups(ctx context.Context) ([]DeviceUserGroup, error) {
+	resp, err := c.doCGI(ctx, "GetAllGroup", "/cgi-bin/usermanager.cgi", map[string]any{
+		"Name": "GetAllGroup",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parseDeviceUserGroups(resp), nil
+}
+
+// GetAuthorityList returns full permission names via /cgi-bin/usermanager.cgi.
+func (c *CGITransport) GetAuthorityList(ctx context.Context) ([]string, error) {
+	resp, err := c.doCGI(ctx, "GetAllAuthority", "/cgi-bin/usermanager.cgi", map[string]any{
+		"Name": "GetAllAuthority",
+	})
+	if err != nil && errors.Is(err, ErrUnsupported) {
+		resp, err = c.doCGI(ctx, "FullAuthorityList", "/cgi-bin/usermanager.cgi", map[string]any{
+			"Name": "FullAuthorityList",
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return parseAuthorityList(resp), nil
+}
+
+// AddUser creates a device user account via /cgi-bin/usermanager.cgi (AddUser).
+func (c *CGITransport) AddUser(ctx context.Context, req AddUserRequest) error {
+	userObj, err := buildAddUserPayload(req)
+	if err != nil {
+		return err
+	}
+	_, err = c.doCGI(ctx, "AddUser", "/cgi-bin/usermanager.cgi", map[string]any{
+		"Name": "AddUser",
+		"User": userObj,
+	})
+	return err
+}
+
+// DeleteUser removes a device user account via /cgi-bin/usermanager.cgi (DeleteUser).
+func (c *CGITransport) DeleteUser(ctx context.Context, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("xiongmai: DeleteUser requires a non-empty username")
+	}
+	_, err := c.doCGI(ctx, "DeleteUser", "/cgi-bin/usermanager.cgi", map[string]any{
+		"Name":     "DeleteUser",
+		"UserName": name,
+		"User":     map[string]any{"Name": name},
+	})
+	return err
+}
+
+// ExportConfigRaw returns ErrUnsupported over HTTP CGI so ExportConfigBackup
+// falls back cleanly to building a sanitized JSON configuration bundle.
+func (c *CGITransport) ExportConfigRaw(_ context.Context) ([]byte, error) {
+	return nil, fmt.Errorf("%w: binary ConfigExport is only supported over Sofia TCP", ErrUnsupported)
+}
+
+// DefaultConfig invokes OPDefaultConfig via /cgi-bin/opdev.cgi with selective section flags.
+func (c *CGITransport) DefaultConfig(ctx context.Context, opts map[string]bool) error {
+	if len(opts) == 0 {
+		return errors.New("xiongmai: DefaultConfig requires non-empty options")
+	}
+	_, err := c.OpDev(ctx, "OPDefaultConfig", opts)
+	return err
+}
+
 func (c *CGITransport) Snapshot(ctx context.Context, channel int) ([]byte, error) {
 	if _, err := c.Login(ctx); err != nil {
 		return nil, err

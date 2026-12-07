@@ -19,10 +19,11 @@ var (
 	ErrSessionExpired       = errors.New("xiongmai: session expired")
 	ErrRSAHandshakeRequired = errors.New("xiongmai: device requires RSA/CGI login (Ret 205)")
 	ErrUnsupported          = errors.New("xiongmai: feature or config unsupported by firmware")
+	ErrAuthorityDenied      = errors.New("xiongmai: insufficient account authority (Ret 107)")
 	ErrNoRecordings         = errors.New("xiongmai: no recordings found")
 )
 
-// Xiongmai Ret status codes (from Web/plugin/language.js:1632).
+// Xiongmai Ret status codes (from Web/plugin/language.js:1632 and live 4.2 audit).
 const (
 	RetOK              = 100
 	RetUnknownErr      = 101
@@ -44,6 +45,7 @@ const (
 	RetAccountLocked   = 206
 	RetIPBanned        = 207
 	RetNeedReboot      = 603
+	RetConfigNotFound  = 607
 	RetConfigNotExist  = 609
 )
 
@@ -66,10 +68,20 @@ func (e *RetError) Error() string {
 	return fmt.Sprintf("xiongmai: Ret=%d (%s)", e.Ret, msg)
 }
 
+func (e *RetError) isLoginOp() bool {
+	op := strings.ToLower(strings.TrimSpace(e.Op))
+	return op == "login" || op == "cgilogin" || op == "getsalt"
+}
+
 func (e *RetError) Is(target error) bool {
 	switch target {
 	case ErrAuthFailed:
-		return e.Ret == RetBadPassword || e.Ret == RetBadPassword2 || e.Ret == RetNoPower
+		if e.Ret == RetBadPassword || e.Ret == RetBadPassword2 {
+			return true
+		}
+		return e.Ret == RetNoPower && e.isLoginOp()
+	case ErrAuthorityDenied:
+		return e.Ret == RetNoPower && !e.isLoginOp()
 	case ErrAccountLocked:
 		return e.Ret == RetAccountLocked || e.Ret == RetIPBanned
 	case ErrSessionExpired:
@@ -77,7 +89,7 @@ func (e *RetError) Is(target error) bool {
 	case ErrRSAHandshakeRequired:
 		return e.Ret == RetRSARequired
 	case ErrUnsupported:
-		return e.Ret == RetNoSupport || e.Ret == RetConfigNotExist || e.Ret == RetInvalidReq
+		return e.Ret == RetNoSupport || e.Ret == RetConfigNotFound || e.Ret == RetConfigNotExist || e.Ret == RetInvalidReq
 	case ErrNoRecordings:
 		return e.Ret == RetNotFoundFile || e.Ret == RetNoFindFile2
 	default:
@@ -113,7 +125,7 @@ func retCodeDescription(ret int) string {
 		return "account temporarily locked"
 	case RetIPBanned:
 		return "IP blocked by device filter"
-	case RetConfigNotExist:
+	case RetConfigNotFound, RetConfigNotExist:
 		return "configuration table does not exist"
 	default:
 		return "device error"
@@ -151,6 +163,46 @@ type RecordFile struct {
 	StreamType string
 }
 
+// LogEntry represents one device audit/system log entry returned by OPLogQuery
+// (Sofia MsgID 1442 or HTTP CGI /cgi-bin/getlog.cgi).
+type LogEntry struct {
+	Position int    `json:"position"`
+	Time     string `json:"time"`
+	Type     string `json:"type"`
+	User     string `json:"user,omitempty"`
+	Data     string `json:"data,omitempty"`
+}
+
+// DeviceUser represents a sanitized Xiongmai user account.
+// Password hashes are intentionally omitted and never populated or serialized.
+type DeviceUser struct {
+	Name          string   `json:"name"`
+	Group         string   `json:"group"`
+	Memo          string   `json:"memo,omitempty"`
+	AuthorityList []string `json:"authorityList,omitempty"`
+	Reserved      bool     `json:"reserved,omitempty"`
+	Sharable      bool     `json:"sharable,omitempty"`
+	NoMD5         bool     `json:"noMD5,omitempty"`
+}
+
+// DeviceUserGroup represents a Xiongmai permission group.
+type DeviceUserGroup struct {
+	Name          string   `json:"name"`
+	Memo          string   `json:"memo,omitempty"`
+	AuthorityList []string `json:"authorityList,omitempty"`
+}
+
+// AddUserRequest carries parameters for creating a device user account.
+// Password is write-only and intentionally excluded from JSON serialization.
+type AddUserRequest struct {
+	Name          string   `json:"name"`
+	Password      string   `json:"-"` // write-only secret; never serialized
+	Group         string   `json:"group,omitempty"`
+	Memo          string   `json:"memo,omitempty"`
+	AuthorityList []string `json:"authorityList,omitempty"`
+	Sharable      bool     `json:"sharable,omitempty"`
+}
+
 // Transport abstracts the underlying wire protocol for Xiongmai devices so
 // domain operations (System, Encode, OSD, Storage, Network, Playback) work
 // identically over Sofia TCP (:34567) and HTTP CGI + WebSocket (:80).
@@ -169,6 +221,14 @@ type Transport interface {
 	ModifyPassword(ctx context.Context, user, oldPass, newPass string) error
 	Snapshot(ctx context.Context, channel int) ([]byte, error)
 	DownloadRecordFile(ctx context.Context, w io.Writer, channel int, file RecordFile, start, end time.Time) error
+	QueryLogs(ctx context.Context, beginTime, endTime string, logPos int, logType string) ([]LogEntry, error)
+	GetUsers(ctx context.Context) ([]DeviceUser, error)
+	GetGroups(ctx context.Context) ([]DeviceUserGroup, error)
+	GetAuthorityList(ctx context.Context) ([]string, error)
+	AddUser(ctx context.Context, req AddUserRequest) error
+	DeleteUser(ctx context.Context, name string) error
+	ExportConfigRaw(ctx context.Context) ([]byte, error)
+	DefaultConfig(ctx context.Context, opts map[string]bool) error
 	Close() error
 }
 
@@ -226,4 +286,161 @@ func parseIntOrHex(v any) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+func stringSliceFromAny(v any) []string {
+	arr, ok := v.([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s, ok := item.(string); ok {
+			s = strings.TrimSpace(s)
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func parseLogEntries(resp map[string]any) []LogEntry {
+	if resp == nil {
+		return []LogEntry{}
+	}
+	var rawArr []any
+	for _, k := range []string{"OPLogQuery", "Log", "Logs"} {
+		if arr, ok := resp[k].([]any); ok {
+			rawArr = arr
+			break
+		}
+	}
+	if len(rawArr) == 0 {
+		return []LogEntry{}
+	}
+	out := make([]LogEntry, 0, len(rawArr))
+	for _, item := range rawArr {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, LogEntry{
+			Position: intFieldAny(m, "Position", "LogPosition"),
+			Time:     strings.TrimSpace(stringFieldAny(m, "Time")),
+			Type:     strings.TrimSpace(stringFieldAny(m, "Type")),
+			User:     strings.TrimSpace(stringFieldAny(m, "User", "UserName")),
+			Data:     strings.TrimSpace(stringFieldAny(m, "Data", "Detail")),
+		})
+	}
+	return out
+}
+
+// parseDeviceUsers decodes Users/GetAllUser payloads without ever reading or
+// exposing password hashes.
+func parseDeviceUsers(resp map[string]any) []DeviceUser {
+	if resp == nil {
+		return []DeviceUser{}
+	}
+	var rawArr []any
+	for _, k := range []string{"Users", "GetAllUser", "User"} {
+		if arr, ok := resp[k].([]any); ok {
+			rawArr = arr
+			break
+		}
+	}
+	if len(rawArr) == 0 {
+		return []DeviceUser{}
+	}
+	out := make([]DeviceUser, 0, len(rawArr))
+	for _, item := range rawArr {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := strings.TrimSpace(stringFieldAny(m, "Name", "UserName"))
+		if name == "" {
+			continue
+		}
+		out = append(out, DeviceUser{
+			Name:          name,
+			Group:         strings.TrimSpace(stringFieldAny(m, "Group")),
+			Memo:          strings.TrimSpace(stringFieldAny(m, "Memo")),
+			AuthorityList: stringSliceFromAny(m["AuthorityList"]),
+			Reserved:      boolFieldAny(m, "Reserved"),
+			Sharable:      boolFieldAny(m, "Sharable"),
+			NoMD5:         boolFieldAny(m, "NoMD5"),
+		})
+	}
+	return out
+}
+
+func parseDeviceUserGroups(resp map[string]any) []DeviceUserGroup {
+	if resp == nil {
+		return []DeviceUserGroup{}
+	}
+	var rawArr []any
+	for _, k := range []string{"Groups", "GetAllGroup", "Group"} {
+		if arr, ok := resp[k].([]any); ok {
+			rawArr = arr
+			break
+		}
+	}
+	if len(rawArr) == 0 {
+		return []DeviceUserGroup{}
+	}
+	out := make([]DeviceUserGroup, 0, len(rawArr))
+	for _, item := range rawArr {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := strings.TrimSpace(stringFieldAny(m, "Name", "GroupName"))
+		if name == "" {
+			continue
+		}
+		out = append(out, DeviceUserGroup{
+			Name:          name,
+			Memo:          strings.TrimSpace(stringFieldAny(m, "Memo")),
+			AuthorityList: stringSliceFromAny(m["AuthorityList"]),
+		})
+	}
+	return out
+}
+
+func parseAuthorityList(resp map[string]any) []string {
+	if resp == nil {
+		return []string{}
+	}
+	for _, k := range []string{"AuthorityList", "FullAuthorityList", "GetAllAuthority"} {
+		if list := stringSliceFromAny(resp[k]); len(list) > 0 {
+			return list
+		}
+	}
+	return []string{}
+}
+
+func buildAddUserPayload(req AddUserRequest) (map[string]any, error) {
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return nil, errors.New("xiongmai: AddUser requires a non-empty username")
+	}
+	group := strings.TrimSpace(req.Group)
+	if group == "" {
+		group = "user"
+	}
+	authList := req.AuthorityList
+	if authList == nil {
+		authList = []string{}
+	}
+	return map[string]any{
+		"Name":          name,
+		"Password":      MD5_8(req.Password),
+		"Group":         group,
+		"Memo":          req.Memo,
+		"AuthorityList": authList,
+		"Reserved":      false,
+		"Sharable":      req.Sharable,
+		"NoMD5":         false,
+	}, nil
 }

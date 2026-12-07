@@ -2,8 +2,11 @@ package camera
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,11 +15,12 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
 
-// Compile-time OOP interface conformance assertions for xiongmaiCamera.
+// Compile-time OOP interface conformance assertions for xiongmaiCamera core capabilities.
 var (
 	_ Camera             = (*xiongmaiCamera)(nil)
 	_ FPSSettings        = (*xiongmaiCamera)(nil)
 	_ DeviceIdentity     = (*xiongmaiCamera)(nil)
+	_ PictureSettings    = (*xiongmaiCamera)(nil)
 	_ NetworkSettings    = (*xiongmaiCamera)(nil)
 	_ Rebooter           = (*xiongmaiCamera)(nil)
 	_ StorageManager     = (*xiongmaiCamera)(nil)
@@ -62,6 +66,39 @@ func (x *xiongmaiCamera) resolveChannel(channel int) int {
 		return x.device.NVRChannel - 1
 	}
 	return channel
+}
+
+func (x *xiongmaiCamera) xiongmaiChannel(channel int) (int, error) {
+	if channel < 0 {
+		return 0, fmt.Errorf("xiongmai: channel %d must be >= 0: %w", channel, ErrInvalidParam)
+	}
+	return x.resolveChannel(channel), nil
+}
+
+// wrapXiongmaiErr maps Xiongmai protocol sentinel errors onto vendor-neutral
+// camera sentinels so the HTTP layer returns exact status codes:
+//   - xiongmai.ErrAuthorityDenied (Ret 107) -> camera.ErrAuthorityDenied (403)
+//   - xiongmai.ErrUnsupported (Ret 607/609/102/103) -> camera.ErrUnsupported (501)
+//   - invalid parameters -> camera.ErrInvalidParam (400)
+func wrapXiongmaiErr(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrInvalidParam) || errors.Is(err, ErrUnsupported) || errors.Is(err, ErrAuthorityDenied) {
+		return err
+	}
+	if errors.Is(err, xiongmai.ErrAuthorityDenied) {
+		return fmt.Errorf("xiongmai %s: %w: %w", op, ErrAuthorityDenied, err)
+	}
+	if errors.Is(err, xiongmai.ErrUnsupported) {
+		return fmt.Errorf("xiongmai %s: %w: %w", op, ErrUnsupported, err)
+	}
+	return fmt.Errorf("xiongmai %s: %w", op, err)
+}
+
+func validXiongmaiIPv4(s string) bool {
+	ip := net.ParseIP(strings.TrimSpace(s))
+	return ip != nil && ip.To4() != nil
 }
 
 func (x *xiongmaiCamera) Close() error {
@@ -411,20 +448,146 @@ func (x *xiongmaiCamera) SetOSDLines(ctx context.Context, channel int, lines []s
 	return x.client.SetOSDLines(ctx, x.resolveChannel(channel), lines, enabled)
 }
 
+func (x *xiongmaiCamera) GetPicture(ctx context.Context, channel int) (map[string]any, map[string]any, error) {
+	ch, err := x.xiongmaiChannel(channel)
+	if err != nil {
+		return nil, nil, err
+	}
+	color, options, err := x.client.GetPicture(ctx, ch)
+	if err != nil {
+		return nil, nil, wrapXiongmaiErr("GetPicture", err)
+	}
+	return color, options, nil
+}
+
+func (x *xiongmaiCamera) SetPicture(ctx context.Context, channel int, colorChanges, optionsChanges map[string]any) (map[string]any, map[string]any, error) {
+	ch, err := x.xiongmaiChannel(channel)
+	if err != nil {
+		return nil, nil, err
+	}
+	color, options, err := x.client.SetPicture(ctx, ch, colorChanges, optionsChanges)
+	if err != nil {
+		return nil, nil, wrapXiongmaiErr("SetPicture", err)
+	}
+	return color, options, nil
+}
+
+func (x *xiongmaiCamera) GetPictureCaps(ctx context.Context, channel int) (map[string]any, error) {
+	ch, err := x.xiongmaiChannel(channel)
+	if err != nil {
+		return nil, err
+	}
+	caps, err := x.client.GetPictureCaps(ctx, ch)
+	if err != nil {
+		return nil, wrapXiongmaiErr("GetPictureCaps", err)
+	}
+	return caps, nil
+}
+
 func (x *xiongmaiCamera) GetNetworkConfig(ctx context.Context) (dahua.NetworkConfig, error) {
-	return x.client.GetNetworkConfig(ctx)
+	cfg, err := x.client.GetNetworkConfig(ctx)
+	if err != nil {
+		return dahua.NetworkConfig{}, wrapXiongmaiErr("GetNetworkConfig", err)
+	}
+	return cfg, nil
 }
 
 func (x *xiongmaiCamera) SetStaticIP(ctx context.Context, iface string, dhcpEnable bool, ip, mask, gateway string, dns []string) error {
-	return x.client.SetStaticIP(ctx, iface, dhcpEnable, ip, mask, gateway, dns)
+	if !dhcpEnable {
+		if !validXiongmaiIPv4(ip) {
+			return fmt.Errorf("xiongmai: invalid IPv4 address %q: %w", ip, ErrInvalidParam)
+		}
+		if !validXiongmaiIPv4(mask) {
+			return fmt.Errorf("xiongmai: invalid IPv4 netmask %q: %w", mask, ErrInvalidParam)
+		}
+		if !validXiongmaiIPv4(gateway) {
+			return fmt.Errorf("xiongmai: invalid IPv4 gateway %q: %w", gateway, ErrInvalidParam)
+		}
+	}
+	for i, d := range dns {
+		if strings.TrimSpace(d) != "" && !validXiongmaiIPv4(d) {
+			return fmt.Errorf("xiongmai: invalid DNS[%d] %q: %w", i, d, ErrInvalidParam)
+		}
+	}
+	return wrapXiongmaiErr("SetStaticIP", x.client.SetStaticIP(ctx, iface, dhcpEnable, ip, mask, gateway, dns))
 }
 
 func (x *xiongmaiCamera) GetWiFiConfig(ctx context.Context) (map[string]map[string]any, error) {
-	return map[string]map[string]any{}, nil
+	wc, err := x.client.GetWiFi(ctx)
+	if err != nil {
+		return nil, wrapXiongmaiErr("GetWiFi", err)
+	}
+	// Security invariant: NEVER include "Keys" or any raw passphrase on GET.
+	entry := map[string]any{
+		"Enable":         wc.Enable,
+		"SSID":           wc.SSID,
+		"Auth":           wc.Auth,
+		"Encryption":     wc.Auth,
+		"EncryptionType": wc.Auth,
+		"EncrypType":     wc.EncrypType,
+		"EncryptType":    wc.EncrypType,
+		"HasPassword":    wc.HasPassword,
+	}
+	if wc.HostIP != "" {
+		entry["IPAddress"] = wc.HostIP
+	}
+	if wc.Submask != "" {
+		entry["SubnetMask"] = wc.Submask
+	}
+	if wc.Gateway != "" {
+		entry["DefaultGateway"] = wc.Gateway
+	}
+	if wc.Channel > 0 {
+		entry["Channel"] = wc.Channel
+	}
+	return map[string]map[string]any{"wlan0": entry}, nil
 }
 
-func (x *xiongmaiCamera) SetWiFiConfig(ctx context.Context, iface, ssid, password, encryption string) error {
-	return fmt.Errorf("xiongmai: cấu hình Wi-Fi chưa hỗ trợ trên model này")
+func normalizeXiongmaiWiFiSecurity(encryption string) (auth, encrypType string, specified bool) {
+	raw := strings.TrimSpace(encryption)
+	if raw == "" {
+		return "", "", false
+	}
+	switch strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(raw, "-", ""), "_", "")) {
+	case "off", "none", "open":
+		return "OPEN", "NONE", true
+	case "wep":
+		return "WEP", "WEP", true
+	case "wpa", "wpapsk":
+		return "WPAPSK", "TKIP", true
+	case "wpa2", "wpa2psk", "wpa2aes", "wpawpa2", "wpawpa2psk":
+		return "WPA2PSK", "AES", true
+	default:
+		return raw, "", true
+	}
+}
+
+func (x *xiongmaiCamera) SetWiFiConfig(ctx context.Context, _ string, ssid, password, encryption string) error {
+	ssid = strings.TrimSpace(ssid)
+	if ssid == "" {
+		return fmt.Errorf("xiongmai: Wi-Fi SSID is required: %w", ErrInvalidParam)
+	}
+	if len(ssid) > 32 {
+		return fmt.Errorf("xiongmai: Wi-Fi SSID length %d exceeds 32 bytes: %w", len(ssid), ErrInvalidParam)
+	}
+	en := true
+	upd := xiongmai.WiFiUpdate{
+		Enable: &en,
+		SSID:   &ssid,
+	}
+	if auth, encType, ok := normalizeXiongmaiWiFiSecurity(encryption); ok {
+		upd.Auth = &auth
+		if encType != "" {
+			upd.EncrypType = &encType
+		}
+	}
+	// Preserve stored Keys on the device when password is left blank.
+	if password != "" {
+		p := password
+		upd.Password = &p
+	}
+	_, err := x.client.SetWiFi(ctx, upd)
+	return wrapXiongmaiErr("SetWiFi", err)
 }
 
 func (x *xiongmaiCamera) ScanWiFi(ctx context.Context) ([]dahua.WiFiAP, error) {
@@ -432,59 +595,107 @@ func (x *xiongmaiCamera) ScanWiFi(ctx context.Context) ([]dahua.WiFiAP, error) {
 }
 
 func (x *xiongmaiCamera) Reboot(ctx context.Context) error {
-	return x.client.Reboot(ctx)
+	return wrapXiongmaiErr("Reboot", x.client.Reboot(ctx))
 }
 
 func (x *xiongmaiCamera) GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, error) {
-	return x.client.GetStorageInfo(ctx)
+	devs, err := x.client.GetStorageInfo(ctx)
+	if err != nil {
+		return nil, wrapXiongmaiErr("GetStorageInfo", err)
+	}
+	return devs, nil
 }
 
 func (x *xiongmaiCamera) FormatStorage(ctx context.Context, name string) error {
-	return x.client.FormatStorage(ctx, name)
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("xiongmai: storage disk name is required: %w", ErrInvalidParam)
+	}
+	return wrapXiongmaiErr("FormatStorage", x.client.FormatStorage(ctx, name))
 }
 
 func (x *xiongmaiCamera) GetRemoteDevices(ctx context.Context) ([]dahua.RemoteChannel, error) {
-	return x.client.GetRemoteDevices(ctx)
+	devs, err := x.client.GetRemoteDevices(ctx)
+	if err != nil {
+		return nil, wrapXiongmaiErr("GetRemoteDevices", err)
+	}
+	return devs, nil
 }
 
 func (x *xiongmaiCamera) GetAutoReboot(ctx context.Context) (dahua.AutoReboot, error) {
-	return x.client.GetAutoReboot(ctx)
+	ar, err := x.client.GetAutoReboot(ctx)
+	if err != nil {
+		return dahua.AutoReboot{}, wrapXiongmaiErr("GetAutoReboot", err)
+	}
+	return ar, nil
 }
 
 func (x *xiongmaiCamera) SetAutoReboot(ctx context.Context, ar dahua.AutoReboot) error {
-	return x.client.SetAutoReboot(ctx, ar)
+	if ar.Day < 0 || ar.Day > 8 {
+		return fmt.Errorf("xiongmai: invalid auto-reboot day %d (want 0..8): %w", ar.Day, ErrInvalidParam)
+	}
+	if ar.Hour < 0 || ar.Hour > 23 {
+		return fmt.Errorf("xiongmai: invalid auto-reboot hour %d (want 0..23): %w", ar.Hour, ErrInvalidParam)
+	}
+	if ar.Minute < 0 || ar.Minute > 59 {
+		return fmt.Errorf("xiongmai: invalid auto-reboot minute %d (want 0..59): %w", ar.Minute, ErrInvalidParam)
+	}
+	return wrapXiongmaiErr("SetAutoReboot", x.client.SetAutoReboot(ctx, ar))
 }
 
 func (x *xiongmaiCamera) GetTimeConfig(ctx context.Context) (dahua.TimeConfig, error) {
-	return x.client.GetTimeConfig(ctx)
+	cfg, err := x.client.GetTimeConfig(ctx)
+	if err != nil {
+		return dahua.TimeConfig{}, wrapXiongmaiErr("GetTimeConfig", err)
+	}
+	return cfg, nil
 }
 
 func (x *xiongmaiCamera) SetTimeConfig(ctx context.Context, cfg dahua.TimeConfig) error {
-	return x.client.SetTimeConfig(ctx, cfg)
+	return wrapXiongmaiErr("SetTimeConfig", x.client.SetTimeConfig(ctx, cfg))
 }
 
 func (x *xiongmaiCamera) GetRecordState(ctx context.Context, channelCount int) ([]dahua.RecordChannelState, error) {
-	return x.client.GetRecordState(ctx, channelCount)
+	st, err := x.client.GetRecordState(ctx, channelCount)
+	if err != nil {
+		return nil, wrapXiongmaiErr("GetRecordState", err)
+	}
+	return st, nil
 }
 
 func (x *xiongmaiCamera) EnableTimingRecord(ctx context.Context, channels []int) error {
-	return x.client.EnableTimingRecord(ctx, channels)
+	return wrapXiongmaiErr("EnableTimingRecord", x.client.EnableTimingRecord(ctx, channels))
 }
 
 func (x *xiongmaiCamera) RestartRecording(ctx context.Context, channels []int) error {
-	return x.client.RestartRecording(ctx, channels)
+	return wrapXiongmaiErr("RestartRecording", x.client.RestartRecording(ctx, channels))
 }
 
 func (x *xiongmaiCamera) GetUptime(ctx context.Context) (time.Duration, error) {
-	return x.client.GetUptime(ctx)
+	up, err := x.client.GetUptime(ctx)
+	if err != nil {
+		return 0, wrapXiongmaiErr("GetUptime", err)
+	}
+	return up, nil
 }
 
 func (x *xiongmaiCamera) FindRecordings(ctx context.Context, channel int, start, end time.Time) ([]dahua.Recording, error) {
-	return x.client.FindRecordings(ctx, x.resolveChannel(channel), start, end)
+	ch, err := x.xiongmaiChannel(channel)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := x.client.FindRecordings(ctx, ch, start, end)
+	if err != nil {
+		return nil, wrapXiongmaiErr("FindRecordings", err)
+	}
+	return recs, nil
 }
 
 func (x *xiongmaiCamera) StreamPlayback(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
-	return x.client.StreamPlaybackMP4(ctx, w, x.resolveChannel(channel), start, end)
+	ch, err := x.xiongmaiChannel(channel)
+	if err != nil {
+		return err
+	}
+	return wrapXiongmaiErr("StreamPlayback", x.client.StreamPlaybackMP4(ctx, w, ch, start, end))
 }
 
 func (x *xiongmaiCamera) StreamPlaybackFast(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
@@ -492,13 +703,69 @@ func (x *xiongmaiCamera) StreamPlaybackFast(ctx context.Context, w io.Writer, ch
 }
 
 func (x *xiongmaiCamera) StreamNative(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
-	return x.client.DownloadNative(ctx, w, x.resolveChannel(channel), start, end)
+	ch, err := x.xiongmaiChannel(channel)
+	if err != nil {
+		return err
+	}
+	return wrapXiongmaiErr("StreamNative", x.client.DownloadNative(ctx, w, ch, start, end))
+}
+
+func validateXiongmaiPTZCommand(code string, speed int) error {
+	raw := strings.TrimSpace(code)
+	if raw == "" {
+		return fmt.Errorf("xiongmai PTZ: command code is required: %w", ErrInvalidParam)
+	}
+	base := raw
+	hasColon := false
+	explicitPreset := 0
+	if idx := strings.IndexByte(raw, ':'); idx >= 0 {
+		hasColon = true
+		base = strings.TrimSpace(raw[:idx])
+		pStr := strings.TrimSpace(raw[idx+1:])
+		if pStr != "" {
+			n, err := strconv.Atoi(pStr)
+			if err != nil {
+				return fmt.Errorf("xiongmai PTZ: invalid preset number %q: %w", pStr, ErrInvalidParam)
+			}
+			explicitPreset = n
+		}
+	}
+	switch strings.ToLower(base) {
+	case "gotopreset", "setpreset", "clearpreset", "removepreset", "deletepreset":
+		preset := explicitPreset
+		if !hasColon || preset == 0 {
+			if !hasColon {
+				preset = speed
+			}
+		}
+		if preset < 1 || preset > 255 {
+			return fmt.Errorf("xiongmai PTZ %s: preset %d out of range [1..255]: %w", base, preset, ErrInvalidParam)
+		}
+	}
+	return nil
 }
 
 func (x *xiongmaiCamera) PTZMove(ctx context.Context, channel int, code string, speed int, start bool) error {
-	return x.client.PTZMove(ctx, x.resolveChannel(channel), code, speed, start)
+	ch, err := x.xiongmaiChannel(channel)
+	if err != nil {
+		return err
+	}
+	if err := validateXiongmaiPTZCommand(code, speed); err != nil {
+		return err
+	}
+	if err := x.client.PTZMove(ctx, ch, code, speed, start); err != nil {
+		if strings.Contains(err.Error(), "invalid preset") || strings.Contains(err.Error(), "out of range") {
+			return fmt.Errorf("%v: %w", err, ErrInvalidParam)
+		}
+		return wrapXiongmaiErr("PTZMove", err)
+	}
+	return nil
 }
 
 func (x *xiongmaiCamera) CallRaw(ctx context.Context, apiPath string, reqData any) (map[string]any, error) {
-	return x.client.CallRaw(ctx, apiPath, reqData)
+	res, err := x.client.CallRaw(ctx, apiPath, reqData)
+	if err != nil {
+		return nil, wrapXiongmaiErr("CallRaw", err)
+	}
+	return res, nil
 }

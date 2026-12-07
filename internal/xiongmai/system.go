@@ -2,6 +2,7 @@ package xiongmai
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -291,8 +292,69 @@ func parseHexOrDecBytesFromMB(v any) int64 {
 	return 0
 }
 
-// GetStorageInfo queries StorageInfo and maps partitions to dahua.StorageDevice.
-func (c *Client) GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, error) {
+// StoragePartitionDetail captures one partition reported by Xiongmai StorageInfo.
+type StoragePartitionDetail struct {
+	PartNo        int    `json:"partNo"`
+	LogicSerialNo int    `json:"logicSerialNo"`
+	DriverType    int    `json:"driverType"` // raw DirverType: 0=ReadWrite, 1=ReadOnly, 2=Redundant, 3=Snapshot
+	WorkMode      string `json:"workMode"`   // "ReadWrite" | "ReadOnly" | "Redundant" | "Snapshot"
+	IsCurrent     bool   `json:"isCurrent"`
+	Status        int    `json:"status"` // 0=OK, non-zero=error/unformatted
+	TotalBytes    int64  `json:"totalBytes"`
+	RemainBytes   int64  `json:"remainBytes"`
+	UsedBytes     int64  `json:"usedBytes"`
+	OldStartTime  string `json:"oldStartTime,omitempty"`
+	OldEndTime    string `json:"oldEndTime,omitempty"`
+	NewStartTime  string `json:"newStartTime,omitempty"`
+	NewEndTime    string `json:"newEndTime,omitempty"`
+}
+
+// StorageDiskInfo captures one physical disk from Xiongmai StorageInfo.
+type StorageDiskInfo struct {
+	PhysicalNo   int                      `json:"physicalNo"`
+	PartNumber   int                      `json:"partNumber"`
+	ModelNumber  string                   `json:"modelNumber,omitempty"`
+	SerialNumber string                   `json:"serialNumber,omitempty"`
+	WorkMode     string                   `json:"workMode"`
+	Status       int                      `json:"status"`
+	TotalBytes   int64                    `json:"totalBytes"`
+	RemainBytes  int64                    `json:"remainBytes"`
+	UsedBytes    int64                    `json:"usedBytes"`
+	Partitions   []StoragePartitionDetail `json:"partitions"`
+}
+
+func storageWorkModeFromDriverType(dt int) string {
+	switch dt {
+	case 1:
+		return "ReadOnly"
+	case 2:
+		return "Redundant"
+	case 3:
+		return "Snapshot"
+	default:
+		return "ReadWrite"
+	}
+}
+
+func normalizeStorageWorkModeForOP(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "readwrite", "rw", "read_write", "0":
+		return "ReadWrite", nil
+	case "readonly", "ro", "read_only", "1":
+		return "ReadOnly", nil
+	case "redundant", "redundancy", "2":
+		return "Redundant", nil
+	case "snapshot", "snap", "3":
+		return "SnapShot", nil
+	default:
+		return "", fmt.Errorf("xiongmai: unsupported storage work mode %q (want ReadWrite, ReadOnly, Redundant, or Snapshot)", mode)
+	}
+}
+
+// GetStorageInfoDetailed queries StorageInfo and parses full physical disk and
+// partition metadata including the firmware "DirverType" field, timestamps,
+// ModelNumber, SerialNumber, IsCurrent, and Status.
+func (c *Client) GetStorageInfoDetailed(ctx context.Context) ([]StorageDiskInfo, error) {
 	tr, err := c.Transport(ctx)
 	if err != nil {
 		return nil, err
@@ -300,15 +362,15 @@ func (c *Client) GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, err
 	resp, err := tr.GetInfo(ctx, "StorageInfo")
 	if err != nil {
 		if isUnsupportedErr(err) {
-			return []dahua.StorageDevice{}, nil
+			return []StorageDiskInfo{}, nil
 		}
 		return nil, err
 	}
 	rawArr, ok := resp["StorageInfo"].([]any)
 	if !ok || len(rawArr) == 0 {
-		return []dahua.StorageDevice{}, nil
+		return []StorageDiskInfo{}, nil
 	}
-	out := make([]dahua.StorageDevice, 0)
+	out := make([]StorageDiskInfo, 0, len(rawArr))
 	for i, item := range rawArr {
 		disk, ok := item.(map[string]any)
 		if !ok {
@@ -318,40 +380,130 @@ func (c *Client) GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, err
 		if physNo == 0 && i > 0 {
 			physNo = i
 		}
-		var totalBytes, freeBytes int64
-		health := "Success"
+		di := StorageDiskInfo{
+			PhysicalNo:   physNo,
+			PartNumber:   intFieldAny(disk, "PartNumber"),
+			ModelNumber:  strings.TrimSpace(stringFieldAny(disk, "ModelNumber")),
+			SerialNumber: strings.TrimSpace(stringFieldAny(disk, "SerialNumber")),
+			WorkMode:     "ReadWrite",
+		}
 		parts, _ := disk["Partition"].([]any)
-		for _, pRaw := range parts {
+		var firstMode, currentMode string
+		for pIdx, pRaw := range parts {
 			pm, ok := pRaw.(map[string]any)
 			if !ok {
 				continue
 			}
-			totalBytes += parseHexOrDecBytesFromMB(pm["TotalSpace"])
-			freeBytes += parseHexOrDecBytesFromMB(pm["RemainSpace"])
-			if st := intFieldAny(pm, "Status"); st != 0 {
-				health = fmt.Sprintf("Status:%d", st)
+			dt := intFieldAny(pm, "DirverType", "DriverType")
+			mode := storageWorkModeFromDriverType(dt)
+			tot := parseHexOrDecBytesFromMB(pm["TotalSpace"])
+			rem := parseHexOrDecBytesFromMB(pm["RemainSpace"])
+			used := tot - rem
+			if used < 0 {
+				used = 0
+			}
+			st := intFieldAny(pm, "Status")
+			isCur := boolFieldAny(pm, "IsCurrent")
+			pDetail := StoragePartitionDetail{
+				PartNo:        pIdx,
+				LogicSerialNo: intFieldAny(pm, "LogicSerialNo"),
+				DriverType:    dt,
+				WorkMode:      mode,
+				IsCurrent:     isCur,
+				Status:        st,
+				TotalBytes:    tot,
+				RemainBytes:   rem,
+				UsedBytes:     used,
+				OldStartTime:  strings.TrimSpace(stringFieldAny(pm, "OldStartTime")),
+				OldEndTime:    strings.TrimSpace(stringFieldAny(pm, "OldEndTime")),
+				NewStartTime:  strings.TrimSpace(stringFieldAny(pm, "NewStartTime")),
+				NewEndTime:    strings.TrimSpace(stringFieldAny(pm, "NewEndTime")),
+			}
+			di.Partitions = append(di.Partitions, pDetail)
+			di.TotalBytes += tot
+			di.RemainBytes += rem
+			di.UsedBytes += used
+			if firstMode == "" {
+				firstMode = mode
+			}
+			if isCur {
+				currentMode = mode
+			}
+			if st != 0 && di.Status == 0 {
+				di.Status = st
 			}
 		}
-		if totalBytes <= 0 {
+		if di.TotalBytes <= 0 {
 			continue
 		}
-		diskName := fmt.Sprintf("Disk-%d", physNo)
-		isErr := health != "Success"
+		if currentMode != "" {
+			di.WorkMode = currentMode
+		} else if firstMode != "" {
+			di.WorkMode = firstMode
+		}
+		out = append(out, di)
+	}
+	return out, nil
+}
+
+// GetStorageInfo queries StorageInfo and maps partitions to dahua.StorageDevice.
+func (c *Client) GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, error) {
+	disks, err := c.GetStorageInfoDetailed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dahua.StorageDevice, 0, len(disks))
+	for _, d := range disks {
+		health := "Success"
+		if d.Status != 0 {
+			health = fmt.Sprintf("Status:%d", d.Status)
+		}
+		diskName := fmt.Sprintf("Disk-%d", d.PhysicalNo)
+		workMode := d.WorkMode
+		if workMode == "" {
+			workMode = "ReadWrite"
+		}
 		out = append(out, dahua.StorageDevice{
 			Name:  diskName,
 			State: health,
 			Details: []dahua.StorageDetail{
 				{
 					Path:       diskName,
-					Type:       "ReadWrite",
-					TotalBytes: totalBytes,
-					UsedBytes:  totalBytes - freeBytes,
-					IsError:    isErr,
+					Type:       workMode,
+					TotalBytes: d.TotalBytes,
+					UsedBytes:  d.UsedBytes,
+					IsError:    d.Status != 0,
 				},
 			},
 		})
 	}
 	return out, nil
+}
+
+// SetStorageWorkMode changes a disk partition's work mode (ReadWrite, ReadOnly,
+// Redundant, or Snapshot) via OPStorageManager Action="SetType".
+func (c *Client) SetStorageWorkMode(ctx context.Context, physicalNo, partNo int, mode string) error {
+	if physicalNo < 0 {
+		return fmt.Errorf("xiongmai: invalid physicalNo %d", physicalNo)
+	}
+	if partNo < 0 {
+		return fmt.Errorf("xiongmai: invalid partNo %d", partNo)
+	}
+	xmType, err := normalizeStorageWorkModeForOP(mode)
+	if err != nil {
+		return err
+	}
+	tr, err := c.Transport(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = tr.OpDev(ctx, "OPStorageManager", map[string]any{
+		"Action":   "SetType",
+		"PartNo":   partNo,
+		"SerialNo": physicalNo,
+		"Type":     xmType,
+	})
+	return err
 }
 
 // FormatStorage clears partition 0 of the specified disk ("Disk-0" -> PartNo 0, SerialNo 0).
@@ -491,7 +643,68 @@ func (c *Client) SetStaticIP(ctx context.Context, _ string, dhcpEnable bool, ip,
 	return nil
 }
 
-// GetTimeConfig queries OPTimeQuery and NetWork.NetNTP.
+// FormatTimeZoneMin converts Xiongmai's System.TimeZone.timeMin (minutes West
+// of UTC, e.g. -420 for UTC+7, +300 for UTC-5) to a canonical offset label.
+func FormatTimeZoneMin(timeMin int) string {
+	eastMin := -timeMin
+	sign := "+"
+	if eastMin < 0 {
+		sign = "-"
+		eastMin = -eastMin
+	}
+	return fmt.Sprintf("UTC%s%02d:%02d", sign, eastMin/60, eastMin%60)
+}
+
+// ParseTimeZoneToMin resolves a timezone descriptor (e.g. "UTC+07:00",
+// "GMT-05:00", "Bangkok") or numeric timezone value into Xiongmai's timeMin
+// (minutes West of UTC, range [-840..840]).
+func ParseTimeZoneToMin(tz int, desc string) (int, bool) {
+	d := strings.TrimSpace(desc)
+	if d != "" {
+		low := strings.ToLower(d)
+		switch {
+		case strings.Contains(low, "bangkok"), strings.Contains(low, "hanoi"),
+			strings.Contains(low, "ho_chi_minh"), strings.Contains(low, "ho chi minh"),
+			strings.Contains(low, "saigon"), strings.Contains(low, "jakarta"):
+			return -420, true
+		case low == "utc" || low == "gmt":
+			return 0, true
+		}
+		s := strings.ToUpper(d)
+		s = strings.TrimPrefix(s, "UTC")
+		s = strings.TrimPrefix(s, "GMT")
+		s = strings.TrimSpace(s)
+		if s != "" && (strings.HasPrefix(s, "+") || strings.HasPrefix(s, "-") || (s[0] >= '0' && s[0] <= '9')) {
+			signEast := 1
+			if strings.HasPrefix(s, "-") {
+				signEast = -1
+				s = s[1:]
+			} else if strings.HasPrefix(s, "+") {
+				s = s[1:]
+			}
+			if hStr, mStr, ok := strings.Cut(s, ":"); ok {
+				h, errH := strconv.Atoi(strings.TrimSpace(hStr))
+				m, errM := strconv.Atoi(strings.TrimSpace(mStr))
+				if errH == nil && errM == nil && h >= 0 && h <= 14 && m >= 0 && m <= 59 {
+					return -signEast * (h*60 + m), true
+				}
+			} else if h, errH := strconv.Atoi(strings.TrimSpace(s)); errH == nil && h >= 0 && h <= 14 {
+				return -signEast * h * 60, true
+			}
+		}
+	}
+	// Xiongmai native timeMin is in minutes West of UTC (e.g. -420, +300).
+	if tz <= -60 && tz >= -840 || tz >= 60 && tz <= 840 {
+		return tz, true
+	}
+	// Small signed hour offset (-12..14 excluding 0 when unset) -> convert hours East to timeMin.
+	if tz != 0 && tz >= -12 && tz <= 14 && d == "" {
+		return -tz * 60, true
+	}
+	return 0, false
+}
+
+// GetTimeConfig queries OPTimeQuery, NetWork.NetNTP, and System.TimeZone.
 func (c *Client) GetTimeConfig(ctx context.Context) (dahua.TimeConfig, error) {
 	tr, err := c.Transport(ctx)
 	if err != nil {
@@ -504,50 +717,78 @@ func (c *Client) GetTimeConfig(ctx context.Context) (dahua.TimeConfig, error) {
 	if nResp, nerr := tr.GetConfig(ctx, "NetWork.NetNTP"); nerr == nil {
 		if nm, ok := nResp["NetWork.NetNTP"].(map[string]any); ok {
 			out.NTPEnable = boolFieldAny(nm, "Enable")
-			out.NTPPort = intFieldAny(nm, "UpdatePeriod")
+			out.UpdatePeriod = intFieldAny(nm, "UpdatePeriod")
 			if srv, ok := nm["Server"].(map[string]any); ok {
 				out.NTPAddress = stringFieldAny(srv, "Name")
 				if p := intFieldAny(srv, "Port"); p > 0 {
 					out.NTPPort = p
 				}
 			}
-			// TimeZone on Xiongmai is stored in minutes West of UTC when |tzMin| >= 60
-			// (e.g. -420 = UTC+7); Sofia IPCs store a table enum index (0..32) instead.
+			// Fallback if System.TimeZone is unavailable: some IPCs store timeMin on NetNTP.
 			tzMin := intFieldAny(nm, "TimeZone")
 			if tzMin <= -60 || tzMin >= 60 {
-				hours := -tzMin / 60
-				mins := (-tzMin) % 60
-				if mins < 0 {
-					mins = -mins
+				out.TimeZone = tzMin
+				out.TimeZoneDesc = FormatTimeZoneMin(tzMin)
+			}
+		}
+	}
+	// Authoritative timezone on live Xiongmai NVR/IPC: System.TimeZone.timeMin
+	// (minutes West of UTC, e.g. -420 = UTC+07:00).
+	if tzResp, tzErr := tr.GetConfig(ctx, "System.TimeZone"); tzErr == nil {
+		if tzMap, ok := tzResp["System.TimeZone"].(map[string]any); ok {
+			if rawMin, exists := tzMap["timeMin"]; exists {
+				if timeMin, ok := parseIntOrHex(rawMin); ok {
+					out.TimeZone = timeMin
+					out.TimeZoneDesc = FormatTimeZoneMin(timeMin)
 				}
-				out.TimeZoneDesc = fmt.Sprintf("GMT%+03d:%02d", hours, mins)
 			}
 		}
 	}
 	return out, nil
 }
 
-// SetTimeConfig sets device clock (OPTimeSetting) and/or NetWork.NetNTP.
+// SetTimeConfig sets device clock (OPTimeSetting), NetWork.NetNTP, and/or System.TimeZone.timeMin.
 func (c *Client) SetTimeConfig(ctx context.Context, cfg dahua.TimeConfig) error {
 	tr, err := c.Transport(ctx)
 	if err != nil {
 		return err
 	}
-	if cfg.NTPAddress != "" {
+	if cfg.NTPAddress != "" || cfg.NTPEnable || cfg.NTPPort > 0 || cfg.UpdatePeriod > 0 {
 		if nResp, nerr := tr.GetConfig(ctx, "NetWork.NetNTP"); nerr == nil {
 			if nm, ok := nResp["NetWork.NetNTP"].(map[string]any); ok {
 				nm["Enable"] = cfg.NTPEnable
+				if cfg.UpdatePeriod > 0 {
+					nm["UpdatePeriod"] = cfg.UpdatePeriod
+				}
 				srv, _ := nm["Server"].(map[string]any)
 				if srv == nil {
 					srv = map[string]any{}
 					nm["Server"] = srv
 				}
-				srv["Name"] = cfg.NTPAddress
+				if cfg.NTPAddress != "" {
+					srv["Name"] = cfg.NTPAddress
+				}
 				if cfg.NTPPort > 0 {
 					srv["Port"] = cfg.NTPPort
 				}
-				_, _ = tr.SetConfig(ctx, "NetWork.NetNTP", nm)
+				if _, werr := tr.SetConfig(ctx, "NetWork.NetNTP", nm); werr != nil && !isUnsupportedErr(werr) {
+					return werr
+				}
 			}
+		} else if !isUnsupportedErr(nerr) && cfg.NTPAddress != "" {
+			return nerr
+		}
+	}
+	if timeMin, ok := ParseTimeZoneToMin(cfg.TimeZone, cfg.TimeZoneDesc); ok {
+		tzMap := map[string]any{"FirstUserTimeZone": false}
+		if tzResp, tzErr := tr.GetConfig(ctx, "System.TimeZone"); tzErr == nil {
+			if existing, ok := tzResp["System.TimeZone"].(map[string]any); ok {
+				tzMap = existing
+			}
+		}
+		tzMap["timeMin"] = timeMin
+		if _, werr := tr.SetConfig(ctx, "System.TimeZone", tzMap); werr != nil && !isUnsupportedErr(werr) {
+			return werr
 		}
 	}
 	if strings.TrimSpace(cfg.CurrentTime) != "" {
@@ -562,12 +803,55 @@ func (c *Client) SetTimeConfig(ctx context.Context, cfg dahua.TimeConfig) error 
 	return nil
 }
 
-var xmAutoRebootDays = []string{
-	"Everyday", "EverySunday", "EveryMonday", "EveryTuesday",
-	"EveryWednesday", "EveryThursday", "EveryFriday", "EverySaturday", "Never",
+var xmShortWeekdays = [8]string{
+	"Everyday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 }
 
-// GetAutoReboot reads General.AutoMaintain.
+var xmEveryWeekdays = [8]string{
+	"Everyday", "EverySunday", "EveryMonday", "EveryTuesday", "EveryWednesday", "EveryThursday", "EveryFriday", "EverySaturday",
+}
+
+func parseXMAutoRebootDay(dayStr string) (enable bool, day int) {
+	s := strings.ToLower(strings.TrimSpace(dayStr))
+	switch s {
+	case "", "never":
+		return false, 0
+	case "everyday":
+		return true, dahua.AutoRebootEveryday
+	case "sunday", "everysunday":
+		return true, 1
+	case "monday", "everymonday":
+		return true, 2
+	case "tuesday", "everytuesday":
+		return true, 3
+	case "wednesday", "everywednesday":
+		return true, 4
+	case "thursday", "everythursday":
+		return true, 5
+	case "friday", "everyfriday":
+		return true, 6
+	case "saturday", "everysaturday":
+		return true, 7
+	default:
+		return false, 0
+	}
+}
+
+func formatXMAutoRebootDay(enable bool, day int, useEveryPrefix bool) string {
+	if !enable {
+		return "Never"
+	}
+	if day == 0 || day == 8 || day < 0 || day > 7 {
+		return "Everyday"
+	}
+	if useEveryPrefix {
+		return xmEveryWeekdays[day]
+	}
+	return xmShortWeekdays[day]
+}
+
+// GetAutoReboot reads General.AutoMaintain, supporting both short weekday names
+// ("Tuesday", "Never", "Everyday") and legacy "Every*" names ("EveryTuesday").
 func (c *Client) GetAutoReboot(ctx context.Context) (dahua.AutoReboot, error) {
 	tr, err := c.Transport(ctx)
 	if err != nil {
@@ -582,19 +866,7 @@ func (c *Client) GetAutoReboot(ctx context.Context) (dahua.AutoReboot, error) {
 		return dahua.AutoReboot{}, fmt.Errorf("xiongmai: missing General.AutoMaintain")
 	}
 	dayStr := stringFieldAny(am, "AutoRebootDay")
-	dayIdx := 0 // 0 = Never in dahua.AutoReboot convention: check dahua mapping
-	for i, d := range xmAutoRebootDays {
-		if strings.EqualFold(d, dayStr) {
-			dayIdx = i
-			break
-		}
-	}
-	enable := !strings.EqualFold(dayStr, "Never") && dayStr != ""
-	if strings.EqualFold(dayStr, "Never") {
-		dayIdx = 0
-	} else if strings.EqualFold(dayStr, "Everyday") {
-		dayIdx = 8
-	}
+	enable, dayIdx := parseXMAutoRebootDay(dayStr)
 	return dahua.AutoReboot{
 		Enable: enable,
 		Day:    dayIdx,
@@ -603,7 +875,9 @@ func (c *Client) GetAutoReboot(ctx context.Context) (dahua.AutoReboot, error) {
 	}, nil
 }
 
-// SetAutoReboot writes General.AutoMaintain.
+// SetAutoReboot writes General.AutoMaintain via lossless read-modify-write,
+// preserving the device's weekday naming style ("Tuesday" vs "EveryTuesday")
+// and sibling fields such as AutoDeleteFilesDays.
 func (c *Client) SetAutoReboot(ctx context.Context, ar dahua.AutoReboot) error {
 	tr, err := c.Transport(ctx)
 	if err != nil {
@@ -617,45 +891,89 @@ func (c *Client) SetAutoReboot(ctx context.Context, ar dahua.AutoReboot) error {
 	if !ok {
 		am = map[string]any{}
 	}
-	dayName := "Never"
-	if !ar.Enable {
-		ar.Day = 0
-	}
-	switch ar.Day {
-	case 0:
-		dayName = "Never"
-	case 1:
-		dayName = "EverySunday"
-	case 2:
-		dayName = "EveryMonday"
-	case 3:
-		dayName = "EveryTuesday"
-	case 4:
-		dayName = "EveryWednesday"
-	case 5:
-		dayName = "EveryThursday"
-	case 6:
-		dayName = "EveryFriday"
-	case 7:
-		dayName = "EverySaturday"
-	default:
-		dayName = "Everyday"
-	}
-	am["AutoRebootDay"] = dayName
+	origDay := strings.TrimSpace(stringFieldAny(am, "AutoRebootDay"))
+	origLow := strings.ToLower(origDay)
+	useEveryPrefix := strings.HasPrefix(origLow, "every") && origLow != "everyday"
+
+	am["AutoRebootDay"] = formatXMAutoRebootDay(ar.Enable, ar.Day, useEveryPrefix)
 	am["AutoRebootHour"] = ar.Hour
-	am["AutoRebootMinute"] = ar.Minute
+	if _, hadMin := am["AutoRebootMinute"]; hadMin || ar.Minute > 0 {
+		am["AutoRebootMinute"] = ar.Minute
+	}
 	_, err = tr.SetConfig(ctx, "General.AutoMaintain", am)
 	return err
 }
 
-// PTZMove maps standard kspcam PTZ direction codes to Xiongmai OPPTZControl.
+func parsePTZPresetCall(code string, speed int) (xmCmd string, preset int, isPreset bool, err error) {
+	raw := strings.TrimSpace(code)
+	base := raw
+	explicitPreset := 0
+	if idx := strings.IndexByte(raw, ':'); idx >= 0 {
+		base = strings.TrimSpace(raw[:idx])
+		pStr := strings.TrimSpace(raw[idx+1:])
+		if pStr != "" {
+			n, perr := strconv.Atoi(pStr)
+			if perr != nil {
+				return "", 0, true, fmt.Errorf("xiongmai PTZ: invalid preset number %q", pStr)
+			}
+			explicitPreset = n
+		}
+	}
+	switch strings.ToLower(base) {
+	case "gotopreset":
+		xmCmd = "GotoPreset"
+		isPreset = true
+	case "setpreset":
+		xmCmd = "SetPreset"
+		isPreset = true
+	case "clearpreset", "removepreset", "deletepreset":
+		xmCmd = "ClearPreset"
+		isPreset = true
+	default:
+		return "", 0, false, nil
+	}
+	preset = explicitPreset
+	if preset == 0 {
+		preset = speed
+	}
+	if preset < 1 || preset > 255 {
+		return "", 0, true, fmt.Errorf("xiongmai PTZ %s: preset %d out of range 1..255", xmCmd, preset)
+	}
+	return xmCmd, preset, true, nil
+}
+
+// PTZMove maps standard kspcam PTZ direction, zoom/focus/iris, and preset
+// commands (GotoPreset, SetPreset, ClearPreset, presets 1..255) to Xiongmai OPPTZControl.
 func (c *Client) PTZMove(ctx context.Context, channel int, code string, speed int, start bool) error {
 	tr, err := c.Transport(ctx)
 	if err != nil {
 		return err
 	}
+	if xmCmd, preset, isPreset, perr := parsePTZPresetCall(code, speed); isPreset {
+		if perr != nil {
+			return perr
+		}
+		_, err = tr.PTZ(ctx, map[string]any{
+			"Command": xmCmd,
+			"Parameter": map[string]any{
+				"AUX":      map[string]any{"Number": 0, "Status": "Off"},
+				"Channel":  channel,
+				"MenuOpts": "Enter",
+				"POINT":    map[string]any{"bottom": 0, "left": 0, "right": 0, "top": 0},
+				"Pattern":  "SetBegin",
+				"Preset":   preset,
+				"Step":     0,
+				"Tour":     0,
+			},
+		})
+		return err
+	}
+
 	if speed <= 0 {
 		speed = 4
+	}
+	if speed > 8 {
+		speed = 8
 	}
 	xmCmd := mapPTZCommand(code)
 	step := speed
@@ -704,17 +1022,19 @@ func mapPTZCommand(code string) string {
 		return "FocusNear"
 	case "focusfar":
 		return "FocusFar"
+	case "irislarge", "irisopen":
+		return "IrisLarge"
+	case "irissmall", "irisclose":
+		return "IrisSmall"
 	default:
 		return code
 	}
 }
 
 func isUnsupportedErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	if re, ok := err.(*RetError); ok {
-		return re.Is(ErrUnsupported)
-	}
-	return false
+	return err != nil && errors.Is(err, ErrUnsupported)
+}
+
+func isAuthorityDeniedErr(err error) bool {
+	return err != nil && errors.Is(err, ErrAuthorityDenied)
 }

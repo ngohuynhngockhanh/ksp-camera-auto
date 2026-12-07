@@ -1,12 +1,8 @@
 package discovery
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
-	"encoding/json"
 	"fmt"
-	"net"
 	"strings"
 	"sync"
 	"time"
@@ -14,83 +10,38 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
 
-// Xiongmai Sofia UDP broadcast discovery constants (UDP 34569, MsgID 1530 / 1531).
-const (
-	xmDiscoverUDPPort  = 34569
-	xmDiscoverReqMsgID = 1530
-	xmDiscoverRspMsgID = 1531
-)
+// Injectable hook so unit tests can exercise Xiongmai UDP discovery deterministically.
+var xiongmaiDiscoverUDP = xiongmai.DiscoverUDP
 
 // scanXiongmai broadcasts a Sofia NetIP search packet (MsgID 1530) on UDP 34569
-// to discover local L2 Xiongmai / XMEye / iCSee / Vitacam cameras and DVRs/NVRs.
+// via xiongmai.DiscoverUDP (binding :34569 so MsgID 1531 broadcast replies are
+// received) to discover local L2 Xiongmai / XMEye / iCSee / Vitacam devices.
 func scanXiongmai(ctx context.Context, timeout time.Duration) ([]Result, error) {
-	conn, err := net.ListenPacket("udp4", ":0")
+	devs, err := xiongmaiDiscoverUDP(ctx, timeout)
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
-
-	// Build 20-byte Sofia header with MsgID 1530 (IPSearchReq) and empty body.
-	var pkt [20]byte
-	pkt[0] = 0xFF
-	pkt[1] = 0x01
-	binary.LittleEndian.PutUint16(pkt[14:16], xmDiscoverReqMsgID)
-
-	bcast := &net.UDPAddr{IP: net.IPv4bcast, Port: xmDiscoverUDPPort}
-	_, _ = conn.WriteTo(pkt[:], bcast)
-
-	deadline := time.Now().Add(timeout)
-	if cdl, ok := ctx.Deadline(); ok && cdl.Before(deadline) {
-		deadline = cdl
-	}
-	_ = conn.SetReadDeadline(deadline)
-
-	var results []Result
-	buf := make([]byte, 8192)
-	for {
-		n, addr, err := conn.ReadFrom(buf)
-		if err != nil {
-			break
-		}
-		if n < 20 || buf[0] != 0xFF {
-			continue
-		}
-		msgID := binary.LittleEndian.Uint16(buf[14:16])
-		if msgID != xmDiscoverRspMsgID && msgID != xmDiscoverReqMsgID+1 {
-			continue
-		}
-		body := bytes.TrimRight(buf[20:n], "\x00\r\n ")
-		var env struct {
-			NetCommon struct {
-				HostIP   string `json:"HostIP"`
-				HostName string `json:"HostName"`
-				MAC      string `json:"MAC"`
-				TCPPort  int    `json:"TCPPort"`
-				HttpPort int    `json:"HttpPort"`
-			} `json:"NetWork.NetCommon"`
-		}
-		if json.Unmarshal(body, &env) != nil {
-			continue
-		}
-		ip, iperr := xiongmai.HexIPToDecIP(env.NetCommon.HostIP)
-		if iperr != nil || ip == "" || ip == "0.0.0.0" {
-			if ua, ok := addr.(*net.UDPAddr); ok && ua.IP != nil {
-				ip = ua.IP.String()
-			}
-		}
+	results := make([]Result, 0, len(devs))
+	for _, dev := range devs {
+		ip := strings.TrimSpace(dev.IP)
 		if ip == "" {
 			continue
 		}
-		port := env.NetCommon.TCPPort
+		port := dev.TCPPort
 		if port <= 0 {
 			port = xiongmai.DefaultSofiaPort
+		}
+		model := strings.TrimSpace(dev.DeviceModel)
+		if model == "" {
+			model = xiongmai.DeviceTypeName(dev.DeviceType)
 		}
 		results = append(results, Result{
 			IP:     ip,
 			Port:   port,
 			Vendor: "xiongmai",
-			MAC:    strings.ToLower(strings.TrimSpace(env.NetCommon.MAC)),
-			Name:   strings.TrimSpace(env.NetCommon.HostName),
+			Model:  model,
+			MAC:    strings.ToLower(strings.TrimSpace(dev.MAC)),
+			Name:   strings.TrimSpace(dev.HostName),
 			Via:    "xiongmai",
 		})
 	}

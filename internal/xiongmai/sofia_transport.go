@@ -49,12 +49,26 @@ const (
 	MsgPlayBackEOF      uint16 = 1426
 	MsgFileQueryReq     uint16 = 1440
 	MsgFileQueryRsp     uint16 = 1441
+	MsgLogQueryReq      uint16 = 1442
+	MsgLogQueryRsp      uint16 = 1443
 	MsgSysManagerReq    uint16 = 1450
 	MsgSysManagerRsp    uint16 = 1451
 	MsgTimeQueryReq     uint16 = 1452
 	MsgTimeQueryRsp     uint16 = 1453
+	MsgAuthorityListReq uint16 = 1470
+	MsgAuthorityListRsp uint16 = 1471
+	MsgUsersGetReq      uint16 = 1472
+	MsgUsersGetRsp      uint16 = 1473
+	MsgGroupsGetReq     uint16 = 1474
+	MsgGroupsGetRsp     uint16 = 1475
 	MsgModifyPswReq     uint16 = 1482
 	MsgModifyPswRsp     uint16 = 1483
+	MsgAddUserReq       uint16 = 1486
+	MsgAddUserRsp       uint16 = 1487
+	MsgDeleteUserReq    uint16 = 1488
+	MsgDeleteUserRsp    uint16 = 1489
+	MsgConfigExportReq  uint16 = 1542
+	MsgConfigExportRsp  uint16 = 1543
 	MsgSnapReq          uint16 = 1560
 	MsgSnapRsp          uint16 = 1561
 )
@@ -395,6 +409,8 @@ func (t *SofiaTCPTransport) OpDev(ctx context.Context, name string, param any) (
 	switch name {
 	case "OPFileQuery":
 		msgID = MsgFileQueryReq
+	case "OPLogQuery":
+		msgID = MsgLogQueryReq
 	case "OPTimeQuery", "OPTimeSetting", "OPUTCTimeSetting":
 		msgID = MsgTimeQueryReq
 	}
@@ -424,6 +440,181 @@ func (t *SofiaTCPTransport) ModifyPassword(ctx context.Context, user, oldPass, n
 		"PassWord":    MD5_8(oldPass),
 		"UserName":    user,
 	})
+	return err
+}
+
+// QueryLogs fetches one page (up to 128 entries) of audit logs via Sofia MsgID 1442 (OPLogQuery).
+func (t *SofiaTCPTransport) QueryLogs(ctx context.Context, beginTime, endTime string, logPos int, logType string) ([]LogEntry, error) {
+	if strings.TrimSpace(logType) == "" {
+		logType = "LogAll"
+	}
+	if logPos < 0 {
+		logPos = 0
+	}
+	resp, err := t.doRPC(ctx, "OPLogQuery", MsgLogQueryReq, map[string]any{
+		"Name": "OPLogQuery",
+		"OPLogQuery": map[string]any{
+			"BeginTime":   beginTime,
+			"EndTime":     endTime,
+			"LogPosition": logPos,
+			"Type":        logType,
+		},
+	})
+	if err != nil {
+		if errors.Is(err, ErrNoRecordings) {
+			return []LogEntry{}, nil
+		}
+		return nil, err
+	}
+	return parseLogEntries(resp), nil
+}
+
+// GetUsers returns sanitized device user accounts via Sofia MsgID 1472 (Users).
+// Password hashes are never populated or serialized.
+func (t *SofiaTCPTransport) GetUsers(ctx context.Context) ([]DeviceUser, error) {
+	resp, err := t.doRPC(ctx, "GetUsers", MsgUsersGetReq, map[string]any{
+		"Name": "Users",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parseDeviceUsers(resp), nil
+}
+
+// GetGroups returns device permission groups via Sofia MsgID 1474 (Groups).
+func (t *SofiaTCPTransport) GetGroups(ctx context.Context) ([]DeviceUserGroup, error) {
+	resp, err := t.doRPC(ctx, "GetGroups", MsgGroupsGetReq, map[string]any{
+		"Name": "Groups",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parseDeviceUserGroups(resp), nil
+}
+
+// GetAuthorityList returns full permission names via Sofia MsgID 1470 (AuthorityList).
+func (t *SofiaTCPTransport) GetAuthorityList(ctx context.Context) ([]string, error) {
+	resp, err := t.doRPC(ctx, "GetAuthorityList", MsgAuthorityListReq, map[string]any{
+		"Name": "FullAuthorityList",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parseAuthorityList(resp), nil
+}
+
+// AddUser creates a device user account via Sofia MsgID 1486.
+func (t *SofiaTCPTransport) AddUser(ctx context.Context, req AddUserRequest) error {
+	userObj, err := buildAddUserPayload(req)
+	if err != nil {
+		return err
+	}
+	_, err = t.doRPC(ctx, "AddUser", MsgAddUserReq, map[string]any{
+		"Name": "User",
+		"User": userObj,
+	})
+	return err
+}
+
+// DeleteUser removes a device user account via Sofia MsgID 1488.
+func (t *SofiaTCPTransport) DeleteUser(ctx context.Context, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("xiongmai: DeleteUser requires a non-empty username")
+	}
+	_, err := t.doRPC(ctx, "DeleteUser", MsgDeleteUserReq, map[string]any{
+		"Name": name,
+	})
+	return err
+}
+
+// ExportConfigRaw invokes Sofia MsgID 1542 (ConfigExport) and returns the raw
+// exported configuration blob, or a classified RetError (e.g. ErrAuthorityDenied
+// on Ret=107) if the device denies or rejects the export.
+func (t *SofiaTCPTransport) ExportConfigRaw(ctx context.Context) ([]byte, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.conn == nil || t.loginInfo == nil {
+		if _, err := t.loginLocked(ctx); err != nil {
+			return nil, err
+		}
+	}
+
+	readOnce := func() ([]byte, int, error) {
+		t.setDeadlineLocked(ctx)
+		req := map[string]any{
+			"Name":      "ConfigExport",
+			"SessionID": t.sessHex,
+		}
+		rawJSON, err := json.Marshal(req)
+		if err != nil {
+			return nil, 0, err
+		}
+		seq := t.seq
+		t.seq++
+		pkt := encodeSofiaPacket(t.sessionID, seq, MsgConfigExportReq, append(rawJSON, '\n', 0x00))
+		if _, err := t.conn.Write(pkt); err != nil {
+			return nil, 0, fmt.Errorf("xiongmai sofia write ConfigExport: %w", err)
+		}
+
+		var assembled bytes.Buffer
+		for {
+			hdr, err := readSofiaHeader(t.conn)
+			if err != nil {
+				return nil, 0, fmt.Errorf("xiongmai sofia read ConfigExport: %w", err)
+			}
+			if hdr.DataLength > maxSofiaPayloadBytes {
+				return nil, 0, fmt.Errorf("xiongmai ConfigExport payload too large (%d)", hdr.DataLength)
+			}
+			chunk := make([]byte, hdr.DataLength)
+			if hdr.DataLength > 0 {
+				if _, err := io.ReadFull(t.conn, chunk); err != nil {
+					return nil, 0, fmt.Errorf("xiongmai sofia read ConfigExport body: %w", err)
+				}
+			}
+			if hdr.MessageID == MsgKeepAliveRsp {
+				continue
+			}
+			assembled.Write(chunk)
+			if hdr.TotalPacket <= 1 || int(hdr.CurPacket)+1 >= int(hdr.TotalPacket) {
+				break
+			}
+		}
+
+		data := assembled.Bytes()
+		trimmed := bytes.TrimRight(data, "\x00\r\n ")
+		if len(trimmed) == 0 {
+			return nil, 0, fmt.Errorf("%w: empty ConfigExport response", ErrUnsupported)
+		}
+		if trimmed[0] == '{' {
+			var probe map[string]any
+			if json.Unmarshal(trimmed, &probe) == nil {
+				if ret := extractRet(probe); ret != 0 && !IsRetSuccess(ret) {
+					return nil, ret, &RetError{Op: "ConfigExport", Ret: ret}
+				}
+			}
+		}
+		out := make([]byte, len(data))
+		copy(out, data)
+		return out, RetOK, nil
+	}
+
+	raw, ret, err := readOnce()
+	if err != nil && ret == RetNoLogin {
+		if _, lerr := t.loginLocked(ctx); lerr != nil {
+			return nil, lerr
+		}
+		raw, _, err = readOnce()
+	}
+	return raw, err
+}
+
+// DefaultConfig invokes Sofia MsgID 1450 (OPDefaultConfig) with selective section flags.
+func (t *SofiaTCPTransport) DefaultConfig(ctx context.Context, opts map[string]bool) error {
+	if len(opts) == 0 {
+		return errors.New("xiongmai: DefaultConfig requires non-empty options")
+	}
+	_, err := t.OpDev(ctx, "OPDefaultConfig", opts)
 	return err
 }
 
