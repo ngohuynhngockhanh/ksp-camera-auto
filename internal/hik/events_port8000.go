@@ -106,6 +106,29 @@ type Port8000AlarmEvent struct {
 	RawPayload  []byte    `json:"-"`
 }
 
+type port8000ReadyKey struct{}
+
+// WithPort8000AlarmReady attaches an optional callback invoked by
+// SubscribePort8000Alarms only after login and NET_DVR_SetupAlarmChan succeed.
+func WithPort8000AlarmReady(ctx context.Context, fn func()) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, port8000ReadyKey{}, fn)
+}
+
+func firePort8000AlarmReady(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(port8000ReadyKey{}).(func()); ok && fn != nil {
+		fn()
+	}
+}
+
 // SubscribePort8000Alarms connects to a Hikvision/EZVIZ camera on Port 8000
 // (or SDK-over-TLS 8443), authenticates via the pure-Go 2-step RSA + Salted
 // SHA-256 + HMAC login handshake, opens a persistent binary alarm channel via
@@ -166,6 +189,7 @@ func SubscribePort8000Alarms(ctx context.Context, opts Port8000AlarmOptions, emi
 		return err
 	}
 	defer func() { _ = alarmConn.Close() }()
+	firePort8000AlarmReady(ctx)
 
 	// Periodic short-link 0x10200 keepalive keeps the device userID alive while
 	// alarmConn blocks waiting for unsolicited alarm push frames.

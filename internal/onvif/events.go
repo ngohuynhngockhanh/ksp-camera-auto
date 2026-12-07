@@ -369,6 +369,29 @@ func parseXMLBool(raw string) (bool, bool) {
 // stubs (returning ErrPullPointUnsupported), classifies PullMessages HTTP 400
 // faults as ErrPullMessagesFault, and ALWAYS calls wsnt:Unsubscribe with a
 // detached 3s timeout on exit so limited camera MaxPullPoints slots never leak.
+type pullPointReadyKey struct{}
+
+// WithPullPointReady attaches an optional callback invoked by SubscribePullPoint
+// only after CreatePullPointSubscription succeeds and passes dead-stub checks.
+func WithPullPointReady(ctx context.Context, fn func()) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, pullPointReadyKey{}, fn)
+}
+
+func firePullPointReady(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(pullPointReadyKey{}).(func()); ok && fn != nil {
+		fn()
+	}
+}
+
 func (c *Client) SubscribePullPoint(ctx context.Context, emit func(NotificationEvent)) error {
 	if c == nil {
 		return fmt.Errorf("%w: nil onvif client", ErrInvalidParam)
@@ -425,6 +448,7 @@ func (c *Client) SubscribePullPoint(ctx context.Context, emit func(NotificationE
 		return fmt.Errorf("%w: dead subscription stub (TerminationTime=%s)",
 			ErrPullPointUnsupported, termTime.UTC().Format(time.RFC3339))
 	}
+	firePullPointReady(ctx)
 
 	pullTargetURL := c.rewriteXAddr(subRef)
 	window := computeSubscriptionWindow(curTime, termTime, c.ClockOffset(), defaultEventTermDuration)

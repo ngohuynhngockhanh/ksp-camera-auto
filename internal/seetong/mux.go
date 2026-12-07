@@ -25,6 +25,36 @@ const (
 	alarmSubBufferSize = 64
 )
 
+// subscribeAckGrace is how long ensureAlarmSubscribed waits for an optional
+// ALARM_MESSAGE / CMD_ALARM_SUBSCRIBE reply before treating silent TCP ACK as
+// subscribed. Real Seetong TR38Y22 & TR38Y51 comm_server firmware accepts
+// CMD_ALARM_SUBSCRIBE without emitting a reply envelope (verified via live
+// :8091 wire trace), while older/mock peers may reply immediately.
+var subscribeAckGrace = 350 * time.Millisecond
+
+type alarmReadyKey struct{}
+
+// WithAlarmReady attaches an optional callback invoked by SubscribeAlarms once
+// TCP :8091 login and CMD_ALARM_SUBSCRIBE have succeeded (never before).
+func WithAlarmReady(ctx context.Context, fn func()) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, alarmReadyKey{}, fn)
+}
+
+func fireAlarmReady(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(alarmReadyKey{}).(func()); ok && fn != nil {
+		fn()
+	}
+}
+
 type muxKey struct {
 	host      string
 	port      int
@@ -536,7 +566,22 @@ func (mc *muxConn) clearPending(p *pendingRPC) []AlarmReport {
 
 // ensureAlarmSubscribed sends ALARM_MESSAGE / CMD_ALARM_SUBSCRIBE once per
 // authenticated muxConn session.
+//
+// Live wire verification on Seetong TR38Y22 & TR38Y51 shows that comm_server
+// accepts CMD_ALARM_SUBSCRIBE silently without sending a reply frame (whereas
+// some firmwares and mocks return <ALARM_SUBSCRIBE Result="0"/>). Therefore we
+// wait briefly (subscribeAckGrace) for an optional reply: an immediate reply
+// with flag < 0 is surfaced as ProtocolError, while silence on a live socket
+// cleanly marks the session subscribed WITHOUT failing the shared :8091 socket
+// or holding rpcMu across DefaultTimeout.
 func (mc *muxConn) ensureAlarmSubscribed(ctx context.Context, timeout time.Duration) ([]AlarmReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	mc.mu.Lock()
 	if mc.subscribed {
 		mc.mu.Unlock()
@@ -544,23 +589,122 @@ func (mc *muxConn) ensureAlarmSubscribed(ctx context.Context, timeout time.Durat
 	}
 	mc.mu.Unlock()
 
-	env, alarms, err := mc.roundTrip(ctx, timeout, MsgTypeAlarm, CodeAlarmSubscribe, 0, `<ALARM_SUBSCRIBE Enable="1"/>`)
-	if err != nil {
-		return alarms, err
-	}
-	if flag := env.FlagInt(); flag < 0 {
-		return alarms, &ProtocolError{
-			MsgType: MsgTypeAlarm,
-			MsgCode: CodeAlarmSubscribe,
-			MsgFlag: flag,
-			Detail:  strings.TrimSpace(string(sanitizeXMLBytes(env.Body.InnerXML))),
-		}
+	mc.rpcMu.Lock()
+	defer mc.rpcMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	mc.mu.Lock()
-	mc.subscribed = true
+	if mc.subscribed {
+		mc.mu.Unlock()
+		return nil, nil
+	}
+	if mc.closed || mc.deadErr != nil {
+		err := mc.deadErr
+		if err == nil {
+			err = io.EOF
+		}
+		mc.mu.Unlock()
+		return nil, err
+	}
+	p := &pendingRPC{
+		wantType: MsgTypeAlarm,
+		wantCode: CodeAlarmSubscribe,
+		ch:       make(chan muxReply, 1),
+	}
+	mc.pending = p
 	mc.mu.Unlock()
-	return alarms, nil
+
+	writeDur := timeout
+	if writeDur <= 0 {
+		writeDur = DefaultTimeout
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem < writeDur {
+			writeDur = rem
+		}
+	}
+	if writeDur <= 0 {
+		alarms := mc.clearPending(p)
+		if ctx.Err() != nil {
+			return alarms, ctx.Err()
+		}
+		return alarms, context.DeadlineExceeded
+	}
+
+	req := BuildEnvelope(MsgTypeAlarm, CodeAlarmSubscribe, 0, 0, mc.sessionID, `<ALARM_SUBSCRIBE Enable="1"/>`)
+	mc.writeMu.Lock()
+	_ = mc.conn.SetWriteDeadline(time.Now().Add(writeDur))
+	writeErr := WriteFrame(mc.conn, req)
+	_ = mc.conn.SetWriteDeadline(time.Time{})
+	mc.writeMu.Unlock()
+
+	if writeErr != nil {
+		alarms := mc.clearPending(p)
+		mc.fail(writeErr)
+		if ctx.Err() != nil {
+			return alarms, ctx.Err()
+		}
+		return alarms, writeErr
+	}
+
+	ackWait := subscribeAckGrace
+	if ackWait <= 0 {
+		ackWait = 350 * time.Millisecond
+	}
+	if writeDur < ackWait {
+		ackWait = writeDur
+	}
+
+	timer := time.NewTimer(ackWait)
+	defer timer.Stop()
+
+	select {
+	case rep := <-p.ch:
+		if rep.err != nil {
+			return rep.alarms, rep.err
+		}
+		if flag := rep.env.FlagInt(); flag < 0 {
+			return rep.alarms, &ProtocolError{
+				MsgType: MsgTypeAlarm,
+				MsgCode: CodeAlarmSubscribe,
+				MsgFlag: flag,
+				Detail:  strings.TrimSpace(string(sanitizeXMLBytes(rep.env.Body.InnerXML))),
+			}
+		}
+		mc.mu.Lock()
+		mc.subscribed = true
+		mc.mu.Unlock()
+		return rep.alarms, nil
+
+	case <-mc.deadCh:
+		alarms := mc.clearPending(p)
+		err := mc.getDeadErr()
+		if err == nil {
+			err = io.EOF
+		}
+		return alarms, err
+
+	case <-ctx.Done():
+		alarms := mc.clearPending(p)
+		return alarms, ctx.Err()
+
+	case <-timer.C:
+		alarms := mc.clearPending(p)
+		if mc.isDead() {
+			err := mc.getDeadErr()
+			if err == nil {
+				err = io.EOF
+			}
+			return alarms, err
+		}
+		mc.mu.Lock()
+		mc.subscribed = true
+		mc.mu.Unlock()
+		return alarms, nil
+	}
 }
 
 // SharedPool manages one shared persistent TCP 8091 session per unique
@@ -769,9 +913,16 @@ func (p *SharedPool) SubscribeAlarms(
 	}
 
 	// Ensure CMD_ALARM_SUBSCRIBE is active on the shared session.
-	if _, err := mc.ensureAlarmSubscribed(ctx, DefaultTimeout); err != nil {
+	if subAlarms, err := mc.ensureAlarmSubscribed(ctx, DefaultTimeout); err != nil {
 		return err
+	} else {
+		for _, a := range subAlarms {
+			if emit != nil {
+				emit(a)
+			}
+		}
 	}
+	fireAlarmReady(ctx)
 
 	for {
 		select {

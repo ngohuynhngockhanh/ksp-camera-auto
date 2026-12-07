@@ -50,6 +50,29 @@ type AlarmEvent struct {
 //
 // Dedicated sessions are multi-session safe on Xiongmai IPCs and 32CH NVRs,
 // so concurrent config/PTZ/RealPlay calls on the same device are unaffected.
+type alarmReadyKey struct{}
+
+// WithAlarmReady attaches an optional callback invoked by SubscribeAlarms only
+// after Sofia login and GUARD_RSP (1501 Ret=100) succeed.
+func WithAlarmReady(ctx context.Context, fn func()) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, alarmReadyKey{}, fn)
+}
+
+func fireAlarmReady(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(alarmReadyKey{}).(func()); ok && fn != nil {
+		fn()
+	}
+}
+
 func (c *Client) SubscribeAlarms(ctx context.Context, emit func(AlarmEvent)) error {
 	if c == nil {
 		return errors.New("xiongmai: nil client")
@@ -166,6 +189,7 @@ func (c *Client) SubscribeAlarms(ctx context.Context, emit func(AlarmEvent)) err
 	}
 	stopGuardCancel()
 	_ = conn.SetDeadline(time.Time{})
+	fireAlarmReady(ctx)
 
 	if emit != nil {
 		for _, ev := range earlyEvents {

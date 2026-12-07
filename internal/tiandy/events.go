@@ -28,6 +28,29 @@ type AlarmEvent struct {
 // period on the alarm TCP socket (default 5s per live-verified NVSS protocol).
 var nvssEventHeartbeatInterval = defaultRealPlayHeartbeat
 
+type alarmReadyKey struct{}
+
+// WithAlarmReady attaches an optional callback invoked by SubscribeNVSSAlarms
+// only after NVSS TCP dial and 2-step salted MD5 login succeed.
+func WithAlarmReady(ctx context.Context, fn func()) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, alarmReadyKey{}, fn)
+}
+
+func fireAlarmReady(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(alarmReadyKey{}).(func()); ok && fn != nil {
+		fn()
+	}
+}
+
 // SubscribeNVSSAlarms dials a Tiandy IPC/NVR on TCP port (defaulting to 3001
 // with fallback to 3000 when port <= 0), authenticates via the 2-step salted
 // MD5 NVSS login handshake, sends periodic 20-byte empty heartbeats every 5s,
@@ -92,6 +115,7 @@ func SubscribeNVSSAlarms(
 		return lastErr
 	}
 	defer func() { _ = conn.Close() }()
+	fireAlarmReady(ctx)
 
 	var (
 		writeMu sync.Mutex

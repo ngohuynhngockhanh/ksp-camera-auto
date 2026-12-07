@@ -153,8 +153,16 @@ func TestSubscribeEvents_LifecycleKeepaliveAndDetach(t *testing.T) {
 				continue
 			}
 
+			var rawMap map[string]json.RawMessage
+			_ = json.Unmarshal(bytesTrimNull(body), &rawMap)
+
 			switch req.Method {
 			case "eventManager.factory.instance":
+				// Real Dahua NVRs (e.g. DH-NVR4232-HDS2) silently drop factory.instance
+				// if the "params" key is omitted instead of explicit JSON null.
+				if _, hasParams := rawMap["params"]; !hasParams {
+					continue
+				}
 				gotInstance.Store(true)
 				rsp, _ := json.Marshal(map[string]any{
 					"id":      req.ID,
@@ -223,6 +231,9 @@ func TestSubscribeEvents_LifecycleKeepaliveAndDetach(t *testing.T) {
 				_, _ = conn.Write(buildTestF6Frame(req.ID, sessID, rsp))
 
 			case "eventManager.destroy":
+				if _, hasParams := rawMap["params"]; !hasParams {
+					continue
+				}
 				gotDestroyObj.Store(req.Object)
 				rsp, _ := json.Marshal(map[string]any{
 					"id":      req.ID,

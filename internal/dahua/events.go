@@ -29,6 +29,29 @@ type AlarmEvent struct {
 // so unit tests can exercise keepalive ticks quickly.
 var eventKeepAliveInterval = 20 * time.Second
 
+type eventReadyKey struct{}
+
+// WithEventReady attaches an optional callback invoked by SubscribeEvents only
+// after both eventManager.factory.instance and eventManager.attach succeed.
+func WithEventReady(ctx context.Context, fn func()) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, eventReadyKey{}, fn)
+}
+
+func fireEventReady(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(eventReadyKey{}).(func()); ok && fn != nil {
+		fn()
+	}
+}
+
 const (
 	eventDetachTimeout = 2 * time.Second
 	eventSetupTimeout  = 8 * time.Second
@@ -115,6 +138,7 @@ func (c *Client) SubscribeEvents(ctx context.Context, codes []string, emit func(
 	}
 	attached = true
 	sid = extractEventSID(attachResp.Params)
+	fireEventReady(ctx)
 
 	if emit != nil {
 		for _, ev := range earlyEvents {
@@ -285,11 +309,9 @@ func (c *Client) eventCallRPC(
 	reqID := c.id
 	env := map[string]any{
 		"method":  method,
+		"params":  params, // explicit JSON null when nil — required by Dahua NVRs (e.g. DH-NVR4232-HDS2)
 		"id":      reqID,
 		"session": c.sessionID,
-	}
-	if params != nil {
-		env["params"] = params
 	}
 	if object != nil {
 		env["object"] = *object

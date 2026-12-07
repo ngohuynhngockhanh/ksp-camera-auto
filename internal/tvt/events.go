@@ -44,6 +44,29 @@ type AlarmEvent struct {
 // ONVIF-only accounts where /doLogin fails and ensureAuth falls back to ONVIF)
 // immediately receive a wrapped ErrAuthorityDenied so callers can fall back
 // cleanly to ONVIF PullPoint without attempting WebSocket connections.
+type alarmReadyKey struct{}
+
+// WithAlarmReady attaches an optional callback invoked by SubscribeAlarms only
+// after NVMS-9000 WebSocket upgrade and /device/alarm/subscribe succeed.
+func WithAlarmReady(ctx context.Context, fn func()) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, alarmReadyKey{}, fn)
+}
+
+func fireAlarmReady(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(alarmReadyKey{}).(func()); ok && fn != nil {
+		fn()
+	}
+}
+
 func (c *Client) SubscribeAlarms(ctx context.Context, emit func(AlarmEvent)) error {
 	if c == nil {
 		return fmt.Errorf("tvt SubscribeAlarms: nil client: %w", ErrInvalidParam)
@@ -161,6 +184,7 @@ func (c *Client) SubscribeAlarms(ctx context.Context, emit func(AlarmEvent)) err
 		}
 		return fmt.Errorf("tvt SubscribeAlarms write subscribe: %w", err)
 	}
+	fireAlarmReady(ctx)
 
 	if emit != nil {
 		for _, ev := range earlyEvents {

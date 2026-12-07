@@ -30,10 +30,10 @@ const (
 
 // Package-level tunables overridable by unit tests without touching production defaults.
 var (
-	collectorConnectedGrace    = 250 * time.Millisecond
 	raysharpPollInterval       = 2 * time.Second
 	hikPort8000FallbackPort    = hik8000.DefaultPort
 	hikPort8000FallbackTLSPort = hik8000.DefaultTLSPort
+	hikISAPIFallbackPort       = 80
 	tiandyNVSSPortOverride     = 0
 	tplinkDefaultONVIFPort     = tplink.DefaultONVIFPort
 )
@@ -112,32 +112,23 @@ func formatEventTimestamp(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// connectedGate reports (mode, true, nil) either immediately upon the first
-// emitted event or after a short grace period of staying connected without error.
-// Holding mu across onStatus guarantees Stop() never races with Supervisor state
-// transitions after CollectorFunc returns.
+// connectedGate reports (mode, true, nil) at most once — strictly after the
+// underlying vendor login + subscribe handshake completes (via With*Ready) or
+// upon the first emitted event. Holding mu across onStatus guarantees Stop()
+// never races with Supervisor state transitions after CollectorFunc returns.
 type connectedGate struct {
 	mu     sync.Mutex
 	done   bool
 	marked bool
 	mode   string
 	onStat func(string, bool, error)
-	timer  *time.Timer
 }
 
 func newConnectedGate(mode string, onStatus func(string, bool, error)) *connectedGate {
-	g := &connectedGate{
+	return &connectedGate{
 		mode:   mode,
 		onStat: onStatus,
 	}
-	grace := collectorConnectedGrace
-	if grace <= 0 {
-		grace = 200 * time.Millisecond
-	}
-	g.timer = time.AfterFunc(grace, func() {
-		g.MarkConnected()
-	})
-	return g
 }
 
 func (g *connectedGate) MarkConnected() {
@@ -161,12 +152,7 @@ func (g *connectedGate) WasConnected() bool {
 func (g *connectedGate) Stop() {
 	g.mu.Lock()
 	g.done = true
-	t := g.timer
-	g.timer = nil
 	g.mu.Unlock()
-	if t != nil {
-		t.Stop()
-	}
 }
 
 // ============================================================================
@@ -213,7 +199,8 @@ func collectDahua(
 	gate := newConnectedGate("native_stream", onStatus)
 	defer gate.Stop()
 
-	return cl.SubscribeEvents(ctx, []string{"All"}, func(a dahua.AlarmEvent) {
+	subCtx := dahua.WithEventReady(ctx, gate.MarkConnected)
+	return cl.SubscribeEvents(subCtx, []string{"All"}, func(a dahua.AlarmEvent) {
 		gate.MarkConnected()
 		evType := NormalizeEventType(a.Code)
 		state := NormalizeEventState(a.Action)
@@ -251,7 +238,8 @@ func collectHikvision(
 	rd := routerDialerForDevice(ctx, dev, collectorDialTimeout)
 
 	// If device is explicitly configured on Port 8000 or TLS 8443, run binary
-	// Port 8000 alarm channel directly; fall back to ONVIF if unreachable/unsupported.
+	// Port 8000 alarm channel first; if unreachable/unsupported on Port 8000,
+	// try ISAPI HTTP alertStream on port 80 before falling back to ONVIF.
 	if dev.Port == hik8000.DefaultPort || dev.Port == hik8000.DefaultTLSPort {
 		p8kPort := hikPort8000FallbackPort
 		tlsPort := hikPort8000FallbackTLSPort
@@ -269,6 +257,17 @@ func collectHikvision(
 		if wasConn || errors.Is(err, hik8000.ErrAuthFailed) || errors.Is(err, hik8000.ErrUserLocked) {
 			return err
 		}
+		isapiPort := hikISAPIFallbackPort
+		if isapiPort > 0 {
+			wasISAPI, isapiErr := runHikISAPIAlertStream(ctx, dev, rd, isapiPort, emit, onStatus)
+			if isapiErr == nil || ctx.Err() != nil {
+				return isapiErr
+			}
+			if wasISAPI || errors.Is(isapiErr, isapi.ErrUnauthorized) {
+				return isapiErr
+			}
+			return fmt.Errorf("hikvision port8000 (%v) and isapi:%d (%v): %w", err, isapiPort, isapiErr, ErrFallbackToONVIF)
+		}
 		return fmt.Errorf("hikvision port8000 (%v): %w", err, ErrFallbackToONVIF)
 	}
 
@@ -277,41 +276,7 @@ func collectHikvision(
 	if httpPort <= 0 {
 		httpPort = config.DefaultPortForVendor(config.VendorHikvision)
 	}
-	cl := hik.DialWithDialer(dev.Host, httpPort, httpPort == 443, dev.Username, dev.Password, collectorDialTimeout, rd.DialContext)
-
-	alertGate := newConnectedGate("native_stream", onStatus)
-	isapiErr := cl.SubscribeAlertStream(ctx, func(a hik.AlertEvent) {
-		alertGate.MarkConnected()
-		evType := NormalizeEventType(a.EventType)
-		state := NormalizeEventState(a.EventState)
-		summary := strings.TrimSpace(a.EventDescription)
-		if summary == "" {
-			summary = strings.TrimSpace(a.EventType)
-		}
-		var snap []byte
-		if len(a.SnapshotJPEG) > 0 {
-			snap = append([]byte(nil), a.SnapshotJPEG...)
-		}
-		emit(Event{
-			DeviceID:      dev.ID,
-			DeviceName:    dev.Name,
-			Vendor:        string(dev.Vendor),
-			Host:          dev.Host,
-			Channel:       a.ChannelID,
-			EventType:     evType,
-			RawSubType:    a.EventType,
-			State:         state,
-			Source:        "stream",
-			Summary:       summary,
-			Timestamp:     formatEventTimestamp(a.DateTime),
-			SnapshotBytes: snap,
-			Metadata: map[string]any{
-				"active_post_count": a.ActivePostCount,
-			},
-		})
-	})
-	wasAlertConnected := alertGate.WasConnected()
-	alertGate.Stop()
+	wasAlertConnected, isapiErr := runHikISAPIAlertStream(ctx, dev, rd, httpPort, emit, onStatus)
 
 	if isapiErr == nil || ctx.Err() != nil {
 		return isapiErr
@@ -344,6 +309,56 @@ func collectHikvision(
 	}
 
 	return fmt.Errorf("hikvision isapi (%v): %w", isapiErr, ErrFallbackToONVIF)
+}
+
+func runHikISAPIAlertStream(
+	ctx context.Context,
+	dev config.Device,
+	rd *proxy.RouterDialer,
+	httpPort int,
+	emit func(Event),
+	onStatus func(mode string, connected bool, err error),
+) (wasConnected bool, err error) {
+	cl := hik.DialWithDialer(dev.Host, httpPort, httpPort == 443, dev.Username, dev.Password, collectorDialTimeout, rd.DialContext)
+
+	alertGate := newConnectedGate("native_stream", onStatus)
+	defer func() {
+		wasConnected = alertGate.WasConnected()
+		alertGate.Stop()
+	}()
+
+	subCtx := isapi.WithAlertReady(ctx, alertGate.MarkConnected)
+	err = cl.SubscribeAlertStream(subCtx, func(a hik.AlertEvent) {
+		alertGate.MarkConnected()
+		evType := NormalizeEventType(a.EventType)
+		state := NormalizeEventState(a.EventState)
+		summary := strings.TrimSpace(a.EventDescription)
+		if summary == "" {
+			summary = strings.TrimSpace(a.EventType)
+		}
+		var snap []byte
+		if len(a.SnapshotJPEG) > 0 {
+			snap = append([]byte(nil), a.SnapshotJPEG...)
+		}
+		emit(Event{
+			DeviceID:      dev.ID,
+			DeviceName:    dev.Name,
+			Vendor:        string(dev.Vendor),
+			Host:          dev.Host,
+			Channel:       a.ChannelID,
+			EventType:     evType,
+			RawSubType:    a.EventType,
+			State:         state,
+			Source:        "stream",
+			Summary:       summary,
+			Timestamp:     formatEventTimestamp(a.DateTime),
+			SnapshotBytes: snap,
+			Metadata: map[string]any{
+				"active_post_count": a.ActivePostCount,
+			},
+		})
+	})
+	return alertGate.WasConnected(), err
 }
 
 func shouldTryHikPort8000Fallback(err error) bool {
@@ -388,7 +403,8 @@ func runHikPort8000(
 		Timeout:  collectorDialTimeout,
 		DialFunc: hik8000.WrapDialContext(rd.DialContext),
 	}
-	err = hik.SubscribePort8000Alarms(ctx, opts, func(pe hik.Port8000AlarmEvent) {
+	subCtx := hik.WithPort8000AlarmReady(ctx, gate.MarkConnected)
+	err = hik.SubscribePort8000Alarms(subCtx, opts, func(pe hik.Port8000AlarmEvent) {
 		gate.MarkConnected()
 		evType := NormalizeEventType(pe.EventType)
 		summary := strings.TrimSpace(pe.RuleName)
@@ -443,7 +459,8 @@ func collectTiandy(
 	}
 
 	gate := newConnectedGate("native_stream", onStatus)
-	err := tiandy.SubscribeNVSSAlarms(ctx, dev.Host, nvssPort, dev.Username, dev.Password, rd.DialContext, func(a tiandy.AlarmEvent) {
+	subCtx := tiandy.WithAlarmReady(ctx, gate.MarkConnected)
+	err := tiandy.SubscribeNVSSAlarms(subCtx, dev.Host, nvssPort, dev.Username, dev.Password, rd.DialContext, func(a tiandy.AlarmEvent) {
 		gate.MarkConnected()
 		state := StateStart
 		if !a.Active {
@@ -500,7 +517,8 @@ func collectSeetong(
 
 	// Seetong ONVIF PullPoint is a dead 1970-01-01 stub on real hardware; never
 	// return ErrFallbackToONVIF here — always keep retrying the shared :8091 mux.
-	return seetong.SubscribeAlarmsShared(ctx, dev.Host, port, dev.Username, dev.Password, rd.DialContext, func(a seetong.AlarmEvent) {
+	subCtx := seetong.WithAlarmReady(ctx, gate.MarkConnected)
+	return seetong.SubscribeAlarmsShared(subCtx, dev.Host, port, dev.Username, dev.Password, rd.DialContext, func(a seetong.AlarmEvent) {
 		gate.MarkConnected()
 		evType := strings.TrimSpace(a.CanonicalEventType())
 		if evType == "" {
@@ -560,7 +578,8 @@ func collectXiongmai(
 	gate := newConnectedGate("native_stream", onStatus)
 	defer gate.Stop()
 
-	return cl.SubscribeAlarms(ctx, func(a xiongmai.AlarmEvent) {
+	subCtx := xiongmai.WithAlarmReady(ctx, gate.MarkConnected)
+	return cl.SubscribeAlarms(subCtx, func(a xiongmai.AlarmEvent) {
 		gate.MarkConnected()
 		evType := NormalizeEventType(a.Event)
 		state := NormalizeEventState(a.Status)
@@ -606,6 +625,7 @@ func collectRaysharp(
 
 	gate := newConnectedGate("longpoll", onStatus)
 	defer gate.Stop()
+	gate.MarkConnected()
 
 	interval := raysharpPollInterval
 	if interval <= 0 {
@@ -655,7 +675,8 @@ func collectTVT(
 	defer func() { _ = cl.Close() }()
 
 	gate := newConnectedGate("native_stream", onStatus)
-	err := cl.SubscribeAlarms(ctx, func(a tvt.AlarmEvent) {
+	subCtx := tvt.WithAlarmReady(ctx, gate.MarkConnected)
+	err := cl.SubscribeAlarms(subCtx, func(a tvt.AlarmEvent) {
 		gate.MarkConnected()
 		evType := NormalizeEventType(a.Type)
 		state := NormalizeEventState(a.Status)
@@ -801,7 +822,8 @@ func collectONVIFFallback(
 		cl.SetDialContext(rd.DialContext)
 
 		gate := newConnectedGate("onvif_pull", onStatus)
-		err := cl.SubscribePullPoint(ctx, func(ne onvif.NotificationEvent) {
+		subCtx := onvif.WithPullPointReady(ctx, gate.MarkConnected)
+		err := cl.SubscribePullPoint(subCtx, func(ne onvif.NotificationEvent) {
 			gate.MarkConnected()
 			evType := strings.TrimSpace(ne.CanonicalType)
 			if evType == "" {

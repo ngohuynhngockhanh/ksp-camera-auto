@@ -21,10 +21,11 @@ type mockMuxServer struct {
 	subscribes  atomic.Int32
 	rpcsHandled atomic.Int32
 
-	mu       sync.Mutex
-	curConn  net.Conn
-	writeMu  sync.Mutex
-	pushDone chan struct{}
+	mu            sync.Mutex
+	curConn       net.Conn
+	writeMu       sync.Mutex
+	pushDone      chan struct{}
+	silentSubMode atomic.Bool // simulates real TR38Y22/TR38Y51 firmware sending no reply to CMD_ALARM_SUBSCRIBE
 }
 
 func newMockMuxServer(t *testing.T) *mockMuxServer {
@@ -132,6 +133,11 @@ func (s *mockMuxServer) handleConn(conn net.Conn) {
 		case MsgTypeAlarm:
 			if env.Header.MsgCode == CodeAlarmSubscribe {
 				s.subscribes.Add(1)
+				if s.silentSubMode.Load() {
+					// Real TR38Y22 / TR38Y51 comm_server accepts CMD_ALARM_SUBSCRIBE
+					// without emitting a reply frame.
+					continue
+				}
 				body = `<ALARM_SUBSCRIBE Result="0"/>`
 			}
 		case MsgTypeControl:
@@ -379,4 +385,77 @@ func TestSharedMuxSlowSubscriberDoesNotBlockRPCsAndDropWakesSub(t *testing.T) {
 	if srv.totalConns.Load() != 2 {
 		t.Fatalf("expected 2 total conns after drop+reconnect, got %d", srv.totalConns.Load())
 	}
+}
+
+// TestSharedMuxSilentAlarmSubscribe mirrors real Seetong TR38Y22 & TR38Y51
+// comm_server firmware, which silently accepts CMD_ALARM_SUBSCRIBE without
+// sending any reply envelope. Verifies SubscribeAlarms marks ready cleanly
+// after subscribeAckGrace without failing the shared :8091 socket or stalling
+// concurrent config RPCs.
+func TestSharedMuxSilentAlarmSubscribe(t *testing.T) {
+	origGrace := subscribeAckGrace
+	subscribeAckGrace = 40 * time.Millisecond
+	t.Cleanup(func() { subscribeAckGrace = origGrace })
+
+	srv := newMockMuxServer(t)
+	srv.silentSubMode.Store(true)
+	host, port := srv.hostPort()
+
+	pool := NewSharedPool()
+	pool.HeartbeatInterval = 50 * time.Millisecond
+	defer pool.Close()
+
+	readyCh := make(chan struct{}, 1)
+	evCh := make(chan AlarmEvent, 4)
+
+	subCtx, subCancel := context.WithCancel(context.Background())
+	defer subCancel()
+	subCtx = WithAlarmReady(subCtx, func() {
+		select {
+		case readyCh <- struct{}{}:
+		default:
+		}
+	})
+
+	subErrCh := make(chan error, 1)
+	go func() {
+		subErrCh <- pool.SubscribeAlarms(subCtx, host, port, sampleUser, sampleCred, nil, func(ev AlarmEvent) {
+			evCh <- ev
+		})
+	}()
+
+	select {
+	case <-readyCh:
+	case err := <-subErrCh:
+		t.Fatalf("SubscribeAlarms exited unexpectedly on silent firmware: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for silent CMD_ALARM_SUBSCRIBE readiness")
+	}
+
+	// Concurrent config RPC MUST succeed immediately on the SAME shared socket!
+	cli := pool.NewClient(host, port, sampleUser, sampleCred, 2*time.Second)
+	defer cli.Close()
+	hf, err := cli.GetHumanFormDetection(context.Background())
+	if err != nil || !hf.Enable {
+		t.Fatalf("concurrent GetHumanFormDetection failed while silent mux active: hf=%+v err=%v", hf, err)
+	}
+	if srv.totalConns.Load() != 1 {
+		t.Fatalf("expected 1 shared socket on silent subscribe + concurrent RPC, got %d", srv.totalConns.Load())
+	}
+
+	// Live alarm pushed on the silent-subscribed socket must arrive cleanly!
+	if err := srv.pushAlarm("40", "1", "HumanFormAlarmOn"); err != nil {
+		t.Fatalf("pushAlarm: %v", err)
+	}
+	select {
+	case ev := <-evCh:
+		if !ev.IsHumanForm() || ev.State != "start" {
+			t.Fatalf("unexpected alarm event: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for live alarm on silent-subscribed mux")
+	}
+
+	subCancel()
+	<-subErrCh
 }

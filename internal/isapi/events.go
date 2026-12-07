@@ -139,6 +139,29 @@ type alertStreamPart struct {
 	err         error
 }
 
+type alertReadyKey struct{}
+
+// WithAlertReady attaches an optional callback invoked by SubscribeAlertStream
+// only after the HTTP 2xx /ISAPI/Event/notification/alertStream response starts.
+func WithAlertReady(ctx context.Context, fn func()) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, alertReadyKey{}, fn)
+}
+
+func fireAlertReady(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(alertReadyKey{}).(func()); ok && fn != nil {
+		fn()
+	}
+}
+
 // SubscribeAlertStream opens a long-lived HTTP Digest-authenticated stream to
 // GET /ISAPI/Event/notification/alertStream, parses multipart/mixed and
 // multipart/x-mixed-replace <EventNotificationAlert> XML parts along with any
@@ -197,6 +220,7 @@ func (c *Client) SubscribeAlertStream(ctx context.Context, emit func(AlertEvent)
 
 	br := bufio.NewReaderSize(resp.Body, 32*1024)
 	boundary := resolveMultipartBoundary(resp.Header.Get("Content-Type"), br)
+	fireAlertReady(ctx)
 
 	partCh := make(chan alertStreamPart, 4)
 	readerDone := make(chan struct{})
