@@ -29,6 +29,9 @@ func resolveMCPTimeout(cfg *config.Config, timeoutSeconds, minSeconds int) time.
 	return time.Duration(sec) * time.Second
 }
 
+// mcpOpenCamera defaults to camera.Open and may be swapped in package tests.
+var mcpOpenCamera = camera.Open
+
 func openCameraForMCP(ctx context.Context, cfg *config.Config, inv *config.Inventory, rawID string, timeoutSeconds, minSeconds int) (camera.Camera, config.Device, context.Context, context.CancelFunc, ToolResult, error) {
 	id := strings.TrimSpace(rawID)
 	if id == "" {
@@ -42,7 +45,7 @@ func openCameraForMCP(ctx context.Context, cfg *config.Config, inv *config.Inven
 	}
 	to := resolveMCPTimeout(cfg, timeoutSeconds, minSeconds)
 	callCtx, cancel := context.WithTimeout(ctx, to)
-	cam, err := camera.Open(callCtx, dev, to)
+	cam, err := mcpOpenCamera(callCtx, dev, to)
 	if err != nil {
 		cancel()
 		return nil, dev, nil, nil, NewErrorResult(fmt.Sprintf("failed to connect to %s: %v", id, err)), err
@@ -518,7 +521,7 @@ func registerIVMSTools(r *Registry, cfg *config.Config, inv *config.Inventory) {
 			switch dev.Vendor {
 			case config.VendorDahua:
 				maxPreset = 300
-			case config.VendorSeetong:
+			case config.VendorSeetong, config.VendorTVT, config.VendorXiongmai:
 				maxPreset = 255
 			}
 		}

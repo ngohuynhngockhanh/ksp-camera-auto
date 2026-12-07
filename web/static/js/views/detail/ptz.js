@@ -1,11 +1,13 @@
 /**
  * Camera Detail — PTZ tab (#ce-panel-ptz):
  * Press-and-hold [data-ptz] buttons with safe pointer capture, vendor-aware
- * speed slider clamp (1–7 for Hikvision/EZVIZ, 1–8 for Dahua/KBVision/Imou & others),
- * Arrow/WASD keyboard shortcuts (ignoring inputs & open dialogs), guaranteed stop on
- * tab leave / hashchange, dynamic PTZ Presets (1–32 for Hikvision, 1–300 for Dahua
- * with GET /api/ptz/presets + /api/capabilities refinement), and Imou PTZ Extras
- * (SmartTrack & LensMask via GET/POST /api/ptz/imou-extras).
+ * speed slider clamp (1–7 for Hikvision/EZVIZ, 1–8 for Dahua/KBVision/Imou,
+ * TVT/Secuvision, Xiongmai/XMEye & others), Arrow/WASD keyboard shortcuts
+ * (ignoring inputs & open dialogs), guaranteed stop on tab leave / hashchange,
+ * dynamic PTZ Presets (1–32 Hikvision, 1–255 TVT/Xiongmai, 1–300 Dahua with
+ * GET /api/ptz/presets + /api/capabilities refinement), and SmartTrack /
+ * LensMask via GET/POST /api/ptz/imou-extras (Dahua/Imou & TVT SmartTrack;
+ * never called on Xiongmai).
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
@@ -54,6 +56,18 @@ function isSeetong() {
   return vendorLower() === 'seetong';
 }
 
+function isTVT() {
+  return vendorLower() === 'tvt';
+}
+
+function isXiongmai() {
+  return vendorLower() === 'xiongmai';
+}
+
+function supportsPresetListing() {
+  return isHikvision() || isDahua() || isTVT() || isXiongmai();
+}
+
 function syncPresetsVisibility(show) {
   presetsSupported = !!show;
   const sec = $('ce-ptz-presets');
@@ -74,7 +88,9 @@ function defaultMaxSpeed() {
 }
 
 function defaultMaxPresets() {
-  return isDahua() ? 300 : 32;
+  if (isDahua()) return 300;
+  if (isTVT() || isXiongmai()) return 255;
+  return 32;
 }
 
 function clampInt(v, min, max, fallback = min) {
@@ -165,7 +181,7 @@ function renderSavedPresets(list) {
 }
 
 async function refreshSavedPresets(tile) {
-  if (!tile || (!isHikvision() && !isDahua())) return;
+  if (!tile || !supportsPresetListing()) return;
   try {
     const res = await api.get('api/ptz/presets', {
       id: tile.camId,
@@ -340,19 +356,27 @@ function renderImouExtras(tile, data) {
       </div>`
     : '';
 
+  const tvt = isTVT();
+  const titleText = tvt ? 'Theo dõi thông minh (TVT SmartTrack)' : 'Tính năng mở rộng Imou PTZ';
+  const badgeText = tvt ? 'TVT SmartTrack' : 'Imou Smart';
+  const saveLabel = tvt ? 'Lưu SmartTrack' : 'Lưu Imou PTZ';
+  const hintText = tvt
+    ? 'SmartTrack tự động điều khiển camera PTZ TVT bám theo đối tượng chuyển động.'
+    : 'SmartTrack tự động xoay camera bám theo đối tượng chuyển động; LensMask gập ống kính vào chế độ riêng tư.';
+
   host.innerHTML = `
     <section class="pf-group" data-testid="ptz-imou-extras">
       <header class="pf-group-head">
-        <h4 class="pf-group-title">Tính năng mở rộng Imou PTZ</h4>
-        <span class="pf-group-badge">Imou Smart</span>
+        <h4 class="pf-group-title">${escapeHtml(titleText)}</h4>
+        <span class="pf-group-badge">${escapeHtml(badgeText)}</span>
       </header>
       <div class="pf-group-body">
         ${trackRow}
         ${lensRow}
-        <p class="muted pf-row pf-row-wide" style="font-size:0.78rem">SmartTrack tự động xoay camera bám theo đối tượng chuyển động; LensMask gập ống kính vào chế độ riêng tư.</p>
+        <p class="muted pf-row pf-row-wide" style="font-size:0.78rem">${escapeHtml(hintText)}</p>
       </div>
       <div class="ivms-card-foot">
-        <button type="button" class="btn btn-primary btn-sm" id="ptz-imou-save" data-testid="detail-save-imou-extras">Lưu Imou PTZ</button>
+        <button type="button" class="btn btn-primary btn-sm" id="ptz-imou-save" data-testid="detail-save-imou-extras">${escapeHtml(saveLabel)}</button>
         <span class="msg" id="ptz-imou-msg" style="margin:0"></span>
       </div>
     </section>
@@ -467,7 +491,7 @@ export async function load(tileArg) {
   }
 
   syncPresetsVisibility(true);
-  if (!tile || (!isHikvision() && !isDahua())) return;
+  if (!tile || !supportsPresetListing()) return;
 
   const params = {
     id: tile.camId,
@@ -483,11 +507,12 @@ export async function load(tileArg) {
     reqs.push(api.get('api/ptz/imou-extras', params));
   }
 
-  const [capRes, presetsRes, imouRes] = await Promise.allSettled(reqs);
+  const [capRes, presetsRes, dahuaImouRes] = await Promise.allSettled(reqs);
   if (!ctx || ctx.tile !== tile) return;
 
+  let cap = null;
   if (capRes.status === 'fulfilled' && capRes.value && typeof capRes.value === 'object') {
-    const cap = capRes.value;
+    cap = capRes.value;
     if (Number(cap.maxPTZSpeed) >= 1 && Number(cap.maxPTZSpeed) <= 16) {
       currentMaxSpeed = Number(cap.maxPTZSpeed);
       syncSpeedBounds();
@@ -511,8 +536,17 @@ export async function load(tileArg) {
     }
   }
 
-  if (imouRes && imouRes.status === 'fulfilled' && imouRes.value && typeof imouRes.value === 'object') {
-    renderImouExtras(tile, imouRes.value);
+  if (dahuaImouRes && dahuaImouRes.status === 'fulfilled' && dahuaImouRes.value && typeof dahuaImouRes.value === 'object') {
+    renderImouExtras(tile, dahuaImouRes.value);
+  } else if (isTVT() && cap?.supportsImouSmartTrack !== false) {
+    // TVT SmartTrack via /api/ptz/imou-extras (NEVER called on Xiongmai or when capabilities reports false).
+    try {
+      const tvtExtras = await api.get('api/ptz/imou-extras', params);
+      if (!ctx || ctx.tile !== tile) return;
+      if (tvtExtras && typeof tvtExtras === 'object') {
+        renderImouExtras(tile, tvtExtras);
+      }
+    } catch (_) { /* optional TVT SmartTrack; hide cleanly on 403/501 */ }
   }
 }
 

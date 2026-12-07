@@ -141,14 +141,16 @@ function applyCapabilities(cam) {
   const isFull = isDahua || cam.vendor === 'raysharp';
   const isHik = cam.vendor === 'hikvision';
   const isSeetong = cam.vendor === 'seetong';
-  const supportsPicture = isFull || isHik || isSeetong;
-  const supportsPTZ = isFull || cam.vendor === 'xiongmai' || isHik || isSeetong;
-  const supportsAudio = isFull || isHik || isSeetong;
-  const supportsAI = cam.vendor === 'raysharp' || isHik || isDahua || isSeetong;
-  const supportsMaint = isFull || cam.vendor === 'xiongmai' || isHik || isSeetong;
-  const picAudioOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ, Raysharp và Seetong/Topsee hỗ trợ — camera này là ${cam.vendor}.`;
-  const ptzMaintOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ (cổng 8000), Raysharp, Xiongmai và Seetong/Topsee hỗ trợ — camera này là ${cam.vendor}.`;
-  const aiOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ (Chuyển động & Cảnh báo), Seetong/Topsee (Chuyển động) và Raysharp AI hỗ trợ — camera này là ${cam.vendor}.`;
+  const isTVT = cam.vendor === 'tvt';
+  const isXiongmai = cam.vendor === 'xiongmai';
+  const supportsPicture = isFull || isHik || isSeetong || isTVT || isXiongmai;
+  const supportsPTZ = isFull || isXiongmai || isHik || isSeetong || isTVT;
+  const supportsAudio = isFull || isHik || isSeetong || isTVT || isXiongmai;
+  const supportsAI = cam.vendor === 'raysharp' || isHik || isDahua || isSeetong || isTVT || isXiongmai;
+  const supportsMaint = isFull || isXiongmai || isHik || isSeetong || isTVT;
+  const picAudioOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ, Raysharp, TVT/Secuvision, Xiongmai/XMEye và Seetong/Topsee hỗ trợ — camera này là ${cam.vendor}.`;
+  const ptzMaintOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ (cổng 8000), Raysharp, TVT/Secuvision, Xiongmai/XMEye và Seetong/Topsee hỗ trợ — camera này là ${cam.vendor}.`;
+  const aiOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ (Chuyển động & Cảnh báo), TVT/Secuvision, Xiongmai/XMEye (Chuyển động & SMD), Seetong/Topsee (Chuyển động) và Raysharp AI hỗ trợ — camera này là ${cam.vendor}.`;
   const caps = {
     picture: [supportsPicture, picAudioOnly],
     ptz: [supportsPTZ, ptzMaintOnly],
@@ -156,7 +158,7 @@ function applyCapabilities(cam) {
     ai: [supportsAI, aiOnly],
     maint: [supportsMaint, ptzMaintOnly],
     video: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt', 'seetong'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mã hoá cho ${cam.vendor}.`],
-    network: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'seetong'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mạng cho ${cam.vendor}.`],
+    network: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt', 'seetong'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mạng cho ${cam.vendor}.`],
   };
   Object.entries(caps).forEach(([tab, [ok, why]]) => {
     const btn = $('ce-tab-btn-' + tab);
@@ -168,7 +170,7 @@ function applyCapabilities(cam) {
   const aiBtn = $('ce-tab-btn-ai');
   if (aiBtn) {
     if (isHik) aiBtn.textContent = '🔔 Chuyển động & Cảnh báo';
-    else if (isDahua) aiBtn.textContent = '🔔 Chuyển động & SMD';
+    else if (isDahua || isTVT || isXiongmai) aiBtn.textContent = '🔔 Chuyển động & SMD';
     else if (isSeetong) aiBtn.textContent = '🔔 Chuyển động';
     else aiBtn.textContent = '🧠 AI & Sự kiện';
   }
@@ -188,19 +190,31 @@ async function populateChannels(cam) {
     pendingChannel = 0;
     return;
   }
+  let chans = [];
   try {
     const res = await api.get('api/nvr/channels', { id: cam.id, timeoutSeconds: store.timeoutSec() });
-    const chans = (res && res.channels) || [];
-    if (chans.length) {
-      select.innerHTML = chans.map((ch, i) => {
-        const idx = typeof ch.channel === 'number' ? ch.channel : i;
-        const label = ch.name ? `Kênh ${idx + 1} — ${escapeHtml(ch.name)}` : `Kênh ${idx + 1}`;
-        return `<option value="${idx}">${label}</option>`;
-      }).join('');
-      select.disabled = false;
-      cam.isNvr = true;
-    }
-  } catch (_) { /* the single-channel fallback still works */ }
+    chans = (res && Array.isArray(res.channels)) ? res.channels : [];
+  } catch (_) { /* try live NVR fallback below if applicable */ }
+  if (!chans.length && cam.isNvr && (cam.vendor === 'tvt' || cam.vendor === 'xiongmai')) {
+    try {
+      const liveRes = await api.get('api/nvr/channels/live', { id: cam.id, timeoutSeconds: store.timeoutSec() });
+      chans = (liveRes && Array.isArray(liveRes.channels)) ? liveRes.channels : [];
+    } catch (_) { /* single-channel fallback still works */ }
+  }
+  if (chans.length > 1 || (chans.length === 1 && cam.isNvr)) {
+    const zeroBased = chans.some(ch => typeof ch.channel === 'number' && ch.channel === 0);
+    select.innerHTML = chans.map((ch, i) => {
+      const rawIdx = typeof ch.channel === 'number' ? ch.channel : i;
+      const idx = zeroBased ? rawIdx : Math.max(0, rawIdx - 1);
+      const label = ch.name ? `Kênh ${idx + 1} — ${escapeHtml(ch.name)}` : `Kênh ${idx + 1}`;
+      return `<option value="${idx}">${label}</option>`;
+    }).join('');
+    select.disabled = false;
+    cam.isNvr = true;
+  } else if (chans.length === 1 && chans[0] && chans[0].name) {
+    select.innerHTML = `<option value="0">Kênh 1 — ${escapeHtml(chans[0].name)}</option>`;
+    select.disabled = true;
+  }
   const wanted = String(pendingChannel || 0);
   pendingChannel = 0;
   if (wanted !== '0' && Array.from(select.options).some(o => o.value === wanted) && ctx.tile && ctx.tile.camId === cam.id) {

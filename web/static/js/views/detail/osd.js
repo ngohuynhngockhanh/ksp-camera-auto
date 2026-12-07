@@ -10,6 +10,9 @@
  * - Seetong / Topsee (TCP :8091): Full Time/Title OSD via GET/POST
  *   api/osd-config + 4-Zone Privacy Mask (704×576 normalized) via GET/POST
  *   api/privacy-mask, hiding unsupported Hikvision logo & Dahua watermark.
+ * - TVT / Secuvision (NVMS-9000 XML + ONVIF) & Xiongmai / XMEye (Sofia/CGI):
+ *   Full OSD (pos, time format, dual watermark/logo) via GET/POST api/osd-config
+ *   + 4-Zone Privacy Mask via GET/POST api/privacy-mask (gracefully handled on 403/501).
  * - Raysharp / others: Preserves existing channel-info / channel-name / osd flow.
  */
 import { api } from '../../core/api.js';
@@ -63,8 +66,28 @@ function isSeetong() {
   return vendorLower() === 'seetong';
 }
 
+function isTVT() {
+  return vendorLower() === 'tvt';
+}
+
+function isXiongmai() {
+  return vendorLower() === 'xiongmai';
+}
+
 function supportsFullOsd() {
-  return isHikvision() || isDahua() || isSeetong();
+  return isHikvision() || isDahua() || isSeetong() || isTVT() || isXiongmai();
+}
+
+function isAuthorityDeniedErr(err) {
+  const m = String(err?.message || err || '').toLowerCase();
+  return (
+    m.includes('lacks required privileges') ||
+    m.includes('authority') ||
+    m.includes('forbidden') ||
+    m.includes('403') ||
+    m.includes('ret=107') ||
+    m.includes('không đủ quyền')
+  );
 }
 
 function clampInt(v, min, max, fallback = min) {
@@ -155,20 +178,30 @@ function renderFullOsd(osd) {
   const wmEnabled = !!fullOsdState.watermarkEnabled;
   const wmText = fullOsdState.watermarkText || '';
 
+  const logoTitle = isTVT()
+    ? 'Logo Watermark (TVT)'
+    : (isXiongmai() ? 'Logo Watermark' : 'Logo Watermark "EZVIZ"');
+  const logoLabel = (isTVT() || isXiongmai())
+    ? 'Hiện Logo Watermark trên hình'
+    : 'Hiện Logo Watermark "EZVIZ" trên hình';
+  const logoHint = (isTVT() || isXiongmai())
+    ? 'Tắt tùy chọn này để ẩn logo watermark góc màn hình.'
+    : 'Tắt tùy chọn này để xóa chữ/logo EZVIZ góc màn hình.';
+
   const logoSection = logo.supported ? `
     <section class="pf-group" data-testid="hik-osd-logo">
       <header class="pf-group-head">
-        <h4 class="pf-group-title">Logo Watermark "EZVIZ"</h4>
+        <h4 class="pf-group-title">${escapeHtml(logoTitle)}</h4>
         <span class="pf-group-badge" id="ce-hik-logo-badge">${logo.enabled ? 'Đang BẬT' : 'Đang TẮT'}</span>
       </header>
       <div class="pf-group-body">
         <div class="pf-row pf-row-wide">
           <label class="pf-toggle-row" for="ce-hik-logo-enable">
             <input type="checkbox" id="ce-hik-logo-enable" data-testid="hik-logo-enable" ${logo.enabled ? 'checked' : ''}>
-            <span class="pf-toggle-label">Hiện Logo Watermark "EZVIZ" trên hình</span>
+            <span class="pf-toggle-label">${escapeHtml(logoLabel)}</span>
           </label>
           <p class="muted" style="margin-top:6px;font-size:0.78rem">
-            Tắt tùy chọn này để xóa chữ/logo EZVIZ góc màn hình.${
+            ${escapeHtml(logoHint)}${
               (logo.width || logo.height)
                 ? ` Vị trí hiện tại: X=${clampInt(logo.x, 0, 4096, 0)}, Y=${clampInt(logo.y, 0, 4096, 0)} (${clampInt(logo.width, 0, 4096, 0)}×${clampInt(logo.height, 0, 4096, 0)}).`
                 : ''
@@ -566,12 +599,23 @@ export async function load(tile) {
         renderFullOsd(osdRes.value);
         if (pmRes.status === 'fulfilled' && pmRes.value && typeof pmRes.value === 'object' && pmRes.value.supported !== false) {
           renderPrivacyMask(tile, pmRes.value);
+        } else if ((isTVT() || isXiongmai()) && pmRes.status === 'rejected' && isAuthorityDeniedErr(pmRes.reason)) {
+          const wrap = ensurePrivacyWrap();
+          if (wrap) {
+            wrap.innerHTML = `<div class="ivms-warn-banner" data-testid="pm-authority-notice"><span aria-hidden="true">🔒</span><div><b>Che vùng riêng tư (Privacy Mask):</b> Tài khoản hiện tại không đủ quyền XML quản trị cho mục này.</div></div>`;
+          }
         } else if (isHikvision()) {
           const wrap = ensurePrivacyWrap();
           if (wrap) {
             wrap.innerHTML = '<p class="muted" style="font-size:0.82rem">Che vùng riêng tư (Privacy Mask) chưa khả dụng trên camera này.</p>';
           }
         }
+        setMsg('');
+        return;
+      }
+
+      if ((isTVT() || isXiongmai()) && osdRes.status === 'rejected' && isAuthorityDeniedErr(osdRes.reason)) {
+        osdFields.innerHTML = `<div class="ivms-warn-banner" data-testid="osd-authority-notice"><span aria-hidden="true">🔒</span><div><b>Cấu hình OSD:</b> Tài khoản hiện tại không đủ quyền XML quản trị cho mục này.</div></div>`;
         setMsg('');
         return;
       }

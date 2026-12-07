@@ -1,6 +1,6 @@
 ---
 id: nvr-bridge
-title: "Cầu nối NVR & Quản lý Kênh Đầu ghi Trực tiếp (SmartPSS)"
+title: "Cầu nối NVR & Quản lý Kênh Đầu ghi Trực tiếp (Dahua, TVT & Xiongmai)"
 section: admin
 order: 12
 keywords:
@@ -22,6 +22,17 @@ keywords:
   - trạng thái kênh đầu ghi
   - dahua nvr
   - kbvision xvr
+  - tvt nvr
+  - secuvision
+  - poe power
+  - công suất poe
+  - onvif roster
+  - xiongmai nvr
+  - xmeye nvr
+  - RemoteDeviceV3
+  - ChnStatus
+  - WorkState
+  - udp 34569
 ui: "#nvr"
 covers:
   - /api/v1/bridge/status
@@ -43,6 +54,8 @@ related:
   - xem-lai
   - shinobi-nvr
   - bao-tri-thiet-bi
+  - tvt-nvms
+  - xiongmai-dvrip
 ---
 
 ## Mục đích
@@ -53,39 +66,69 @@ Tài liệu này hướng dẫn hai nhóm tính năng cốt lõi cho đầu ghi 
    `redbida-go` đọc danh sách ghi hình, xem tua chậm Slow-Mo `0.05x–8x`, trích
    xuất clip MP4 chuẩn `+faststart` và nhận luồng trực tiếp 24/7 qua giao thức
    gốc mà không cần encode lại bằng CPU.
-2. **Quản lý Kênh Đầu ghi NVR Trực tiếp (Dahua / KBVision SmartPSS)**: Theo dõi
-   trạng thái trực tuyến từng kênh trên đầu ghi, quét camera IP mới từ chính
-   mạng LAN của đầu ghi và **Thêm / Sửa / Xóa kênh camera IP** ngay trong giao
-   diện web kspcam qua cổng DVRIP (`37777`/`8888`, không cần mở HTTP cổng `80`).
+2. **Quản lý Kênh Đầu ghi NVR Trực tiếp (Dahua / KBVision, TVT / Secuvision &
+   Xiongmai / XMEye)**: Theo dõi trạng thái trực tuyến từng kênh trên đầu ghi
+   (bao gồm công suất PoE trên đầu ghi TVT PoE), quét camera IP mới từ mạng LAN
+   và **Thêm / Sửa / Xóa kênh camera IP** ngay trong giao diện web kspcam.
 
-## Quản lý Kênh NVR Trực tiếp (Dahua / KBVision)
+## Quản lý Kênh NVR Trực tiếp (Dahua / KBVision, TVT & Xiongmai)
 
-1. Mở [Kho camera](#cameras), bấm vào đầu ghi **Dahua NVR** hoặc **KBVision XVR**
-   rồi chuyển sang tab **Bảo trì**.
+1. Mở [Kho camera](#cameras), bấm vào đầu ghi **Dahua NVR / KBVision XVR**,
+   **TVT / Secuvision NVR** hoặc **Xiongmai / XMEye NVR** rồi chuyển sang tab
+   **Bảo trì**.
 2. Cuộn xuống thẻ **Kênh NVR Trực tiếp & Quản lý**:
    - Xem tổng số kênh hỗ trợ, số kênh đang hoạt động và bảng chi tiết từng kênh
      gồm: **Số kênh**, **Tên kênh**, **Địa chỉ IP & Cổng**, **Giao thức**
-     (`Private` / `ONVIF` / `RTSP`), **Bitrate** và **Trạng thái kết nối**:
+     (`Private` / `TVT` / `NETIP` / `ONVIF` / `RTSP`), **Bitrate** và **Trạng
+     thái kết nối**:
      - **Xanh (`Connected`)**: camera đang kết nối và truyền hình ổn định.
      - **Đỏ (`Disconnected`)**: kênh đã khai báo nhưng đang mất kết nối mạng
        hoặc sai mật khẩu camera.
      - **Xám (`Unconfigured`)**: khe kênh còn trống, chưa gán camera.
 3. **Quét camera LAN từ đầu ghi NVR**:
-   - Bấm **Quét camera LAN từ NVR** (có thể nhập dải IP đầu/cuối hoặc để trống
-     để đầu ghi tự quét lớp mạng `/24` hiện tại).
+   - Bấm **Quét camera LAN từ NVR** (trên Dahua có thể nhập dải IP đầu/cuối hoặc
+     để trống để đầu ghi tự quét lớp mạng `/24` hiện tại).
    - Danh sách camera IP tìm thấy (IP, cổng, hãng, model, MAC, serial, giao
      thức) sẽ hiển thị để bạn chọn thêm nhanh vào kênh trống.
 4. **Thêm / Sửa / Xóa kênh NVR**:
    - Bấm **Thêm kênh** hoặc **Sửa** ở một dòng kênh: nhập **Số kênh**, **Tên**,
-     **Địa chỉ IP**, **Cổng** (mặc định `37777`), **Giao thức**, **Tài khoản**
-     và **Mật khẩu** (khi sửa kênh, nếu để trống ô mật khẩu thì đầu ghi giữ
-     nguyên mật khẩu cũ).
+     **Địa chỉ IP**, **Cổng** (mặc định `37777` với Dahua, `80` với TVT,
+     `34567` với Xiongmai `NETIP` hoặc `80` với `ONVIF`), **Giao thức**, **Tài
+     khoản** và **Mật khẩu** (khi sửa kênh, nếu để trống ô mật khẩu thì đầu ghi
+     giữ nguyên mật khẩu cũ).
    - Bấm **Xóa kênh** (có hộp thoại xác nhận) để gỡ camera khỏi khe kênh đó.
 
+### Ghi chú riêng theo hãng đầu ghi
+
+- **Dahua / KBVision (cổng DVRIP `37777` / `8888`)**: hoạt động hoàn toàn qua
+  giao thức DVRIP nhị phân, không cần mở HTTP cổng `80`.
+- **TVT / Secuvision (cổng `80`, song tầng NVMS-9000 XML + ONVIF 19.6)**:
+  - Với tài khoản **Web Admin (`NVMS-9000 XML`)**: hiển thị danh sách kênh trực
+    tiếp đầy đủ kèm **công suất nguồn PoE (PoE Power)** của từng cổng (trên các
+    đầu ghi tích hợp switch PoE), hỗ trợ **Quét camera LAN/PoE chưa gắn** ngay
+    từ đầu ghi và **Thêm / Sửa / Xóa kênh** (mật khẩu camera IP được mã hóa an
+    toàn trước khi gửi xuống đầu ghi).
+  - Với tài khoản chỉ có quyền **ONVIF/RTSP**: vẫn hiển thị **Danh sách kênh
+    trực tiếp ở chế độ chỉ xem (ONVIF Read-Only Roster)** cho **toàn bộ `1..N`
+    kênh** (tự động ghép đủ cả kênh cuối cùng như Kênh 16 / Kênh 4 trên đầu ghi
+    TVT). Các thao tác **Quét LAN** và **Thêm / Sửa / Xóa kênh** yêu cầu tài
+    khoản Web Admin (tài khoản ONVIF-only sẽ nhận thông báo giới hạn quyền
+    `403` an toàn).
+- **Xiongmai / XMEye (cổng `34567` / `80`)**:
+  - **Kênh NVR Trực tiếp**: tổng hợp theo thời gian thực từ **`RemoteDeviceV3`**,
+    **`ChnStatus`**, **`WorkState`** và tên kênh để hiển thị chính xác IP, cổng,
+    giao thức (`NETIP` / `ONVIF`), trạng thái kết nối và bitrate thực tế của
+    từng kênh kỹ thuật số.
+  - **Quét camera LAN**: chạy dò tìm **UDP `:34569`** trên mạng nội bộ để phát
+    hiện nhanh các camera IP Xiongmai / XMEye sẵn sàng gán vào kênh NVR.
+  - **Thêm / Sửa / Xóa kênh**: cập nhật trực tiếp khe kênh trong bảng
+    `RemoteDeviceV3` mà không làm hỏng các kênh lân cận; khi bấm **Sửa**, để
+    trống mật khẩu sẽ bảo toàn mật khẩu camera IP đang lưu trên đầu ghi.
+
 > **Lưu ý:** vì lý do bảo mật, hệ thống **không bao giờ đọc ngược hay hiển thị
-> mật khẩu camera IP đã lưu trên đầu ghi** ra giao diện web hoặc API. Khi cần
-> cập nhật mật khẩu camera mới cho một kênh, hãy nhập trực tiếp vào ô mật khẩu
-> trong thao tác **Sửa kênh**.
+> mật khẩu camera IP đã lưu trên đầu ghi** ra giao diện web hoặc API trên mọi
+> hãng (Dahua, TVT, Xiongmai). Khi cần cập nhật mật khẩu camera mới cho một
+> kênh, hãy nhập trực tiếp vào ô mật khẩu trong thao tác **Sửa kênh**.
 
 ## Cầu nối NVR / Thẻ nhớ Camera (0% CPU Encode)
 
@@ -93,8 +136,8 @@ Khi thiết bị quản lý không gắn thẻ nhớ riêng hoặc thẻ nhớ g
 nối nội bộ **NVR / Cam-SD Bridge** trên `kspcam (:2028)` cho phép
 `go-shinobi-ksp (:8080)` và `redbida-go (:2023)` đọc danh sách ghi hình, xem tua
 chậm Slow-Mo `0.05x–8x` và cắt/tải clip MP4 chuẩn `+faststart` trực tiếp từ ổ
-cứng đầu ghi NVR (Dahua, Hikvision, Tiandy, Raysharp) hoặc thẻ nhớ lắp trong
-camera IP:
+cứng đầu ghi NVR (Dahua, Hikvision, **TVT / Secuvision**, **Xiongmai / XMEye**,
+Tiandy, Raysharp) hoặc thẻ nhớ lắp trong camera IP:
 
 - **Tuyệt đối không encode bằng CPU**: Toàn bộ quá trình đóng gói sang MP4 sử
   dụng `100% stream copy` (`-c:v copy`, `-c:a copy` hoặc `-an` nếu luồng âm
@@ -175,7 +218,12 @@ Các dịch vụ nội bộ trên cùng thiết bị (`127.0.0.1`) truyền khó
 - **Kênh NVR hiển thị trạng thái đỏ (`Disconnected`)** → kiểm tra nguồn PoE/dây
   mạng tới camera IP, bấm **Sửa kênh** để nhập lại đúng IP/cổng/mật khẩu camera.
 - **Bấm Quét camera LAN từ NVR không thấy camera mới** → kiểm tra camera mới đã
-  cắm cùng dải mạng hoặc cùng cổng PoE với đầu ghi chưa, hoặc nhập đúng dải IP
-  `ipBegin`–`ipEnd` của lớp mạng camera.
+  cắm cùng dải mạng hoặc cùng cổng PoE với đầu ghi chưa; trên Dahua có thể nhập
+  đúng dải IP `ipBegin`–`ipEnd`, còn trên **Xiongmai** quét dùng UDP `:34569`
+  nên máy chạy kspcam cần nằm cùng LAN/VLAN với camera cần tìm.
+- **Đầu ghi TVT chỉ hiện danh sách kênh để xem, bấm Quét LAN hoặc Thêm/Sửa/Xóa
+  báo giới hạn quyền (`403`)** → tài khoản đầu ghi TVT đang dùng trong
+  [Kho camera](#cameras) là tài khoản ONVIF/RTSP (chỉ hỗ trợ đọc danh sách kênh
+  trực tiếp); đổi sang tài khoản quản trị Web (`admin`) để quản lý đầy đủ.
 - **Thêm/Sửa/Xóa kênh NVR báo từ chối quyền** → tài khoản kết nối tới đầu ghi
   trong [Kho camera](#cameras) cần có quyền quản trị (`admin`).

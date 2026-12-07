@@ -1,25 +1,28 @@
 ---
 id: wifi
-title: "Cấu hình Wi-Fi (Dahua/KBVision & Hikvision/EZVIZ)"
+title: "Cấu hình Wi-Fi (Dahua/KBVision, Hikvision/EZVIZ & Xiongmai/XMEye)"
 section: dahua
 order: 30
-keywords: [wifi, wi-fi, wf, sóng, mạng không dây, SSID, tên wifi, mật khẩu wifi, pass wifi, quét wifi, dò wifi, kết nối wifi, camera không dây, hikvision, ezviz]
+keywords: [wifi, wi-fi, wf, sóng, mạng không dây, SSID, tên wifi, mật khẩu wifi, pass wifi, quét wifi, dò wifi, kết nối wifi, camera không dây, hikvision, ezviz, xiongmai, xmeye, icsee, NetWork.Wifi]
 ui: "#cameras"
 covers: ["/api/wifi", "/api/wifi-scan"]
 related: [mang-ip-tinh, kho-camera, loi-thuong-gap]
 ---
 ## Mục đích
 
-Đọc và đổi cấu hình **Wi-Fi** cho camera có ăng-ten không dây (**Dahua/KBVision**
-và **Hikvision/EZVIZ** qua cổng `8000`/`8443`): xem **trạng thái kết nối**,
-**SSID** hiện tại, **quét** các mạng Wi-Fi xung quanh kèm cường độ sóng, rồi đặt
-**SSID + mật khẩu** mới cho camera.
+Đọc và đổi cấu hình **Wi-Fi** cho camera có ăng-ten không dây (**Dahua/KBVision**,
+**Hikvision/EZVIZ** qua cổng `8000`/`8443` và **Xiongmai / XMEye / iCSee** qua
+cổng `34567`/`80`): xem **trạng thái kết nối**, **SSID** hiện tại, **quét** các
+mạng Wi-Fi xung quanh kèm cường độ sóng (khi thiết bị hỗ trợ), rồi đặt **SSID +
+mật khẩu** mới cho camera.
 
-> **Lưu ý:** tính năng Wi-Fi hỗ trợ **Dahua/KBVision** (DVRIP) và
+> **Lưu ý:** tính năng Wi-Fi hỗ trợ **Dahua/KBVision** (DVRIP),
 > **Hikvision/EZVIZ** (giao thức cổng `8000`/`8443`, ví dụ EZVIZ H6c/C6N —
-> không cần mở HTTP cổng `80`). Camera Hikvision chỉ kết nối HTTP cổng `80`
-> hoặc camera có dây (không có Wi-Fi) sẽ tự ẩn khung sửa Wi-Fi và vẫn giữ phần
-> đổi IP tĩnh bình thường.
+> không cần mở HTTP cổng `80`) và **Xiongmai / XMEye / iCSee** (bảng
+> `NetWork.Wifi`, bảo mật ghi-một-chiều không đọc ngược mật khẩu). Đầu ghi NVR
+> có dây (**TVT**, **Xiongmai NVR**, Dahua NVR), camera Hikvision chỉ kết nối
+> HTTP cổng `80` hoặc camera có dây (không có Wi-Fi) sẽ tự ẩn khung sửa Wi-Fi
+> và vẫn giữ phần đổi IP tĩnh bình thường.
 
 ## Cách dùng
 

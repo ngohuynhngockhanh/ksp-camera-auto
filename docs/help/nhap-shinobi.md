@@ -3,7 +3,7 @@ id: nhap-shinobi
 title: "Nhập từ Shinobi"
 section: import
 order: 10
-keywords: [nhập shinobi, shinobi, import, nhập camera, monitor, json, rtsp, mpeg4, mpeg4cif, seetong, topsee, 8091, g.711, acodec, cli, dòng lệnh, đầu ghi, chuyển hệ thống, nhập hàng loạt, kho camera]
+keywords: [nhập shinobi, shinobi, import, nhập camera, monitor, json, rtsp, mpeg4, mpeg4cif, chID, tvt, xiongmai, xmeye, 34567, seetong, topsee, 8091, g.711, acodec, cli, dòng lệnh, đầu ghi, chuyển hệ thống, nhập hàng loạt, kho camera]
 ui: "#import"
 covers: ["/api/import"]
 related: [kho-camera, quet-lan, dong-lenh]
@@ -13,9 +13,11 @@ related: [kho-camera, quet-lan, dong-lenh]
 Nhập nhanh nhiều camera cùng lúc từ file cấu hình **monitor JSON của
 Shinobi** (NVR mã nguồn mở), thay vì gõ tay từng cam. Công cụ tự bóc IP và
 tài khoản/mật khẩu, tự đoán **Hãng** từ đường dẫn RTSP: `/Streaming/Channels`
-→ Hikvision, `/cam/realmonitor` → Dahua/KBVision, **`/mpeg4` / `/mpeg4cif`**
-(hoặc truy vấn `username=...&password=<md5>`) → **Seetong / Topsee (cổng
-`8091`)**, `/rtsp/streaming` → Raysharp.
+→ Hikvision, `/cam/realmonitor` → Dahua/KBVision, **`/chID=...&streamType=...`**
+→ **TVT / Secuvision (cổng `80`)**, **`/user=..._channel=..._stream=...`** →
+**Xiongmai / XMEye (cổng `34567`)**, **`/mpeg4` / `/mpeg4cif`** (hoặc truy vấn
+`username=...&password=<md5>`) → **Seetong / Topsee (cổng `8091`)**,
+`/rtsp/streaming` → Raysharp.
 
 ## Cách dùng
 

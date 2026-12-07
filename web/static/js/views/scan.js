@@ -24,8 +24,8 @@ export function scanVendorClass(value) {
   if (/(^|[^a-z0-9])hikvision([^a-z0-9]|$)/.test(text) || text === 'hik' || text.startsWith('hik-')) return 'hikvision';
   if (/(^|[^a-z0-9])tiandy([^a-z0-9]|$)/.test(text)) return 'tiandy';
   if (/(^|[^a-z0-9])(raysharp|advantech|n10256|vc31)([^a-z0-9]|$)/.test(text)) return 'raysharp';
-  if (/(^|[^a-z0-9])(xiongmai|xmeye|icsee|vitacam|jftech|sofia)([^a-z0-9]|$)/.test(text)) return 'xiongmai';
-  if (/(^|[^a-z0-9])(tvt|nvms|secuvision|nvr-08|td-33|td-31)([^a-z0-9]|$)/.test(text)) return 'tvt';
+  if (/(^|[^a-z0-9])(xiongmai|xmeye|icsee|vitacam|jftech|sofia|nbd80[a-z0-9-]*)([^a-z0-9]|$)/.test(text)) return 'xiongmai';
+  if (/(^|[^a-z0-9])(tvt|nvms|secuvision|celestial|nvr-08|td-33|td-31)([^a-z0-9]|$)/.test(text)) return 'tvt';
   if (/(seetong|topsee|tpsee|tr38y|dm36x_ipnc|onvif_ipnc)/i.test(text)) return 'seetong';
   return '';
 }
@@ -266,7 +266,8 @@ export function initScanView() {
   bound = true;
 
   document.getElementById('scan-lan-btn')?.addEventListener('click', ev => {
-    runScan({ method: 'all' }, ev.currentTarget);
+    const method = (document.getElementById('scan-method')?.value || 'all').trim() || 'all';
+    runScan({ method }, ev.currentTarget);
   });
 
   document.getElementById('scan-nmap-btn')?.addEventListener('click', ev => {

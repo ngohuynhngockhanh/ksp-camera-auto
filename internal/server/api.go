@@ -37,6 +37,10 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
 
+// openCamera defaults to camera.Open and may be swapped in package tests to
+// exercise HTTP handlers with deterministic mock camera.Camera stubs.
+var openCamera = camera.Open
+
 // exportJob is the observable state of one chunked playback export, keyed by
 // the client-chosen job id (&job= on /api/playback). The review page polls
 // /api/export-progress with the same id to draw a MEGA-style in-page progress
@@ -730,7 +734,7 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), to)
 	defer cancel()
 
-	cam, err := camera.Open(ctx, d, to)
+	cam, err := openCamera(ctx, d, to)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -749,7 +753,7 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	if current, found := s.inv.Get(req.ID); found {
 		d = current
 	}
-	if (d.Vendor == config.VendorDahua && d.Port == 37777) || d.Vendor == config.VendorHikvision || d.Vendor == config.VendorSeetong {
+	if (d.Vendor == config.VendorDahua && d.Port == 37777) || d.Vendor == config.VendorHikvision || d.Vendor == config.VendorSeetong || d.Vendor == config.VendorTVT || d.Vendor == config.VendorXiongmai {
 		if identity, supported := cam.(camera.DeviceIdentity); supported {
 			if serial, serialErr := identity.GetSerialNumber(ctx); serialErr == nil && serial != "" {
 				d.SerialNumber = serial
@@ -818,7 +822,7 @@ func (s *Server) openDeviceCamera(w http.ResponseWriter, r *http.Request, id str
 	}
 	to := s.reqTimeout(timeoutSeconds)
 	ctx, cancel = context.WithTimeout(r.Context(), to)
-	cam, err := camera.Open(ctx, d, to)
+	cam, err := openCamera(ctx, d, to)
 	if err != nil {
 		cancel()
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -1659,7 +1663,7 @@ func (s *Server) handleChannelInfo(w http.ResponseWriter, r *http.Request) {
 
 	name, osdLines, osdEnabled, osdSupported, err := cam.ChannelInfo(ctx, channel)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1702,7 +1706,7 @@ func (s *Server) handleChannelName(w http.ResponseWriter, r *http.Request) {
 	defer cam.Close()
 
 	if err := cam.SetChannelName(ctx, req.Channel, req.Name); err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -1730,7 +1734,7 @@ func (s *Server) handleOSD(w http.ResponseWriter, r *http.Request) {
 
 	applied, err := cam.SetOSDLines(ctx, req.Channel, req.Lines, req.Enabled)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "appliedLines": applied})
@@ -1778,7 +1782,7 @@ func (s *Server) handlePictureGet(w http.ResponseWriter, r *http.Request) {
 	}
 	color, options, err := ps.GetPicture(ctx, channel)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	resp := map[string]any{"color": color, "options": options}
@@ -1826,7 +1830,7 @@ func (s *Server) handlePictureSet(w http.ResponseWriter, r *http.Request) {
 	}
 	color, options, err := ps.SetPicture(ctx, req.Channel, req.Color, req.Options)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "color": color, "options": options})
@@ -2072,11 +2076,7 @@ func (s *Server) handleWiFiScan(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeCameraErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, camera.ErrUnsupported) {
-		writeErr(w, http.StatusNotImplemented, err.Error())
-		return
-	}
-	writeErr(w, http.StatusBadGateway, err.Error())
+	writeIVMSCameraErr(w, err)
 }
 
 func isPTZPresetCode(code string) bool {
@@ -2130,7 +2130,7 @@ func (s *Server) handlePTZ(w http.ResponseWriter, r *http.Request) {
 			switch dev.Vendor {
 			case config.VendorDahua:
 				maxPreset = 300
-			case config.VendorSeetong:
+			case config.VendorSeetong, config.VendorTVT, config.VendorXiongmai:
 				maxPreset = 255
 			}
 		}
@@ -2245,7 +2245,7 @@ func (s *Server) handleReboot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := rb.Reboot(ctx); err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": "đã gửi lệnh khởi động lại. Camera sẽ mất kết nối ~30–60s."})
@@ -2281,7 +2281,7 @@ func (s *Server) handleStorageGet(w http.ResponseWriter, r *http.Request) {
 	}
 	info, err := sm.GetStorageInfo(ctx)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": info})
@@ -2373,7 +2373,7 @@ func (s *Server) handleDeviceTime(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg, err := tc.GetTimeConfig(ctx)
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err.Error())
+			writeIVMSCameraErr(w, err)
 			return
 		}
 		resp := deviceTimeResponse{TimeConfig: cfg}
@@ -2420,7 +2420,7 @@ func (s *Server) handleDeviceTime(w http.ResponseWriter, r *http.Request) {
 		}
 		if hasTimeFields || !hasZoneDST {
 			if err := tc.SetTimeConfig(ctx, req.TimeConfig); err != nil {
-				writeErr(w, http.StatusBadGateway, err.Error())
+				writeIVMSCameraErr(w, err)
 				return
 			}
 		}
@@ -2477,7 +2477,7 @@ func (s *Server) handleAutoRebootGet(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, err := ar.GetAutoReboot(ctx)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, cfg)
@@ -2509,7 +2509,7 @@ func (s *Server) handleAutoRebootSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := arc.SetAutoReboot(ctx, dahua.AutoReboot{Enable: req.Enable, Day: req.Day, Hour: req.Hour, Minute: req.Minute}); err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	cfg, err := arc.GetAutoReboot(ctx)

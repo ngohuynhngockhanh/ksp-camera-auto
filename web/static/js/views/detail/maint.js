@@ -7,12 +7,12 @@
  * - Device Time / NTP / ZONEANDDST
  * - Auto-Reboot schedule
  * - Security & Device Capabilities (Hikvision + Dahua)
- * - 6 Dahua/KBVision/Imou SmartPSS Operations Cards:
- *   1. HDD / SD S.M.A.R.T. Health (/api/storage/smart)
+ * - 6 SmartPSS / NVR Operations Cards (Dahua/KBVision/Imou, TVT/Secuvision, Xiongmai/XMEye):
+ *   1. HDD / SD S.M.A.R.T. & Disk Health (/api/storage/smart)
  *   2. System Telemetry CPU / RAM / Uptime (/api/system/telemetry)
  *   3. NVR Channels Live, LAN Discover & Manage (/api/nvr/channels/{live,discover,manage})
  *   4. Device Audit Logs (/api/device-logs)
- *   5. Users & Active Sessions + Kick (/api/users-sessions{,/kick,/user})
+ *   5. Users & Active Sessions (/api/users-sessions{,/kick,/user})
  *   6. Safe Config Backup & Restore Except Network (/api/config/{backup,restore-safe})
  * - Review link
  */
@@ -78,7 +78,7 @@ const DST_BIAS_OPTIONS = [
   [120, '120 phút'],
 ];
 
-const NVR_PROTOCOLS = ['Private', 'ONVIF', 'RTSP'];
+const NVR_PROTOCOLS = ['Private', 'ONVIF', 'RTSP', 'TVT', 'NETIP'];
 
 let ctx = null;
 let deviceTimeRefreshTimer = null;
@@ -95,6 +95,35 @@ function isDahuaCam(c) {
 
 function isSeetongCam(c) {
   return (c?.vendor || '').toLowerCase() === 'seetong';
+}
+
+function isTVTCam(c) {
+  return (c?.vendor || '').toLowerCase() === 'tvt';
+}
+
+function isXiongmaiCam(c) {
+  return (c?.vendor || '').toLowerCase() === 'xiongmai';
+}
+
+function isSmartpssVendor(c) {
+  return isDahuaCam(c) || isTVTCam(c) || isXiongmaiCam(c);
+}
+
+function isAuthorityDeniedErr(err) {
+  const m = String(err?.message || err || '').toLowerCase();
+  return (
+    m.includes('lacks required privileges') ||
+    m.includes('authority') ||
+    m.includes('forbidden') ||
+    m.includes('403') ||
+    m.includes('ret=107') ||
+    m.includes('không đủ quyền')
+  );
+}
+
+function renderMaintAuthorityNotice(el, label, testId) {
+  if (!el) return;
+  el.innerHTML = `<div class="ivms-warn-banner" data-testid="${escapeHtml(testId)}"><span aria-hidden="true">🔒</span><div><b>${escapeHtml(label)}:</b> Tài khoản hiện tại không đủ quyền XML quản trị cho mục này.</div></div>`;
 }
 
 function clearTimeTimer() {
@@ -245,7 +274,7 @@ async function setStorageProperty(c, hdNo, attr, btn, diskName = '') {
     attr,
     timeoutSeconds: store.timeoutSec(),
   };
-  if (isDahuaCam(c) && diskName) {
+  if (isSmartpssVendor(c) && diskName) {
     payload.name = diskName;
     payload.workMode = workMode;
   }
@@ -276,8 +305,8 @@ async function renderStorage(c) {
       return;
     }
     const isHik = isHikCam(c);
-    const isDahua = isDahuaCam(c);
-    const supportsAttr = isHik || isDahua;
+    const isSmartpss = isSmartpssVendor(c);
+    const supportsAttr = isHik || isSmartpss;
 
     box.innerHTML = devs.map((d, idx) => {
       const details = d.details || [];
@@ -292,13 +321,13 @@ async function renderStorage(c) {
         health = '<span style="color:var(--success)">HEALTHY · đọc/ghi tốt</span>';
       } else if (supportsAttr && !err && readonly) {
         health = '<span style="color:var(--warning)">CHỈ ĐỌC (R/O) · tạm ngưng ghi mới</span>';
-      } else if (isDahua && !err && redundant) {
+      } else if (isSmartpss && !err && redundant) {
         health = '<span style="color:var(--info)">DỰ PHÒNG (Redundant) · sao lưu kép</span>';
       } else {
         health = '<span style="color:var(--danger)">CẦN KIỂM TRA / FORMAT</span>';
       }
       const hdNo = parseHdNo(d.name, idx);
-      const redundantBtn = isDahua
+      const redundantBtn = isSmartpss
         ? `<button class="sd-attr-btn ${redundant ? 'is-active' : ''}" type="button" data-sd-hdno="${hdNo}" data-sd-name="${escapeHtml(d.name || '')}" data-sd-attr="1" data-testid="sd-attr-redundant-${hdNo}" aria-pressed="${redundant ? 'true' : 'false'}" title="Ghi sao lưu dự phòng (Redundant)">Dự phòng (Redundant)</button>`
         : '';
       const propToggle = supportsAttr
@@ -329,6 +358,10 @@ async function renderStorage(c) {
       )));
   } catch (e) {
     if (!isActiveCam(c)) return;
+    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+      renderMaintAuthorityNotice($('maint-storage'), 'Ổ cứng / Lưu trữ', 'storage-authority-notice');
+      return;
+    }
     if ($('maint-storage')) $('maint-storage').innerHTML = `<p class="msg err">Lỗi đọc bộ nhớ: ${escapeHtml(e.message)}</p>`;
   }
 }
@@ -543,7 +576,9 @@ async function renderRecordSchedule(c) {
     renderRecordScheduleBody(c, data || {});
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-record-schedule')) return;
-    if (isDahuaCam(c)) {
+    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+      renderMaintAuthorityNotice(el, 'Lịch ghi hình (Record Schedule)', 'record-schedule-authority-notice');
+    } else if (isSmartpssVendor(c)) {
       el.innerHTML = '';
     } else {
       el.innerHTML = `<p class="muted">Lịch ghi hình thẻ nhớ (cổng 8000) không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
@@ -563,8 +598,8 @@ function renderSecurityBody(c, sec) {
     return;
   }
 
-  const dahua = isDahuaCam(c);
-  if (dahua) {
+  const smartpssSec = isSmartpssVendor(c);
+  if (smartpssSec) {
     const deviceName = sec.deviceName ?? sec.machineName ?? '';
     const loginLock = !!(sec.loginLockEnabled ?? sec.lockLoginEnable);
     const onvif = !!(sec.onvifEnabled ?? sec.onvifEnable);
@@ -574,10 +609,11 @@ function renderSecurityBody(c, sec) {
     const accessFilter = !!(sec.accessFilterEnabled ?? sec.accessFilterEnable);
     const limited = !!sec.authorityLimited;
     const denied = Array.isArray(sec.deniedTables) ? sec.deniedTables : [];
+    const secBadgeText = isTVTCam(c) ? 'TVT Security' : (isXiongmaiCam(c) ? 'XMEye Security' : 'DVRIP Security');
 
     const badge = limited
       ? '<span class="badge warn" data-testid="maint-sec-authority-limited">🔒 Giới hạn quyền</span>'
-      : '<span class="pf-group-badge">DVRIP Security</span>';
+      : `<span class="pf-group-badge">${escapeHtml(secBadgeText)}</span>`;
 
     const limitedBanner = limited
       ? `<div class="pf-row pf-row-wide ivms-warn-banner">
@@ -857,7 +893,9 @@ async function renderSecurity(c) {
     renderSecurityBody(c, sec || {});
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-security')) return;
-    if (isDahuaCam(c)) {
+    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+      renderMaintAuthorityNotice(el, 'Bảo mật & Tên thiết bị', 'maint-sec-authority-notice');
+    } else if (isSmartpssVendor(c)) {
       el.innerHTML = '';
     } else {
       el.innerHTML = `<p class="muted">Cấu hình bảo mật SDK không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
@@ -932,9 +970,12 @@ async function renderCapabilities(c) {
     if (videoCodecs.length) summaryBadges.push(videoCodecs.join(' / '));
     if (Number(cap.maxPresets) > 0) summaryBadges.push(`${cap.maxPresets} PTZ presets`);
 
+    const smartpssLabel = isTVTCam(c)
+      ? 'Tính năng TVT NVMS / ONVIF'
+      : (isXiongmaiCam(c) ? 'Tính năng Xiongmai / XMEye' : 'Tính năng SmartPSS DVRIP');
     const smartpssGroup = smartpssFlags.length
       ? `<div class="cap-group">
-          <span class="cap-group-label">Tính năng SmartPSS DVRIP</span>
+          <span class="cap-group-label">${escapeHtml(smartpssLabel)}</span>
           <div class="cap-chip-list">${smartpssFlags.map(([name]) => `<span class="cap-chip cap-chip-ok">✓ ${escapeHtml(name)}</span>`).join('')}</div>
         </div>`
       : '';
@@ -961,7 +1002,9 @@ async function renderCapabilities(c) {
     </details>`;
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-capabilities')) return;
-    if (isDahuaCam(c) || isSeetongCam(c)) {
+    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+      renderMaintAuthorityNotice(el, 'Khả năng Thiết bị (Capabilities)', 'capabilities-authority-notice');
+    } else if (isSmartpssVendor(c) || isSeetongCam(c)) {
       el.innerHTML = '';
     } else {
       el.innerHTML = `<p class="muted">Không đọc được bảng khả năng thiết bị (Capabilities): ${escapeHtml(e.message)}.</p>`;
@@ -1028,28 +1071,47 @@ async function renderSmartpssSmart(c) {
       return;
     }
 
-    const hasCritical = disks.some(d => Number(d.temperatureC) >= 60 || String(d.health || d.healthStatus || '').toLowerCase() === 'critical');
-    const hasWarn = !hasCritical && disks.some(d => Number(d.temperatureC) >= 55 || String(d.health || d.healthStatus || '').toLowerCase() === 'warning');
+    const anySmart = disks.some(d => d.smartSupported !== false && (
+      d.smartSupported === true ||
+      Number(d.temperatureC) > 0 ||
+      Number(d.powerOnHours) > 0 ||
+      Number(d.reallocatedSectors) > 0 ||
+      Number(d.pendingSectors) > 0 ||
+      Number(d.uncorrectableSectors) > 0 ||
+      Number(d.crcErrors) > 0
+    ));
+    const hasCritical = disks.some(d => (d.smartSupported !== false && Number(d.temperatureC) >= 60) || String(d.health || d.healthStatus || '').toLowerCase() === 'critical');
+    const hasWarn = !hasCritical && disks.some(d => (d.smartSupported !== false && Number(d.temperatureC) >= 55) || String(d.health || d.healthStatus || '').toLowerCase() === 'warning');
 
     const topBanner = hasCritical
       ? '<div class="smart-alert-banner is-critical" data-testid="smart-critical-banner"><span aria-hidden="true">🔥</span><div><b>CẢNH BÁO NGUY HIỂM:</b> Có ổ cứng/thẻ nhớ đang quá nhiệt (≥60°C) hoặc có lỗi S.M.A.R.T. nghiêm trọng! Hãy kiểm tra quạt tản nhiệt và sao lưu dữ liệu ngay.</div></div>'
       : (hasWarn
         ? '<div class="smart-alert-banner is-warning"><span aria-hidden="true">⚠️</span><div><b>Cảnh báo ổ lưu trữ:</b> Nhiệt độ ổ đĩa ở mức nóng (55–59°C) hoặc xuất hiện cảnh báo S.M.A.R.T.</div></div>'
-        : '');
+        : (!anySmart
+          ? '<div class="ivms-warn-banner" data-testid="smart-unsupported-banner"><span aria-hidden="true">ℹ️</span><div><b>Chế độ đọc tình trạng phân vùng ổ đĩa:</b> Firmware thiết bị này không xuất dữ liệu cảm biến S.M.A.R.T. (nhiệt độ / giờ chạy / sector lỗi); bảng bên dưới hiển thị dung lượng và trạng thái phân vùng thực tế.</div></div>'
+          : ''));
 
     const rows = disks.map(d => {
       const cap = Number(d.capacityMB) > 0
         ? formatMB(d.capacityMB)
         : (Number(d.capacityBytes) > 0 ? formatDiskCapacity(d.capacityBytes) : '—');
+      const usedText = Number(d.usedMB) > 0 ? `<div class="muted" style="font-size:0.74rem">Đã dùng: ${escapeHtml(formatMB(d.usedMB))}</div>` : '';
       const sn = d.serial || d.serialNo || '';
+      const diskSmart = d.smartSupported !== false;
       const poh = Number(d.powerOnHours || 0);
-      const pohText = poh > 0 ? `${poh.toLocaleString('vi-VN')} giờ` : '—';
+      const pohText = (diskSmart && poh > 0) ? `${poh.toLocaleString('vi-VN')} giờ` : '—';
       const health = String(d.health || d.healthStatus || 'healthy').toLowerCase();
       const healthBadge = health === 'critical'
         ? '<span class="badge err">Nguy hiểm</span>'
         : (health === 'warning' ? '<span class="badge warn">Cảnh báo</span>' : '<span class="badge ok">Tốt</span>');
       const reason = d.healthReason || (Array.isArray(d.warnings) && d.warnings.length ? d.warnings.join('; ') : '');
       const cid = d.isSD ? (d.sdCid || d.cidInfo) : null;
+      const tempCell = diskSmart
+        ? renderSmartTempBadge(d.temperatureC)
+        : '<span class="smart-temp-badge is-unknown" data-testid="smart-temp-badge">N/A (Không hỗ trợ SMART)</span>';
+      const sectorCell = diskSmart
+        ? renderSmartSectorBadges(d)
+        : '<span class="muted" style="font-size:0.75rem" data-testid="smart-unsupported-cell">Firmware không xuất S.M.A.R.T.</span>';
       return `<tr>
         <td><b>${escapeHtml(d.name || 'HDD')}</b>${d.isSD ? ' <span class="badge info">SD</span>' : ''}</td>
         <td>
@@ -1057,10 +1119,10 @@ async function renderSmartpssSmart(c) {
           ${sn ? `<div class="muted mono" style="font-size:0.74rem">SN: ${escapeHtml(sn)}</div>` : ''}
           ${renderSdCidHtml(cid)}
         </td>
-        <td class="mono">${escapeHtml(cap)}</td>
-        <td>${renderSmartTempBadge(d.temperatureC)}</td>
+        <td class="mono">${escapeHtml(cap)}${usedText}</td>
+        <td>${tempCell}</td>
         <td class="mono">${escapeHtml(pohText)}</td>
-        <td>${renderSmartSectorBadges(d)}</td>
+        <td>${sectorCell}</td>
         <td>
           ${healthBadge}
           ${reason ? `<div class="muted" style="font-size:0.74rem;margin-top:2px">${escapeHtml(reason)}</div>` : ''}
@@ -1070,7 +1132,7 @@ async function renderSmartpssSmart(c) {
 
     el.innerHTML = `<section class="pf-group" data-testid="smartpss-hdd-smart">
       <header class="pf-group-head">
-        <h4 class="pf-group-title">Sức khỏe Ổ cứng &amp; Thẻ nhớ (HDD S.M.A.R.T.)</h4>
+        <h4 class="pf-group-title">${anySmart ? 'Sức khỏe Ổ cứng &amp; Thẻ nhớ (HDD S.M.A.R.T.)' : 'Tình trạng Ổ cứng &amp; Lưu trữ (Disk Health)'}</h4>
         <div class="row" style="gap:6px;margin:0">
           <span class="pf-group-badge">${disks.length} ổ</span>
           <button type="button" class="btn btn-ghost btn-xs" id="smartpss-smart-refresh">Làm mới</button>
@@ -1100,9 +1162,13 @@ async function renderSmartpssSmart(c) {
     </section>`;
 
     $('smartpss-smart-refresh')?.addEventListener('click', () => renderSmartpssSmart(c));
-  } catch (_) {
+  } catch (e) {
     if (!isActiveCam(c) || !$('maint-smartpss-smart')) return;
-    el.innerHTML = '';
+    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+      renderMaintAuthorityNotice(el, 'Sức khỏe Ổ cứng (HDD S.M.A.R.T.)', 'smart-authority-notice');
+    } else {
+      el.innerHTML = '';
+    }
   }
 }
 
@@ -1128,6 +1194,7 @@ async function renderSmartpssTelemetry(c) {
     const memPct = Number.isFinite(Number(t.memoryUsedPercent))
       ? Math.max(0, Math.min(100, Math.round(Number(t.memoryUsedPercent))))
       : (memTotal > 0 ? Math.round((memUsed / memTotal) * 100) : 0);
+    const hideEmptyCpu = (isTVTCam(c) || isXiongmaiCam(c)) && cpu === 0 && memTotal === 0;
 
     const barCls = pct => (pct >= 90 ? 'is-critical' : (pct >= 75 ? 'is-warning' : 'is-healthy'));
 
@@ -1135,19 +1202,30 @@ async function renderSmartpssTelemetry(c) {
       t.deviceType ? `Model: ${t.deviceType}` : '',
       t.firmwareVersion ? `FW: ${t.firmwareVersion}` : '',
       t.serialNumber ? `SN: ${t.serialNumber}` : '',
+      t.processor ? `SoC: ${t.processor}` : '',
     ].filter(Boolean);
+
+    const teleSource = isTVTCam(c)
+      ? 'Thông tin hệ thống TVT NVMS / ONVIF'
+      : (isXiongmaiCam(c) ? 'Thông tin hệ thống Xiongmai / Sofia' : 'Tài nguyên thời gian thực qua DVRIP');
+    const authBadge = t.authorityLimited
+      ? '<span class="badge warn" data-testid="telemetry-authority-limited">🔒 Giới hạn quyền</span>'
+      : '';
 
     el.innerHTML = `<section class="pf-group" data-testid="smartpss-telemetry">
       <header class="pf-group-head">
         <h4 class="pf-group-title">Tài nguyên Hệ thống (System Telemetry)</h4>
-        <button type="button" class="btn btn-ghost btn-xs" id="smartpss-telemetry-refresh">Làm mới</button>
+        <div class="row" style="gap:6px;margin:0">
+          ${authBadge}
+          <button type="button" class="btn btn-ghost btn-xs" id="smartpss-telemetry-refresh">Làm mới</button>
+        </div>
       </header>
       <div class="pf-group-body">
         <div class="pf-row pf-row-wide smartpss-telemetry-grid">
           <div class="smartpss-metric-card">
             <div class="smartpss-metric-head">
               <span class="muted">CPU</span>
-              <strong class="mono" data-testid="telemetry-cpu">${cpu}%</strong>
+              <strong class="mono" data-testid="telemetry-cpu">${hideEmptyCpu ? '—' : `${cpu}%`}</strong>
             </div>
             <div class="smartpss-bar" aria-hidden="true">
               <div class="smartpss-bar-fill ${barCls(cpu)}" style="width:${cpu}%"></div>
@@ -1167,7 +1245,7 @@ async function renderSmartpssTelemetry(c) {
               <span class="muted">Thời gian hoạt động (Uptime)</span>
               <strong class="mono" data-testid="telemetry-uptime">${escapeHtml(formatUptime(t.uptimeSeconds))}</strong>
             </div>
-            <div class="muted" style="font-size:0.74rem">Tài nguyên thời gian thực qua DVRIP</div>
+            <div class="muted" style="font-size:0.74rem">${escapeHtml(teleSource)}</div>
           </div>
         </div>
         ${pills.length ? `<div class="pf-row pf-row-wide cap-chip-list">${pills.map(p => `<span class="rec-metric-pill">${escapeHtml(p)}</span>`).join('')}</div>` : ''}
@@ -1175,9 +1253,13 @@ async function renderSmartpssTelemetry(c) {
     </section>`;
 
     $('smartpss-telemetry-refresh')?.addEventListener('click', () => renderSmartpssTelemetry(c));
-  } catch (_) {
+  } catch (e) {
     if (!isActiveCam(c) || !$('maint-smartpss-telemetry')) return;
-    el.innerHTML = '';
+    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+      renderMaintAuthorityNotice(el, 'Tài nguyên Hệ thống (System Telemetry)', 'telemetry-authority-notice');
+    } else {
+      el.innerHTML = '';
+    }
   }
 }
 
@@ -1216,6 +1298,8 @@ async function renderSmartpssNvrChannels(c) {
 
     const zeroBased = channels.some(ch => Number(ch.channel) === 0);
     const displayChNum = chNum => (zeroBased ? Number(chNum) + 1 : Number(chNum));
+    const defaultPort = isTVTCam(c) ? 80 : (isXiongmaiCam(c) ? 34567 : 37777);
+    const readOnly = !!res?.authorityLimited;
 
     const rows = channels.map((ch, i) => {
       const st = normalizeChannelStatus(ch);
@@ -1224,11 +1308,12 @@ async function renderSmartpssNvrChannels(c) {
       const proto = ch.protocol || ch.protocolType || '—';
       const br = Number(ch.bitRateKbps) > 0 ? `${ch.bitRateKbps} kbps` : '—';
       const userHint = ch.username || ch.userName ? `<span class="muted"> · ${escapeHtml(ch.username || ch.userName)}</span>` : '';
+      const poeBadge = ch.poe ? ' <span class="badge info">PoE</span>' : '';
       return `<tr data-nvr-ch-idx="${i}">
         <td class="mono"><b>K${escapeHtml(String(displayChNum(ch.channel)))}</b></td>
         <td><span class="nvr-ch-status ${st.cls}" data-testid="nvr-ch-status-${escapeHtml(String(ch.channel))}">${st.dot} ${st.label}</span></td>
         <td>
-          <div>${escapeHtml(ch.name || '—')}</div>
+          <div>${escapeHtml(ch.name || '—')}${poeBadge}</div>
           ${ch.vendor ? `<div class="muted" style="font-size:0.74rem">${escapeHtml(ch.vendor)}${userHint}</div>` : ''}
         </td>
         <td class="mono">${ip ? escapeHtml(ip + port) : '<span class="muted">—</span>'}</td>
@@ -1236,24 +1321,27 @@ async function renderSmartpssNvrChannels(c) {
         <td class="mono">${escapeHtml(br)}</td>
         <td>
           <div class="row" style="gap:4px;margin:0;flex-wrap:nowrap">
-            <button type="button" class="btn btn-xs btn-secondary" data-nvr-ch-edit="${i}">Sửa</button>
-            <button type="button" class="btn btn-xs btn-ghost" data-nvr-ch-del="${i}" ${!ip && st.label === 'Unconfigured' ? 'disabled' : ''}>Xóa</button>
+            <button type="button" class="btn btn-xs btn-secondary" data-nvr-ch-edit="${i}" ${readOnly ? 'disabled' : ''}>Sửa</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-nvr-ch-del="${i}" ${readOnly || (!ip && st.label === 'Unconfigured') ? 'disabled' : ''}>Xóa</button>
           </div>
         </td>
       </tr>`;
     }).join('');
 
     const protoOpts = NVR_PROTOCOLS.map(p => `<option value="${p}">${p}</option>`).join('');
+    const readOnlyBadge = readOnly
+      ? '<span class="badge warn" data-testid="nvr-ch-authority-limited">🔒 Chỉ xem</span>'
+      : '';
 
     el.innerHTML = `<section class="pf-group" data-testid="smartpss-nvr-channels">
       <header class="pf-group-head">
         <h4 class="pf-group-title">Kênh NVR Trực tiếp &amp; Quản lý (NVR Channels)</h4>
-        <span class="pf-group-badge" data-testid="nvr-ch-summary">${active}/${total} kênh online</span>
+        <div class="row" style="gap:6px;margin:0">${readOnlyBadge}<span class="pf-group-badge" data-testid="nvr-ch-summary">${active}/${total} kênh online</span></div>
       </header>
       <div class="pf-group-body">
         <div class="pf-row pf-row-wide row" style="gap:8px;flex-wrap:wrap">
-          <button type="button" class="btn btn-secondary btn-sm" id="nvr-ch-discover-btn" data-testid="nvr-ch-discover-btn">🔍 Quét camera LAN từ NVR</button>
-          <button type="button" class="btn btn-primary btn-sm" id="nvr-ch-add-toggle" data-testid="nvr-ch-add-toggle">+ Thêm kênh NVR</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="nvr-ch-discover-btn" data-testid="nvr-ch-discover-btn" ${readOnly ? 'disabled' : ''}>🔍 Quét camera LAN từ NVR</button>
+          <button type="button" class="btn btn-primary btn-sm" id="nvr-ch-add-toggle" data-testid="nvr-ch-add-toggle" ${readOnly ? 'disabled' : ''}>+ Thêm kênh NVR</button>
           <button type="button" class="btn btn-ghost btn-sm" id="nvr-ch-refresh-btn">Làm mới</button>
         </div>
 
@@ -1280,7 +1368,7 @@ async function renderSmartpssNvrChannels(c) {
             </div>
             <div class="field field-sm">
               <label for="nvr-ch-port">Cổng</label>
-              <input id="nvr-ch-port" data-testid="nvr-ch-port" type="number" min="1" max="65535" value="37777">
+              <input id="nvr-ch-port" data-testid="nvr-ch-port" type="number" min="1" max="65535" value="${defaultPort}">
             </div>
             <div class="field field-sm">
               <label for="nvr-ch-proto">Giao thức</label>
@@ -1334,7 +1422,7 @@ async function renderSmartpssNvrChannels(c) {
       $('nvr-ch-num').value = String(preset.channel ?? channels.length);
       $('nvr-ch-name').value = preset.name || '';
       $('nvr-ch-ip').value = preset.ip || '';
-      $('nvr-ch-port').value = String(preset.port || 37777);
+      $('nvr-ch-port').value = String(preset.port || defaultPort);
       const protoSel = $('nvr-ch-proto');
       if (protoSel && preset.protocol) {
         if (!Array.from(protoSel.options).some(o => o.value === preset.protocol)) {
@@ -1370,7 +1458,7 @@ async function renderSmartpssNvrChannels(c) {
           channel: ch.channel,
           name: ch.name || '',
           ip: ch.ip || ch.address || '',
-          port: ch.port || 37777,
+          port: ch.port || defaultPort,
           protocol: ch.protocol || ch.protocolType || 'Private',
           username: ch.username || ch.userName || 'admin',
         });
@@ -1413,7 +1501,7 @@ async function renderSmartpssNvrChannels(c) {
       const action = $('nvr-ch-action')?.value === 'update' ? 'update' : 'add';
       const channel = parseInt($('nvr-ch-num')?.value, 10);
       const ip = ($('nvr-ch-ip')?.value || '').trim();
-      const port = parseInt($('nvr-ch-port')?.value, 10) || 37777;
+      const port = parseInt($('nvr-ch-port')?.value, 10) || defaultPort;
       if (!Number.isFinite(channel) || channel < 0) {
         setInlineMsg('nvr-ch-form-msg', 'Số kênh không hợp lệ.', 'err');
         return;
@@ -1473,7 +1561,7 @@ async function renderSmartpssNvrChannels(c) {
         }
         const dRows = devs.map((d, i) => {
           const dip = d.ip || d.address || '';
-          const dport = d.port || 37777;
+          const dport = d.port || defaultPort;
           return `<tr>
             <td class="mono">${escapeHtml(dip)}</td>
             <td class="mono">${escapeHtml(String(dport))}</td>
@@ -1506,7 +1594,7 @@ async function renderSmartpssNvrChannels(c) {
               channel: freeSlot ? freeSlot.channel : channels.length,
               name: picked.model || picked.deviceType || '',
               ip: picked.ip || picked.address || '',
-              port: picked.port || 37777,
+              port: picked.port || defaultPort,
               protocol: picked.protocol || picked.protocolType || 'Private',
               username: 'admin',
             });
@@ -1519,9 +1607,13 @@ async function renderSmartpssNvrChannels(c) {
         if (btn && btn.isConnected) setBusy(btn, false);
       }
     });
-  } catch (_) {
+  } catch (e) {
     if (!isActiveCam(c) || !$('maint-smartpss-nvr-channels')) return;
-    el.innerHTML = '';
+    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+      renderMaintAuthorityNotice(el, 'Kênh NVR Trực tiếp (NVR Channels)', 'nvr-ch-authority-notice');
+    } else {
+      el.innerHTML = '';
+    }
   }
 }
 
@@ -1646,9 +1738,13 @@ async function renderSmartpssLogs(c) {
         if (btn && btn.isConnected) setBusy(btn, false);
       }
     });
-  } catch (_) {
+  } catch (e) {
     if (!isActiveCam(c) || !$('maint-smartpss-logs')) return;
-    el.innerHTML = '';
+    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+      renderMaintAuthorityNotice(el, 'Nhật ký Hệ thống (Device Audit Logs)', 'logs-authority-notice');
+    } else {
+      el.innerHTML = '';
+    }
   }
 }
 
@@ -1668,12 +1764,17 @@ async function renderSmartpssUsersSessions(c) {
     }
 
     const limited = !!res.authorityLimited;
+    const supportsKick = !isTVTCam(c) && !isXiongmaiCam(c) && res.kickSupported !== false;
     const users = Array.isArray(res.users) ? res.users : [];
     const groups = Array.isArray(res.groups) ? res.groups : [];
     const sessions = Array.isArray(res.sessions) ? res.sessions : [];
 
     const groupNames = groups.map(g => (typeof g === 'string' ? g : g?.name)).filter(Boolean);
     const selectGroups = groupNames.length ? groupNames : ['user', 'admin'];
+
+    const authHeaderBadge = limited
+      ? '<span class="badge warn" data-testid="users-authority-badge">🔒 Giới hạn quyền</span>'
+      : '';
 
     const authNotice = limited
       ? `<div class="pf-row pf-row-wide ivms-warn-banner" data-testid="users-authority-limited">
@@ -1691,7 +1792,9 @@ async function renderSmartpssUsersSessions(c) {
           <td>${escapeHtml(s.clientType || '—')}</td>
           <td class="mono">${escapeHtml(s.loginTime || '—')}</td>
           <td>
-            <button type="button" class="btn btn-xs btn-danger" data-kick-session="${escapeHtml(String(s.id))}" data-kick-user="${escapeHtml(s.name || '')}" data-testid="kick-session-${escapeHtml(String(s.id))}" ${limited ? 'disabled' : ''}>Ngắt phiên (Kick)</button>
+            ${supportsKick
+              ? `<button type="button" class="btn btn-xs btn-danger" data-kick-session="${escapeHtml(String(s.id))}" data-kick-user="${escapeHtml(s.name || '')}" data-testid="kick-session-${escapeHtml(String(s.id))}" ${limited ? 'disabled' : ''}>Ngắt phiên (Kick)</button>`
+              : '<span class="muted" data-testid="kick-unsupported">—</span>'}
           </td>
         </tr>`).join('')
       : '<tr><td colspan="7" class="empty-hint">Không có phiên đăng nhập nào đang hoạt động.</td></tr>';
@@ -1742,6 +1845,7 @@ async function renderSmartpssUsersSessions(c) {
       <header class="pf-group-head">
         <h4 class="pf-group-title">Tài khoản &amp; Phiên đăng nhập (Users &amp; Active Sessions)</h4>
         <div class="row" style="gap:6px;margin:0">
+          ${authHeaderBadge}
           <span class="pf-group-badge">${users.length} tài khoản · ${sessions.length} phiên</span>
           <button type="button" class="btn btn-ghost btn-xs" id="usr-sessions-refresh">Làm mới</button>
         </div>
@@ -1869,9 +1973,13 @@ async function renderSmartpssUsersSessions(c) {
         if (btn && btn.isConnected) setBusy(btn, false);
       }
     });
-  } catch (_) {
+  } catch (e) {
     if (!isActiveCam(c) || !$('maint-smartpss-users')) return;
-    el.innerHTML = '';
+    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+      renderMaintAuthorityNotice(el, 'Tài khoản & Phiên đăng nhập', 'users-authority-notice');
+    } else {
+      el.innerHTML = '';
+    }
   }
 }
 
@@ -1882,6 +1990,10 @@ async function renderSmartpssUsersSessions(c) {
 function renderSmartpssConfigBackup(c) {
   const el = $('maint-smartpss-backup');
   if (!el || !isActiveCam(c)) return;
+
+  const portLabel = isTVTCam(c)
+    ? 'TVT/HTTP/RTSP'
+    : (isXiongmaiCam(c) ? 'Sofia/HTTP/RTSP' : 'DVRIP/HTTP/RTSP');
 
   el.innerHTML = `<section class="pf-group" data-testid="smartpss-config-backup">
     <header class="pf-group-head">
@@ -1895,7 +2007,7 @@ function renderSmartpssConfigBackup(c) {
           <button type="button" class="btn btn-danger btn-sm" id="cfg-restore-safe-btn" data-testid="cfg-restore-safe-btn">♻️ Khôi phục mặc định (Giữ nguyên IP/Mạng)</button>
         </div>
         <p class="muted" style="margin-top:6px;font-size:0.78rem">
-          Khôi phục an toàn sẽ <b>giữ nguyên địa chỉ IP, Wi-Fi, cổng dịch vụ (DVRIP/HTTP/RTSP) và tài khoản quản trị</b> để tránh mất kết nối từ xa.
+          Khôi phục an toàn sẽ <b>giữ nguyên địa chỉ IP, Wi-Fi, cổng dịch vụ (${escapeHtml(portLabel)}) và tài khoản quản trị</b> để tránh mất kết nối từ xa.
         </p>
       </div>
       <div id="cfg-backup-result" class="pf-row pf-row-wide" data-testid="cfg-backup-result" hidden></div>
@@ -1945,8 +2057,11 @@ function renderSmartpssConfigBackup(c) {
       showToast('Đã sao lưu siêu dữ liệu cấu hình.', 'ok');
     } catch (e) {
       if (!isActiveCam(c)) return;
-      setInlineMsg('cfg-ops-msg', 'Lỗi sao lưu cấu hình: ' + e.message, 'err');
-      showToast('Lỗi sao lưu cấu hình: ' + e.message, 'err');
+      const msg = isAuthorityDeniedErr(e)
+        ? 'Tài khoản hiện tại không đủ quyền XML quản trị để sao lưu cấu hình.'
+        : 'Lỗi sao lưu cấu hình: ' + e.message;
+      setInlineMsg('cfg-ops-msg', msg, isAuthorityDeniedErr(e) ? 'warn' : 'err');
+      showToast(msg, 'err');
     } finally {
       if (btn && btn.isConnected) setBusy(btn, false);
     }
@@ -1956,7 +2071,7 @@ function renderSmartpssConfigBackup(c) {
     const btn = ev.currentTarget;
     const ok = await showConfirm(
       'Khôi phục mặc định an toàn (Giữ nguyên IP/Mạng)',
-      `Xác nhận khôi phục cài đặt mặc định cho "${c.name || c.host}"?\n\n✓ ĐƯỢC GIỮ NGUYÊN: Địa chỉ IP, Wi-Fi, cổng DVRIP/HTTP/RTSP và tài khoản đăng nhập.\n⚠️ Cài đặt hình ảnh, OSD, lịch ghi hình, chuyển động sẽ đặt về mặc định.\n\nHệ thống sẽ gửi mã xác nhận RESTORE_EXCEPT_NETWORK sau khi bạn bấm đồng ý.`,
+      `Xác nhận khôi phục cài đặt mặc định cho "${c.name || c.host}"?\n\n✓ ĐƯỢC GIỮ NGUYÊN: Địa chỉ IP, Wi-Fi, cổng ${portLabel} và tài khoản đăng nhập.\n⚠️ Cài đặt hình ảnh, OSD, lịch ghi hình, chuyển động sẽ đặt về mặc định.\n\nHệ thống sẽ gửi mã xác nhận RESTORE_EXCEPT_NETWORK sau khi bạn bấm đồng ý.`,
       { danger: true, okLabel: 'Xác nhận khôi phục an toàn' },
     );
     if (!ok) return;
@@ -1976,8 +2091,11 @@ function renderSmartpssConfigBackup(c) {
       showToast('Đã khôi phục cấu hình an toàn (giữ nguyên IP/mạng).', 'ok');
     } catch (e) {
       if (!isActiveCam(c)) return;
-      setInlineMsg('cfg-ops-msg', 'Lỗi khôi phục an toàn: ' + e.message, 'err');
-      showToast('Lỗi khôi phục an toàn: ' + e.message, 'err');
+      const msg = isAuthorityDeniedErr(e)
+        ? 'Tài khoản hiện tại không đủ quyền XML quản trị để khôi phục cấu hình.'
+        : 'Lỗi khôi phục an toàn: ' + e.message;
+      setInlineMsg('cfg-ops-msg', msg, isAuthorityDeniedErr(e) ? 'warn' : 'err');
+      showToast(msg, 'err');
     } finally {
       if (btn && btn.isConnected) setBusy(btn, false);
     }
@@ -2056,12 +2174,18 @@ async function renderDeviceTime(c) {
     const driftClass = driftAbs != null && driftAbs <= 300 ? 'ok' : 'err';
     const isHik = isHikCam(c);
     const isSeetong = isSeetongCam(c);
-    const tzLabel = (isHik || isSeetong) ? 'Múi giờ (UTC±giờ)' : 'Mã timezone Dahua';
+    const isTVT = isTVTCam(c);
+    const isXiongmai = isXiongmaiCam(c);
+    const tzLabel = (isHik || isSeetong || isTVT || isXiongmai) ? 'Múi giờ (UTC±giờ)' : 'Mã timezone Dahua';
     const tzHint = isSeetong
       ? 'Việt Nam: múi giờ +7 (UTC+07:00, mã Seetong 1140 = 720 + 420 phút), tắt DST. Sai ngày giờ sẽ làm mốc thời gian OSD và sự kiện bị lệch.'
-      : (isHik
-        ? 'Việt Nam: múi giờ 7 (UTC+07:00), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.'
-        : 'Việt Nam trên firmware này: mã 12, tên Bangkok (UTC+7), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.');
+      : (isTVT
+        ? 'Hỗ trợ POSIX TZ & DST (ví dụ Việt Nam UTC+07:00 tắt DST, hoặc Úc AEDT UTC+10/+11 bật DST).'
+        : (isXiongmai
+          ? 'Việt Nam: múi giờ +7 (UTC+07:00, Sofia timeMin = -420), tắt DST. Sai ngày giờ sẽ làm lệch lịch ghi và tìm kiếm video.'
+          : (isHik
+            ? 'Việt Nam: múi giờ 7 (UTC+07:00), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.'
+            : 'Việt Nam trên firmware này: mã 12, tên Bangkok (UTC+7), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.')));
 
     const hasTzIndex = t.timezoneIndex !== undefined && t.timezoneIndex !== null;
     const hasDst = t.dstEnabled !== undefined && t.dstEnabled !== null;
@@ -2172,22 +2296,25 @@ export async function load(cam) {
   const isHik = isHikCam(cam);
   const isDahua = isDahuaCam(cam);
   const isSeetong = isSeetongCam(cam);
-  const supportsSuite = isHik || isDahua;
-  const supportsCapabilities = isHik || isDahua || isSeetong;
-  const supportsMaint = ['dahua', 'raysharp', 'xiongmai', 'hikvision', 'seetong'].includes(cam.vendor);
-  const supportsAutoReboot = ['dahua', 'raysharp', 'xiongmai', 'seetong'].includes(cam.vendor);
+  const isTVT = isTVTCam(cam);
+  const isXiongmai = isXiongmaiCam(cam);
+  const isSmartpss = isDahua || isTVT || isXiongmai;
+  const supportsSuite = isHik || isSmartpss;
+  const supportsCapabilities = isHik || isSmartpss || isSeetong;
+  const supportsMaint = ['dahua', 'raysharp', 'xiongmai', 'tvt', 'hikvision', 'seetong'].includes(cam.vendor);
+  const supportsAutoReboot = ['dahua', 'raysharp', 'xiongmai', 'tvt', 'seetong'].includes(cam.vendor);
 
   let html = '<div class="row"><button class="btn btn-danger" type="button" id="maint-reboot-btn">Khởi động lại camera</button></div>';
   if (supportsMaint) {
     html += `<div class="card-title section-gap">${cam.isNvr ? 'Ổ cứng đầu ghi (NVR)' : 'Thẻ nhớ / Lưu trữ'}</div><div id="maint-storage"><p class="muted">Đang đọc bộ nhớ...</p></div>`;
-    if (isDahua) {
+    if (isSmartpss) {
       html += '<div id="maint-smartpss-smart" class="section-gap"></div>';
       html += '<div id="maint-smartpss-telemetry" class="section-gap"></div>';
     }
     if (supportsSuite) {
       html += `<div id="maint-record-schedule" class="section-gap">${isHik ? '<p class="muted">Đang đọc lịch ghi hình &amp; trạng thái trực tiếp...</p>' : ''}</div>`;
     }
-    if (isDahua) {
+    if (isSmartpss) {
       html += '<div id="maint-smartpss-nvr-channels" class="section-gap"></div>';
     }
     if (cam.isNvr && cam.vendor === 'dahua') {
@@ -2203,7 +2330,7 @@ export async function load(cam) {
     if (supportsCapabilities) {
       html += `<div id="maint-capabilities" class="section-gap">${isHik ? '<p class="muted">Đang đọc khả năng thiết bị...</p>' : ''}</div>`;
     }
-    if (isDahua) {
+    if (isSmartpss) {
       html += '<div id="maint-smartpss-logs" class="section-gap"></div>';
       html += '<div id="maint-smartpss-users" class="section-gap"></div>';
       html += '<div id="maint-smartpss-backup" class="section-gap"></div>';
@@ -2222,7 +2349,7 @@ export async function load(cam) {
   if (supportsCapabilities) {
     suiteTasks.push(renderCapabilities(cam));
   }
-  if (isDahua) {
+  if (isSmartpss) {
     renderSmartpssConfigBackup(cam);
     suiteTasks.push(
       renderSmartpssSmart(cam),
@@ -2236,7 +2363,7 @@ export async function load(cam) {
   await renderStorage(cam);
   if (!isActiveCam(cam)) return;
 
-  if (cam.isNvr) await renderRecordHealth(cam);
+  if (cam.isNvr && cam.vendor === 'dahua') await renderRecordHealth(cam);
   await renderDeviceTime(cam);
   if (!isActiveCam(cam)) return;
 
@@ -2261,7 +2388,9 @@ export async function load(cam) {
       }
     } catch (e) {
       if (!isActiveCam(cam)) return;
-      if (isSeetong) {
+      if ((isTVT || isXiongmai) && isAuthorityDeniedErr(e)) {
+        renderMaintAuthorityNotice($('maint-autoreboot'), 'Tự khởi động lại (Auto-Reboot)', 'autoreboot-authority-notice');
+      } else if (isSeetong || isTVT || isXiongmai) {
         if ($('maint-autoreboot-head')) $('maint-autoreboot-head').hidden = true;
         if ($('maint-autoreboot')) $('maint-autoreboot').innerHTML = '';
       } else if ($('maint-autoreboot')) {

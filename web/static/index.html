@@ -103,6 +103,17 @@
           <div class="card">
             <p class="card-sub">Quét UDP chỉ thấy camera cùng mạng LAN (không qua NAT). Dùng nmap để quét subnet.</p>
             <div class="row">
+              <div class="field field-sm" style="margin-bottom:0">
+                <label for="scan-method">Giao thức quét LAN</label>
+                <select id="scan-method" data-testid="scan-method">
+                  <option value="all">Tất cả (ONVIF / Dahua / Hik / XMEye / Seetong)</option>
+                  <option value="onvif">ONVIF WS-Discovery</option>
+                  <option value="dahua">Dahua / KBVision / Imou</option>
+                  <option value="hikvision">Hikvision / EZVIZ (SADP)</option>
+                  <option value="xiongmai">Xiongmai / XMEye (UDP 34569)</option>
+                  <option value="seetong">Seetong / Topsee (UDP 3001)</option>
+                </select>
+              </div>
               <button class="btn" id="scan-lan-btn">Quét LAN (ONVIF/Dahua/Hik)</button>
               <div class="field field-sm" style="margin-bottom:0">
                 <label for="scan-subnet">Subnet (CIDR)</label>

@@ -1,9 +1,10 @@
 /**
  * Camera Detail — Chỉnh màu tab (#ce-panel-picture):
  * Supports Dahua/KBVision, Raysharp, Hikvision/EZVIZ (CCDParamCfg / ISAPI /
- * legacy VideoEffect fallback), and Seetong/Topsee (TCP 8091 Capture/ISP)
- * with curated "Cơ bản" (lite) and full generic editors. Every field gets a
- * section-scoped unique DOM id.
+ * legacy VideoEffect fallback), Seetong/Topsee (TCP 8091 Capture/ISP),
+ * TVT/Secuvision (NVMS-9000 XML + ONVIF Imaging), and Xiongmai/XMEye
+ * (AVEnc.VideoColor + IPC Camera.Param/ParamEx) with curated "Cơ bản" (lite)
+ * and full generic editors. Every field gets a section-scoped unique DOM id.
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
@@ -77,6 +78,21 @@ const SEETONG_STRING_ENUMS = {
     ['Manual', 'Thủ công (Manual)'],
     ['Indoor', 'Trong nhà'],
     ['Outdoor', 'Ngoài trời'],
+  ],
+  WDREnable: [
+    ['Off', 'Tắt (Off)'],
+    ['On', 'Bật (On)'],
+    ['Auto', 'Tự động (Auto)'],
+  ],
+  NoiseReduceMode: [
+    ['Off', 'Tắt (Off)'],
+    ['Auto', 'Tự động (Auto)'],
+    ['Manual', 'Thủ công (Manual)'],
+    ['Normal', 'Bình thường'],
+  ],
+  ExposureMode: [
+    ['Auto', 'Tự động (Auto)'],
+    ['Manual', 'Thủ công (Manual)'],
   ],
 };
 
@@ -172,9 +188,40 @@ function resolveColorMax(color = {}, caps = {}) {
   return 100;
 }
 
+function isTVT() {
+  return (ctx?.cam?.()?.vendor || '').toLowerCase() === 'tvt';
+}
+
+function isXiongmai() {
+  return (ctx?.cam?.()?.vendor || '').toLowerCase() === 'xiongmai';
+}
+
+function isAuthorityDeniedErr(err) {
+  const m = String(err?.message || err || '').toLowerCase();
+  return (
+    m.includes('lacks required privileges') ||
+    m.includes('authority') ||
+    m.includes('forbidden') ||
+    m.includes('403') ||
+    m.includes('ret=107') ||
+    m.includes('không đủ quyền')
+  );
+}
+
+function isUnsupportedPictureErr(err) {
+  const m = String(err?.message || err || '').toLowerCase();
+  return (
+    m.includes('unsupported capability') ||
+    m.includes('not implemented') ||
+    m.includes('501') ||
+    m.includes('ret=607') ||
+    m.includes('does not exist')
+  );
+}
+
 function isHikvisionPicture(color = {}, options = {}) {
-  const vendor = ctx?.cam?.()?.vendor;
-  if (vendor === 'hikvision' || vendor === 'ezviz' || vendor === 'seetong') return true;
+  const vendor = (ctx?.cam?.()?.vendor || '').toLowerCase();
+  if (vendor === 'hikvision' || vendor === 'ezviz' || vendor === 'seetong' || vendor === 'tvt' || vendor === 'xiongmai') return true;
   if (vendor === 'dahua' || vendor === 'raysharp') return false;
   return (
     'WDREnable' in options ||
@@ -774,6 +821,16 @@ export async function load(tile) {
   } catch (e) {
     if (!ctx || ctx.tile !== tile) return;
     body.innerHTML = '';
+    if ((isTVT() || isXiongmai()) && isAuthorityDeniedErr(e)) {
+      liteBody.innerHTML = `<div class="ivms-warn-banner" data-testid="picture-authority-notice"><span aria-hidden="true">🔒</span><div><b>Chỉnh màu &amp; Hình ảnh:</b> Tài khoản hiện tại không đủ quyền quản trị cho mục này.</div></div>`;
+      setMsg('');
+      return;
+    }
+    if ((isTVT() || isXiongmai()) && isUnsupportedPictureErr(e)) {
+      liteBody.innerHTML = `<div class="ivms-warn-banner" data-testid="picture-unsupported-notice"><span aria-hidden="true">ℹ️</span><div><b>Chỉnh màu &amp; Hình ảnh:</b> Kênh này chưa có camera kết nối hoặc thiết bị không mở bảng chỉnh màu cho kênh đang chọn.</div></div>`;
+      setMsg('');
+      return;
+    }
     liteBody.innerHTML = '';
     setMsg('Lỗi tải: ' + e.message, 'err');
   }

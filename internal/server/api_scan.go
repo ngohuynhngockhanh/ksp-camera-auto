@@ -17,9 +17,12 @@ import (
 // connect scan, so a modest ceiling keeps the request from hanging the UI.
 const scanTimeout = 6 * time.Second
 
+// runDiscoveryScan defaults to discovery.Scan and may be swapped in package tests.
+var runDiscoveryScan = discovery.Scan
+
 // scanReq is the body of POST /api/scan.
 type scanReq struct {
-	Method string `json:"method"` // "all" (default), "onvif", "dahua", "hikvision", "seetong", "nmap"
+	Method string `json:"method"` // "all" (default), "onvif", "dahua", "hikvision", "xiongmai", "seetong", "nmap"
 	Subnet string `json:"subnet"` // required when method == "nmap", e.g. "192.168.1.0/24"
 }
 
@@ -51,8 +54,8 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	)
 	switch req.Method {
 	case "all":
-		results, err = discovery.Scan(ctx, scanTimeout)
-	case "onvif", "dahua", "hikvision", "seetong":
+		results, err = runDiscoveryScan(ctx, scanTimeout)
+	case "onvif", "dahua", "hikvision", "xiongmai", "seetong":
 		results, err = scanAndFilter(ctx, req.Method)
 	case "nmap":
 		if req.Subnet == "" {
@@ -61,7 +64,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		}
 		results, err = discovery.ScanSubnet(ctx, req.Subnet)
 	default:
-		writeErr(w, http.StatusBadRequest, "method must be one of: all, onvif, dahua, hikvision, seetong, nmap")
+		writeErr(w, http.StatusBadRequest, "method must be one of: all, onvif, dahua, hikvision, xiongmai, seetong, nmap")
 		return
 	}
 	if err != nil {
@@ -153,7 +156,7 @@ func viaForMethod(method string) string {
 // benefits from Scan's concurrent fan-out instead of needing a bespoke
 // single-method entry point.
 func scanAndFilter(ctx context.Context, method string) ([]discovery.Result, error) {
-	all, err := discovery.Scan(ctx, scanTimeout)
+	all, err := runDiscoveryScan(ctx, scanTimeout)
 	if err != nil {
 		return nil, err
 	}

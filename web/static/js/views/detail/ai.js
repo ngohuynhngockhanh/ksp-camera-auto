@@ -12,6 +12,9 @@
  * - Seetong / Topsee (TCP :8091): Motion Detection dynamic grid (4×3 or 22×18)
  *   + sensitivity via GET/POST api/motion, gracefully hiding unsupported SMD 4.0
  *   and Exception Alarm tables.
+ * - TVT / Secuvision (NVMS-9000 XML + ONVIF) & Xiongmai / XMEye (Sofia/CGI):
+ *   Motion 22×18 grid + SMD (ObjectFilter / Human / Vehicle) + 5 System
+ *   Exceptions, with clean non-blocking permission notices on HTTP 403.
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
@@ -67,8 +70,41 @@ function isSeetong() {
   return vendorLower() === 'seetong';
 }
 
+function isTVT() {
+  return vendorLower() === 'tvt';
+}
+
+function isXiongmai() {
+  return vendorLower() === 'xiongmai';
+}
+
 function isMotionVendor() {
-  return isHikvision() || isDahua() || isSeetong();
+  return isHikvision() || isDahua() || isSeetong() || isTVT() || isXiongmai();
+}
+
+function supportsSmd() {
+  return isDahua() || isTVT() || isXiongmai();
+}
+
+function isAuthorityDeniedErr(err) {
+  const m = String(err?.message || err || '').toLowerCase();
+  return (
+    m.includes('lacks required privileges') ||
+    m.includes('authority') ||
+    m.includes('forbidden') ||
+    m.includes('403') ||
+    m.includes('ret=107') ||
+    m.includes('không đủ quyền')
+  );
+}
+
+function renderAuthorityNotice(hostId, label, testId) {
+  const host = $(hostId);
+  if (!host) return;
+  host.innerHTML = `<div class="ivms-warn-banner section-gap" data-testid="${escapeHtml(testId)}">
+    <span aria-hidden="true">🔒</span>
+    <div><b>${escapeHtml(label)}:</b> Tài khoản hiện tại không đủ quyền XML quản trị cho mục này.</div>
+  </div>`;
 }
 
 function clampInt(v, min, max, fallback = min) {
@@ -449,17 +485,27 @@ function renderDahuaSmd(tile, data) {
     `<option value="${escapeHtml(val)}" ${val === dahuaSmdState.sensitivity ? 'selected' : ''}>${escapeHtml(label)}</option>`
   ).join('');
 
+  const tvt = isTVT();
+  const xm = isXiongmai();
+  const smdTitle = tvt
+    ? 'Phát hiện thông minh (TVT SMD — Người / Xe / Xe máy)'
+    : (xm ? 'Phát hiện thông minh (XMEye SMD / PEA — Người / Xe)' : 'Smart Motion Detection (SMD 4.0 — Người / Xe / Thú cưng)');
+  const smdEnableLabel = tvt
+    ? 'Bật TVT ObjectFilter / SMD (lọc báo động theo đối tượng)'
+    : (xm ? 'Bật XMEye SMD / PEA (nhận diện Người / Xe)' : 'Bật SMD 4.0 (lọc báo động giả theo đối tượng AI)');
+  const thirdObjLabel = tvt ? '🏍️ Xe máy / Khác (Motor)' : '🐾 Thú cưng (Animal)';
+
   host.innerHTML = `
     <section class="pf-group section-gap" data-testid="dahua-smd-section">
       <header class="pf-group-head">
-        <h4 class="pf-group-title">Smart Motion Detection (SMD 4.0 — Người / Xe / Thú cưng)</h4>
+        <h4 class="pf-group-title">${escapeHtml(smdTitle)}</h4>
         <span class="badge ${dahuaSmdState.enabled ? 'ok' : ''}" id="dahua-smd-badge" data-testid="smd-status-badge">${dahuaSmdState.enabled ? 'Đang BẬT' : 'Đang TẮT'}</span>
       </header>
       <div class="pf-group-body">
         <div class="pf-row">
           <label class="pf-toggle-row" for="smd-enabled">
             <input type="checkbox" id="smd-enabled" data-testid="smd-enabled" ${dahuaSmdState.enabled ? 'checked' : ''}>
-            <span class="pf-toggle-label">Bật SMD 4.0 (lọc báo động giả theo đối tượng AI)</span>
+            <span class="pf-toggle-label">${escapeHtml(smdEnableLabel)}</span>
           </label>
         </div>
         <div class="field field-sm pf-row" data-smd-dep="1">
@@ -479,14 +525,14 @@ function renderDahuaSmd(tile, data) {
             </label>
             <label class="pf-toggle-row" for="smd-animal">
               <input type="checkbox" id="smd-animal" data-testid="smd-animal" ${dahuaSmdState.animal ? 'checked' : ''}>
-              <span class="pf-toggle-label">🐾 Thú cưng (Animal)</span>
+              <span class="pf-toggle-label">${escapeHtml(thirdObjLabel)}</span>
             </label>
           </div>
         </div>
         <div class="pf-row pf-row-wide">
           <div class="msg" id="dahua-smd-msg"></div>
           <div class="row" style="margin-top:8px">
-            <button type="button" class="btn btn-primary" id="dahua-smd-save" data-testid="detail-save-smd">Lưu cấu hình SMD 4.0</button>
+            <button type="button" class="btn btn-primary" id="dahua-smd-save" data-testid="detail-save-smd">Lưu cấu hình SMD</button>
           </div>
         </div>
       </div>
@@ -588,11 +634,15 @@ function renderHikExceptions(tile, data) {
     </tr>
   `).join('');
 
+  const authBadge = data?.authorityLimited
+    ? '<span class="badge warn" data-testid="exc-authority-limited">🔒 Giới hạn quyền</span>'
+    : '';
+
   host.innerHTML = `
     <section class="pf-group section-gap" data-testid="hik-exceptions-section">
       <header class="pf-group-head">
         <h4 class="pf-group-title">2. Cảnh báo Ngoại lệ hệ thống (Exceptions)</h4>
-        <span class="pf-group-badge">${hikExceptionsState.length} sự kiện</span>
+        <div class="row" style="gap:6px;margin:0">${authBadge}<span class="pf-group-badge">${hikExceptionsState.length} sự kiện</span></div>
       </header>
       <div class="pf-group-body">
         <div class="pf-row pf-row-wide">
@@ -677,11 +727,14 @@ async function loadMotionEvents(tile) {
   const timeoutSeconds = store.timeoutSec();
   const dahua = isDahua();
   const seetong = isSeetong();
+  const tvt = isTVT();
+  const xm = isXiongmai();
+  const hasSmd = supportsSmd();
 
   const [motionRes, excRes, smdRes] = await Promise.allSettled([
     api.get('api/motion', { id: tile.camId, channel: tile.channel, timeoutSeconds }),
     seetong ? Promise.resolve({ supported: false }) : api.get('api/exceptions', { id: tile.camId, timeoutSeconds }),
-    dahua ? api.get('api/smd', { id: tile.camId, channel: tile.channel, timeoutSeconds }) : Promise.resolve({ supported: false }),
+    hasSmd ? api.get('api/smd', { id: tile.camId, channel: tile.channel, timeoutSeconds }) : Promise.resolve({ supported: false }),
   ]);
   if (!ctx || ctx.tile !== tile) return;
 
@@ -692,26 +745,35 @@ async function loadMotionEvents(tile) {
   if (motionRes.status === 'fulfilled' && motionRes.value && typeof motionRes.value === 'object' && motionRes.value.supported !== false) {
     renderHikMotion(tile, motionRes.value);
     renderedCount++;
-  } else if (!dahua && !seetong) {
+  } else if ((tvt || xm) && motionRes.status === 'rejected' && isAuthorityDeniedErr(motionRes.reason)) {
+    renderAuthorityNotice('hik-motion-host', 'Phát hiện chuyển động (Motion Detection)', 'motion-authority-notice');
+    renderedCount++;
+  } else if (!dahua && !seetong && !tvt && !xm) {
     const reason = motionRes.status === 'rejected' ? motionRes.reason?.message : 'không có dữ liệu';
     $('hik-motion-host').innerHTML = `<p class="msg warn">Không đọc được cấu hình phát hiện chuyển động: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
   }
 
-  if (dahua && smdRes && smdRes.status === 'fulfilled' && smdRes.value && typeof smdRes.value === 'object' && smdRes.value.supported !== false) {
+  if (hasSmd && smdRes && smdRes.status === 'fulfilled' && smdRes.value && typeof smdRes.value === 'object' && smdRes.value.supported !== false) {
     renderDahuaSmd(tile, smdRes.value);
+    renderedCount++;
+  } else if ((tvt || xm) && smdRes && smdRes.status === 'rejected' && isAuthorityDeniedErr(smdRes.reason)) {
+    renderAuthorityNotice('dahua-smd-host', 'Phát hiện thông minh (SMD)', 'smd-authority-notice');
     renderedCount++;
   }
 
   if (!seetong && excRes.status === 'fulfilled' && excRes.value && typeof excRes.value === 'object' && excRes.value.supported !== false) {
     renderHikExceptions(tile, excRes.value);
     renderedCount++;
-  } else if (!dahua && !seetong) {
+  } else if ((tvt || xm) && excRes.status === 'rejected' && isAuthorityDeniedErr(excRes.reason)) {
+    renderAuthorityNotice('hik-exceptions-host', 'Cảnh báo Ngoại lệ (Exceptions)', 'exceptions-authority-notice');
+    renderedCount++;
+  } else if (!dahua && !seetong && !tvt && !xm) {
     const reason = excRes.status === 'rejected' ? excRes.reason?.message : 'không có dữ liệu';
     $('hik-exceptions-host').innerHTML = `<p class="msg warn section-gap">Không đọc được cấu hình cảnh báo ngoại lệ: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
   }
 
-  if (dahua && renderedCount === 0) {
-    $('hik-motion-host').innerHTML = '<p class="muted">Thiết bị / kênh này chưa mở cấu hình Chuyển động, SMD 4.0 hoặc Ngoại lệ qua DVRIP.</p>';
+  if ((dahua || tvt || xm) && renderedCount === 0) {
+    $('hik-motion-host').innerHTML = '<p class="muted">Thiết bị / kênh này chưa mở cấu hình Chuyển động, SMD hoặc Ngoại lệ.</p>';
   } else if (seetong && renderedCount === 0) {
     $('hik-motion-host').innerHTML = '<p class="muted">Thiết bị Seetong này chưa bật hoặc không hỗ trợ cấu hình phát hiện chuyển động.</p>';
   }

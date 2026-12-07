@@ -2,8 +2,9 @@
  * Camera Detail — Mạng tab (#ce-panel-network):
  * The single shared network & Wi-Fi editor (ids #net-*, ZERO #ce-net-*),
  * including multi-tier RSSI signal meter chips for Wi-Fi scan results,
- * plus Hikvision/EZVIZ & Dahua/KBVision/Imou Cloud/P2P, Ports/MTU/UPnP-NAT
- * (with dvripPort & upnpMappings table), and Dahua Security toggles.
+ * plus Hikvision/EZVIZ, Dahua/KBVision/Imou, Seetong, TVT/Secuvision, and
+ * Xiongmai/XMEye Cloud/P2P, Ports/MTU/UPnP-NAT (with dvripPort/httpsPort &
+ * upnpMappings table), and Network Security toggles.
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
@@ -35,6 +36,31 @@ function isDahuaCam(c) {
 
 function isSeetongCam(c) {
   return (c?.vendor || '').toLowerCase() === 'seetong';
+}
+
+function isTVTCam(c) {
+  return (c?.vendor || '').toLowerCase() === 'tvt';
+}
+
+function isXiongmaiCam(c) {
+  return (c?.vendor || '').toLowerCase() === 'xiongmai';
+}
+
+function isAuthorityDeniedErr(err) {
+  const m = String(err?.message || err || '').toLowerCase();
+  return (
+    m.includes('lacks required privileges') ||
+    m.includes('authority') ||
+    m.includes('forbidden') ||
+    m.includes('403') ||
+    m.includes('ret=107') ||
+    m.includes('không đủ quyền')
+  );
+}
+
+function renderNetAuthorityNotice(box, label, testId) {
+  if (!box) return;
+  box.innerHTML = `<div class="ivms-warn-banner" data-testid="${escapeHtml(testId)}"><span aria-hidden="true">🔒</span><div><b>${escapeHtml(label)}:</b> Tài khoản hiện tại không đủ quyền XML quản trị cho mục này.</div></div>`;
 }
 
 function isActiveCam(c) {
@@ -230,13 +256,20 @@ function renderEzvizCloudBody(cam, cloud) {
   const dahua = isDahuaCam(cam);
   const hik = isHikCam(cam);
   const seetong = isSeetongCam(cam);
+  const tvt = isTVTCam(cam);
+  const xiongmai = isXiongmaiCam(cam);
   const enabled = cloud.enabled !== undefined ? !!cloud.enabled : !!cloud.enable;
   const domain = cloud.domain ?? cloud.rsServerIP ?? '';
   const enableTiming = cloud.enableTiming !== undefined ? !!cloud.enableTiming : !!cloud.timeSync;
-  const isOnline = !!(cloud.online || cloud.devStatus === 1);
+  const rawStatus = String(cloud.status || cloud.natStatus || '').toLowerCase();
+  const isOnline = !!(cloud.online || cloud.devStatus === 1 || rawStatus === 'conneted' || rawStatus === 'connected' || rawStatus === 'online');
   const titleText = seetong
     ? 'Seetong P2P Cloud'
-    : (dahua ? 'Dahua / Imou P2P Cloud' : 'EZVIZ Cloud / Hik-Connect');
+    : (tvt
+      ? 'TVT P2P / NAT Cloud'
+      : (xiongmai
+        ? 'XMEye / iCSee P2P Cloud'
+        : (dahua ? 'Dahua / Imou P2P Cloud' : 'EZVIZ Cloud / Hik-Connect')));
   const statusBadge = `<span class="cloud-status-badge ${isOnline ? 'is-online' : 'is-offline'}" data-testid="net-cloud-status">${isOnline ? '● Online' : '○ Offline'}</span>`;
   const authBadge = cloud.authorityLimited
     ? '<span class="badge warn" data-testid="net-cloud-authority-limited">🔒 Giới hạn quyền</span>'
@@ -259,22 +292,38 @@ function renderEzvizCloudBody(cam, cloud) {
       </div>`
     : '';
 
+  const domainPlaceholder = dahua
+    ? 'devaccess.easy4ipcloud.com'
+    : (seetong
+      ? 'seetong'
+      : (tvt
+        ? 'nat.autonat.com'
+        : (xiongmai ? 'xmeye.net' : 'litedev.ezvizlife.com')));
+
   const domainFieldHtml = (!seetong || domain)
     ? `<div class="field pf-row">
-        <label for="net-cloud-domain">${seetong ? 'Tài khoản / Máy chủ P2P' : 'Máy chủ Cloud (Domain)'}</label>
-        <input id="net-cloud-domain" type="text" maxlength="64" value="${escapeHtml(domain)}" placeholder="${dahua ? 'devaccess.easy4ipcloud.com' : (seetong ? 'seetong' : 'litedev.ezvizlife.com')}">
+        <label for="net-cloud-domain">${(seetong || tvt || xiongmai) ? 'Máy chủ / Mã Cloud P2P' : 'Máy chủ Cloud (Domain)'}</label>
+        <input id="net-cloud-domain" type="text" maxlength="64" value="${escapeHtml(domain)}" placeholder="${escapeHtml(domainPlaceholder)}">
       </div>`
     : '';
 
   const enableLabel = seetong
     ? 'Bật dịch vụ Seetong P2P Cloud'
-    : (dahua ? 'Bật dịch vụ Cloud / P2P (DMSS / Imou)' : 'Bật dịch vụ Cloud (EZVIZ / Hik-Connect)');
+    : (tvt
+      ? 'Bật dịch vụ TVT P2P / NAT Cloud'
+      : (xiongmai
+        ? 'Bật dịch vụ XMEye / iCSee P2P Cloud'
+        : (dahua ? 'Bật dịch vụ Cloud / P2P (DMSS / Imou)' : 'Bật dịch vụ Cloud (EZVIZ / Hik-Connect)')));
 
   const noteText = seetong
     ? 'Tắt Seetong P2P Cloud giúp cô lập camera chạy hoàn toàn trong mạng nội bộ (air-gapped), không kết nối ra máy chủ P2P bên ngoài.'
-    : (dahua
-      ? 'Tắt P2P Cloud (Easy4ip / Imou / DMSS) giúp cô lập camera/đầu ghi chạy hoàn toàn trong mạng nội bộ (air-gapped).'
-      : 'Tắt Cloud giúp cô lập camera chạy hoàn toàn trong mạng nội bộ (air-gapped), không kết nối ra máy chủ EZVIZ.');
+    : (tvt
+      ? 'Tắt TVT P2P / NAT Cloud giúp cô lập đầu ghi/camera chạy hoàn toàn trong mạng nội bộ (air-gapped); mã bảo mật P2P không bao giờ hiển thị lại.'
+      : (xiongmai
+        ? 'Tắt XMEye / iCSee P2P Cloud (NAT) giúp cô lập thiết bị chạy hoàn toàn trong mạng nội bộ (air-gapped).'
+        : (dahua
+          ? 'Tắt P2P Cloud (Easy4ip / Imou / DMSS) giúp cô lập camera/đầu ghi chạy hoàn toàn trong mạng nội bộ (air-gapped).'
+          : 'Tắt Cloud giúp cô lập camera chạy hoàn toàn trong mạng nội bộ (air-gapped), không kết nối ra máy chủ EZVIZ.')));
 
   box.innerHTML = `<section class="pf-group" data-testid="net-ezviz-cloud-card">
     <header class="pf-group-head">
@@ -349,7 +398,8 @@ function renderEzvizCloudBody(cam, cloud) {
 async function loadEzvizCloud(cam) {
   const box = $('net-ezviz-cloud');
   if (!box || !isActiveCam(cam)) return;
-  const silentErr = isDahuaCam(cam) || isSeetongCam(cam);
+  const tvtOrXm = isTVTCam(cam) || isXiongmaiCam(cam);
+  const silentErr = isDahuaCam(cam) || isSeetongCam(cam) || tvtOrXm;
   if (!silentErr) {
     box.innerHTML = '<p class="muted">Đang đọc trạng thái Cloud EZVIZ / Hik-Connect...</p>';
   }
@@ -359,7 +409,9 @@ async function loadEzvizCloud(cam) {
     renderEzvizCloudBody(cam, cloud || {});
   } catch (e) {
     if (!isActiveCam(cam) || !$('net-ezviz-cloud')) return;
-    if (silentErr) {
+    if (tvtOrXm && isAuthorityDeniedErr(e)) {
+      renderNetAuthorityNotice(box, isTVTCam(cam) ? 'TVT P2P / NAT Cloud' : 'XMEye / iCSee P2P Cloud', 'net-cloud-authority-notice');
+    } else if (silentErr) {
       box.innerHTML = '';
     } else {
       box.innerHTML = `<p class="muted">Cấu hình đám mây EZVIZ / Hik-Connect không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
@@ -406,17 +458,22 @@ function renderNetworkAdvancedBody(cam, adv) {
   const dahua = isDahuaCam(cam);
   const hik = isHikCam(cam);
   const seetong = isSeetongCam(cam);
+  const tvt = isTVTCam(cam);
+  const xiongmai = isXiongmaiCam(cam);
   const mtuMin = seetong ? 576 : 500;
   const mtuMax = seetong ? 1500 : 9676;
+  const defaultSdkPort = seetong ? 8091 : (xiongmai ? 34567 : (tvt ? 6036 : 8000));
   const orig = {
     rtspPort: Number(adv.rtspPort || 554),
     httpPort: Number(adv.httpPort || adv.webPort || 80),
-    sdkPort: Number(adv.sdkPort || (seetong ? 8091 : 8000)),
+    httpsPort: Number(adv.httpsPort || 443),
+    sdkPort: Number(adv.sdkPort || defaultSdkPort),
     dvripPort: Number(adv.dvripPort || adv.tcpPort || adv.sdkPort || 37777),
     mtu: Number(adv.mtu || (seetong ? 1470 : 1500)),
     upnpEnabled: !!(adv.upnpEnabled ?? adv.upnpEnable),
     natEnabled: !!adv.natEnabled,
   };
+  const showHttps = tvt || Number(adv.httpsPort) > 0;
   const showUpnp = !seetong || adv.upnpSupported === true || adv.upnpEnabled === true;
   const showNat = hik || (!seetong && 'natEnabled' in adv);
   const mappingsHtml = renderUpnpMappingsTable(adv.upnpMappings);
@@ -431,10 +488,27 @@ function renderNetworkAdvancedBody(cam, adv) {
           <label for="net-adv-sdk">Cổng điều khiển Seetong (TCP 8091)</label>
           <input id="net-adv-sdk" data-testid="net-adv-seetong" type="number" min="1" max="65535" value="${orig.sdkPort}">
         </div>`
-      : `<div class="field pf-row">
-          <label for="net-adv-sdk">Cổng SDK (Port 8000)</label>
-          <input id="net-adv-sdk" type="number" min="1" max="65535" value="${orig.sdkPort}">
-        </div>`);
+      : (tvt
+        ? `<div class="field pf-row">
+            <label for="net-adv-sdk">Cổng dữ liệu TVT (NetPort)</label>
+            <input id="net-adv-sdk" data-testid="net-adv-tvt" type="number" min="1" max="65535" value="${orig.sdkPort}">
+          </div>`
+        : (xiongmai
+          ? `<div class="field pf-row">
+              <label for="net-adv-sdk">Cổng Sofia / Media (TCP 34567)</label>
+              <input id="net-adv-sdk" data-testid="net-adv-xiongmai" type="number" min="1" max="65535" value="${orig.sdkPort}">
+            </div>`
+          : `<div class="field pf-row">
+              <label for="net-adv-sdk">Cổng SDK (Port 8000)</label>
+              <input id="net-adv-sdk" type="number" min="1" max="65535" value="${orig.sdkPort}">
+            </div>`)));
+
+  const httpsPortField = showHttps
+    ? `<div class="field pf-row">
+        <label for="net-adv-https">Cổng HTTPS</label>
+        <input id="net-adv-https" data-testid="net-adv-https" type="number" min="1" max="65535" value="${orig.httpsPort}">
+      </div>`
+    : '';
 
   const upnpToggleHtml = showUpnp
     ? `<div class="pf-row">
@@ -456,16 +530,22 @@ function renderNetworkAdvancedBody(cam, adv) {
 
   const portSummaryLabel = dahua
     ? 'RTSP / HTTP / DVRIP'
-    : (seetong ? 'RTSP / HTTP / Seetong 8091' : 'RTSP / HTTP / SDK');
-  const primaryPortLabel = dahua ? 'DVRIP' : (seetong ? 'Seetong' : 'SDK');
+    : (seetong
+      ? 'RTSP / HTTP / Seetong 8091'
+      : (tvt
+        ? 'HTTP / HTTPS / RTSP / NetPort'
+        : (xiongmai ? 'Sofia 34567 / HTTP / RTSP' : 'RTSP / HTTP / SDK')));
+  const primaryPortLabel = dahua ? 'DVRIP' : (seetong ? 'Seetong' : (tvt ? 'NetPort' : (xiongmai ? 'Sofia 34567' : 'SDK')));
   const cardTitle = seetong ? 'Cổng luồng dịch vụ &amp; MTU (Stream Ports)' : 'Cổng dịch vụ, MTU &amp; UPnP / NAT';
-  const cardBadge = seetong ? 'Stream Ports' : 'Ports &amp; UPnP';
+  const cardBadge = adv.authorityLimited
+    ? '<span class="badge warn" data-testid="net-adv-authority-limited">🔒 Giới hạn quyền</span>'
+    : `<span class="pf-group-badge">${seetong ? 'Stream Ports' : 'Ports &amp; UPnP'}</span>`;
   const saveLabel = seetong ? 'Lưu cổng &amp; MTU' : 'Lưu cổng &amp; UPnP/MTU';
 
   box.innerHTML = `<section class="pf-group" data-testid="net-advanced-card">
     <header class="pf-group-head">
       <h4 class="pf-group-title">${cardTitle}</h4>
-      <span class="pf-group-badge">${cardBadge}</span>
+      ${cardBadge}
     </header>
     <div class="pf-group-body">
       <div class="pf-row pf-row-wide ivms-warn-banner">
@@ -477,9 +557,10 @@ function renderNetworkAdvancedBody(cam, adv) {
         <input id="net-adv-rtsp" data-testid="net-adv-rtsp" type="number" min="1" max="65535" value="${orig.rtspPort}">
       </div>
       <div class="field pf-row">
-        <label for="net-adv-http">${(dahua || seetong) ? 'Cổng HTTP / Web' : 'Cổng HTTP / ISAPI'}</label>
+        <label for="net-adv-http">${(dahua || seetong || tvt || xiongmai) ? 'Cổng HTTP / Web' : 'Cổng HTTP / ISAPI'}</label>
         <input id="net-adv-http" data-testid="net-adv-http" type="number" min="1" max="65535" value="${orig.httpPort}">
       </div>
+      ${httpsPortField}
       ${primaryPortField}
       <div class="field pf-row">
         <label for="net-adv-mtu">MTU (${mtuMin}–${mtuMax})</label>
@@ -502,6 +583,7 @@ function renderNetworkAdvancedBody(cam, adv) {
     const btn = ev.currentTarget;
     const rtspPort = parseInt($('net-adv-rtsp')?.value, 10);
     const httpPort = parseInt($('net-adv-http')?.value, 10);
+    const httpsPort = showHttps ? parseInt($('net-adv-https')?.value, 10) : orig.httpsPort;
     const primaryPort = dahua
       ? parseInt($('net-adv-dvrip')?.value, 10)
       : parseInt($('net-adv-sdk')?.value, 10);
@@ -510,7 +592,7 @@ function renderNetworkAdvancedBody(cam, adv) {
     const natEnabled = showNat ? !!$('net-adv-nat')?.checked : orig.natEnabled;
 
     const validPort = p => Number.isFinite(p) && p >= 1 && p <= 65535;
-    if (!validPort(rtspPort) || !validPort(httpPort) || !validPort(primaryPort)) {
+    if (!validPort(rtspPort) || !validPort(httpPort) || !validPort(primaryPort) || (showHttps && !validPort(httpsPort))) {
       setInlineMsg('net-adv-msg', `Cổng RTSP / HTTP / ${primaryPortLabel} phải nằm trong khoảng 1–65535.`, 'err');
       return;
     }
@@ -524,6 +606,7 @@ function renderNetworkAdvancedBody(cam, adv) {
     let portChanged = false;
     if (rtspPort !== orig.rtspPort) { payload.rtspPort = rtspPort; changed++; portChanged = true; }
     if (httpPort !== orig.httpPort) { payload.httpPort = httpPort; changed++; portChanged = true; }
+    if (showHttps && httpsPort !== orig.httpsPort) { payload.httpsPort = httpsPort; changed++; portChanged = true; }
     if (dahua) {
       if (primaryPort !== orig.dvripPort) {
         payload.dvripPort = primaryPort;
@@ -583,7 +666,8 @@ function renderNetworkAdvancedBody(cam, adv) {
 async function loadNetworkAdvanced(cam) {
   const box = $('net-advanced');
   if (!box || !isActiveCam(cam)) return;
-  const silentErr = isDahuaCam(cam) || isSeetongCam(cam);
+  const tvtOrXm = isTVTCam(cam) || isXiongmaiCam(cam);
+  const silentErr = isDahuaCam(cam) || isSeetongCam(cam) || tvtOrXm;
   if (!silentErr) {
     box.innerHTML = '<p class="muted">Đang đọc cổng dịch vụ, MTU &amp; UPnP/NAT...</p>';
   }
@@ -593,7 +677,9 @@ async function loadNetworkAdvanced(cam) {
     renderNetworkAdvancedBody(cam, adv || {});
   } catch (e) {
     if (!isActiveCam(cam) || !$('net-advanced')) return;
-    if (silentErr) {
+    if (tvtOrXm && isAuthorityDeniedErr(e)) {
+      renderNetAuthorityNotice(box, 'Cổng dịch vụ, MTU & UPnP', 'net-adv-authority-notice');
+    } else if (silentErr) {
       box.innerHTML = '';
     } else {
       box.innerHTML = `<p class="muted">Cấu hình cổng/MTU/UPnP-NAT không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
@@ -624,9 +710,18 @@ function renderDahuaNetSecurityBody(cam, sec) {
   const limited = !!sec.authorityLimited;
   const denied = Array.isArray(sec.deniedTables) ? sec.deniedTables : [];
 
+  const tvt = isTVTCam(cam);
+  const xiongmai = isXiongmaiCam(cam);
+  const badgeText = tvt ? 'TVT Security' : (xiongmai ? 'XMEye Security' : 'DVRIP Security');
+  const secTitle = tvt
+    ? 'Bảo mật Dịch vụ Mạng (BlackAndWhiteList / ONVIF / PasswordSec)'
+    : (xiongmai
+      ? 'Bảo mật Dịch vụ Mạng (NetIPFilter / Khóa đăng nhập)'
+      : 'Bảo mật Dịch vụ Mạng (ONVIF / CGI / SSH / Telnet / AccessFilter)');
+
   const authBadge = limited
     ? '<span class="badge warn" data-testid="net-sec-authority-limited">🔒 Giới hạn quyền (Authority Limited)</span>'
-    : '<span class="pf-group-badge">DVRIP Security</span>';
+    : `<span class="pf-group-badge">${escapeHtml(badgeText)}</span>`;
 
   const limitedBanner = limited
     ? `<div class="pf-row pf-row-wide ivms-warn-banner" data-testid="net-sec-authority-banner">
@@ -637,7 +732,7 @@ function renderDahuaNetSecurityBody(cam, sec) {
 
   box.innerHTML = `<section class="pf-group" data-testid="net-security-card">
     <header class="pf-group-head">
-      <h4 class="pf-group-title">Bảo mật Dịch vụ Mạng (ONVIF / CGI / SSH / Telnet / AccessFilter)</h4>
+      <h4 class="pf-group-title">${escapeHtml(secTitle)}</h4>
       ${authBadge}
     </header>
     <div class="pf-group-body">
@@ -753,9 +848,13 @@ async function loadDahuaNetSecurity(cam) {
     const sec = await api.get('api/security', { id: cam.id, timeoutSeconds: store.timeoutSec() });
     if (!isActiveCam(cam) || !$('net-security')) return;
     renderDahuaNetSecurityBody(cam, sec || {});
-  } catch (_) {
+  } catch (e) {
     if (!isActiveCam(cam) || !$('net-security')) return;
-    box.innerHTML = '';
+    if ((isTVTCam(cam) || isXiongmaiCam(cam)) && isAuthorityDeniedErr(e)) {
+      renderNetAuthorityNotice(box, 'Bảo mật Dịch vụ Mạng', 'net-sec-authority-notice');
+    } else {
+      box.innerHTML = '';
+    }
   }
 }
 
@@ -777,6 +876,8 @@ function renderBody(net, wifi) {
   const isHik = isHikCam(device);
   const isDahua = isDahuaCam(device);
   const isSeetong = isSeetongCam(device);
+  const isTVT = isTVTCam(device);
+  const isXiongmai = isXiongmaiCam(device);
 
   let html = ifaceNames.length > 1
     ? `<div class="field field-sm"><label for="net-iface">Interface</label><select id="net-iface">${ifaceNames.map(n => `<option value="${escapeHtml(n)}" ${n === defaultIface ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select></div>`
@@ -796,7 +897,7 @@ function renderBody(net, wifi) {
     <button class="btn btn-danger" type="button" id="net-save-btn" disabled>Lưu cấu hình mạng</button>`;
 
   const wifiNames = (wifi && wifi.supported !== false) ? Object.keys(wifi) : [];
-  if (!isSeetong || wifiNames.length > 0) {
+  if ((!isSeetong && !isTVT && !isXiongmai) || wifiNames.length > 0) {
     html += '<div class="card-title section-gap">Wi-Fi</div>';
     if (!wifiNames.length) {
       const wifiUnsupportedMsg = isHik
@@ -833,11 +934,11 @@ function renderBody(net, wifi) {
     }
   }
 
-  if (isHik || isDahua || isSeetong) {
+  if (isHik || isDahua || isSeetong || isTVT || isXiongmai) {
     html += '<div id="net-ezviz-cloud" class="section-gap"></div>';
     html += '<div id="net-advanced" class="section-gap"></div>';
   }
-  if (isDahua) {
+  if (isDahua || isTVT || isXiongmai) {
     html += '<div id="net-security" class="section-gap"></div>';
   }
 
@@ -886,7 +987,7 @@ export async function load(cam) {
     const params = { id: cam.id, timeoutSeconds: store.timeoutSec() };
     const net = await api.get('api/network', params);
     let wifi = null;
-    if (!isSeetongCam(cam)) {
+    if (!isSeetongCam(cam) && !isTVTCam(cam)) {
       try { wifi = await api.get('api/wifi', params); } catch (_) { /* no Wi-Fi radio */ }
     }
     if (!isActiveCam(cam)) return;
@@ -896,7 +997,7 @@ export async function load(cam) {
         loadEzvizCloud(cam),
         loadNetworkAdvanced(cam),
       ]);
-    } else if (isDahuaCam(cam)) {
+    } else if (isDahuaCam(cam) || isTVTCam(cam) || isXiongmaiCam(cam)) {
       await Promise.allSettled([
         loadEzvizCloud(cam),
         loadNetworkAdvanced(cam),

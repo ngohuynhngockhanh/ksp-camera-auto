@@ -2,6 +2,8 @@ const { test, expect } = require('@playwright/test');
 const {
   openApp, assertNoHorizontalOverflow, PIXEL,
   SEETONG_TR38Y22, SEETONG_TR38Y51, buildSeetongOverrides,
+  TVT_CELESTIAL_FULL, TVT_CELESTIAL_ONVIF_ONLY, XMEYE_4_2_NVR,
+  buildTvtCelestialFullOverrides, buildTvtCelestialOnvifOnlyOverrides, buildXmeye42NvrOverrides,
 } = require('./fixtures');
 
 const CAM = 'cameras/cam/cam-1';
@@ -44,7 +46,7 @@ test('unsupported tabs are disabled with a reason, not hidden', async ({ page })
     overrides: {
       '/api/cameras': [
         { id: 'cam-2', name: 'Kho hàng', host: '192.168.1.11', port: 80, vendor: 'hikvision', username: 'operator', password: 'secret-two' },
-        { id: 'tvt-1', name: 'TVT Cam', host: '192.168.1.60', port: 80, vendor: 'tvt', username: 'admin', password: 'x' },
+        { id: 'tiandy-1', name: 'Tiandy Cam', host: '192.168.1.60', port: 80, vendor: 'tiandy', username: 'admin', password: 'x' },
       ],
     },
   });
@@ -57,16 +59,17 @@ test('unsupported tabs are disabled with a reason, not hidden', async ({ page })
   }
   await expect(page.getByTestId('detail-tab-ai')).toContainText('Chuyển động');
 
-  // Limited vendor (TVT): picture/ptz/audio/maint/network/ai are visible & disabled with reason.
-  await page.evaluate(() => { location.hash = '#cameras/cam/tvt-1/osd'; });
-  await expect(page.locator('#detail-name')).toHaveText('TVT Cam');
-  for (const tab of ['picture', 'ptz', 'audio', 'maint', 'network', 'ai']) {
+  // Limited vendor (Tiandy): picture/ptz/audio/maint/ai are visible & disabled with reason.
+  await page.evaluate(() => { location.hash = '#cameras/cam/tiandy-1/osd'; });
+  await expect(page.locator('#detail-name')).toHaveText('Tiandy Cam');
+  for (const tab of ['picture', 'ptz', 'audio', 'maint', 'ai']) {
     const btn = page.getByTestId('detail-tab-' + tab);
     await expect(btn).toBeVisible();
     await expect(btn).toBeDisabled();
-    await expect(btn).toHaveAttribute('title', /tvt/i);
+    await expect(btn).toHaveAttribute('title', /tiandy/i);
   }
   await expect(page.getByTestId('detail-tab-video')).toBeEnabled();
+  await expect(page.getByTestId('detail-tab-network')).toBeEnabled();
 });
 
 test('Hikvision/EZVIZ unlocks Picture sliders, PTZ controls, and Maint (Storage + Time/NTP + Reboot)', async ({ page }) => {
@@ -1734,6 +1737,487 @@ test('Seetong TR38Y51 (HiSilicon) 4x3 motion grid & graceful capability gating (
   await expect(page.locator('#dt-value')).toHaveValue(/^2026-12-07T12:00(:00)?$/);
   await expect(page.locator('#ar-enable')).toHaveCount(0);
   await expect(page.getByTestId('maint-capabilities-card')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+  expect(http5xx).toEqual([]);
+});
+
+/* ==========================================================================
+ * TVT Digital / Secuvision (NVMS-9000 XML Admin + ONVIF-only) & Xiongmai / XMEye 4.2
+ * ========================================================================== */
+
+test('TVT Celestial Full (NVMS-9000 XML admin): all 8 tabs, 16ch, SMART 42C+61C, PoE NVR, SMD, SmartTrack, WS Backup, 0px overflow', async ({ page }, testInfo) => {
+  const pageErrors = [];
+  const consoleErrors = [];
+  const http5xx = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(`${msg.text()} (${msg.location()?.url || ''})`);
+  });
+  page.on('response', res => {
+    if (res.status() >= 500) http5xx.push(`${res.status()} ${res.url()}`);
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+
+  let osdPost = null;
+  let picPost = null;
+  let detPost = null;
+  let ptzPresetPost = null;
+  let smartTrackPost = null;
+  let smdPost = null;
+  let backupCalled = false;
+  let restorePost = null;
+
+  const base = buildTvtCelestialFullOverrides();
+  await openApp(page, {
+    hash: `cameras/cam/${TVT_CELESTIAL_FULL.id}/osd`,
+    overrides: Object.assign({}, base, {
+      '/api/osd-config': route => {
+        if (route.request().method() === 'POST') {
+          osdPost = JSON.parse(route.request().postData() || '{}');
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, osd: Object.assign({}, base['/api/osd-config'], osdPost) }) });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(base['/api/osd-config']) });
+      },
+      '/api/picture': route => {
+        if (route.request().method() === 'POST') {
+          picPost = JSON.parse(route.request().postData() || '{}');
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              color: Object.assign({}, base['/api/picture'].color, picPost.color || {}),
+              options: Object.assign({}, base['/api/picture'].options, picPost.options || {}),
+              caps: base['/api/picture'].caps,
+            }),
+          });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(base['/api/picture']) });
+      },
+      '/api/deterrence': route => {
+        if (route.request().method() === 'POST') {
+          detPost = JSON.parse(route.request().postData() || '{}');
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              deterrence: Object.assign({}, base['/api/deterrence'], { lightOn: detPost.target === 'white_light' ? detPost.enable : false }),
+            }),
+          });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(base['/api/deterrence']) });
+      },
+      '/api/ptz': route => {
+        ptzPresetPost = JSON.parse(route.request().postData() || '{}');
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      },
+      '/api/ptz/imou-extras': route => {
+        if (route.request().method() === 'POST') {
+          smartTrackPost = JSON.parse(route.request().postData() || '{}');
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, imouExtras: Object.assign({}, base['/api/ptz/imou-extras'], smartTrackPost) }) });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(base['/api/ptz/imou-extras']) });
+      },
+      '/api/smd': route => {
+        if (route.request().method() === 'POST') {
+          smdPost = JSON.parse(route.request().postData() || '{}');
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, smd: Object.assign({}, base['/api/smd'], smdPost) }) });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(base['/api/smd']) });
+      },
+      '/api/config/backup': route => {
+        backupCalled = true;
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(base['/api/config/backup']) });
+      },
+      '/api/config/restore-safe': route => {
+        restorePost = JSON.parse(route.request().postData() || '{}');
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(base['/api/config/restore-safe']) });
+      },
+    }),
+  });
+
+  // All 8 tabs enabled + 16 channels populated (including Ch16 Rear Yard).
+  await expect(page.getByTestId('camera-detail')).toBeVisible();
+  for (const tab of ['osd', 'picture', 'video', 'audio', 'network', 'ptz', 'ai', 'maint']) {
+    await expect(page.getByTestId('detail-tab-' + tab)).toBeEnabled();
+  }
+  await expect(page.getByTestId('detail-tab-ai')).toContainText('Chuyển động & SMD');
+  const chSel = page.getByTestId('detail-channel');
+  await expect(chSel).toBeEnabled();
+  await expect(chSel.locator('option')).toHaveCount(16);
+  await expect(chSel.locator('option').nth(15)).toContainText('Rear Yard Ch16');
+
+  // 1. OSD: dual Watermark + TVT Logo + 4-Zone Privacy Mask.
+  await expect(page.getByTestId('hik-osd-name')).toBeVisible();
+  await expect(page.getByTestId('dahua-osd-watermark')).toBeVisible();
+  await expect(page.getByTestId('hik-osd-logo')).toBeVisible();
+  await expect(page.getByTestId('hik-privacy-mask')).toBeVisible();
+  await page.getByTestId('detail-channel-name').fill('Celestial Gate 01');
+  await page.getByTestId('detail-save-osd').click();
+  await expect.poll(() => osdPost && osdPost.channelName).toBe('Celestial Gate 01');
+  await assertNoHorizontalOverflow(page);
+
+  // 2. Picture: full sliders & ISP toggles.
+  await page.getByTestId('detail-tab-picture').click();
+  await expect(page.locator('#pf-lite-Brightness')).toBeVisible();
+  await expect(page.locator('#pf-lite-WDREnable')).toBeVisible();
+  await page.locator('#pf-lite-Brightness').fill('64');
+  await page.locator('#pf-lite-Brightness').dispatchEvent('input');
+  await page.locator('#ce-picture-save').click();
+  await expect.poll(() => picPost && picPost.color && picPost.color.Brightness).toBe(64);
+  await assertNoHorizontalOverflow(page);
+
+  // 3. Video: 2560x1440 H.265.
+  await page.getByTestId('detail-tab-video').click();
+  await expect(page.locator('#ce-vid-body .ce-vid-stream').first().locator('.cv-w')).toHaveValue('2560');
+  await assertNoHorizontalOverflow(page);
+
+  // 4. Audio + Active Deterrence (WhiteLight + AudioAlarmOut).
+  await page.getByTestId('detail-tab-audio').click();
+  await expect(page.getByTestId('hik-audio-streams')).toBeVisible();
+  await expect(page.getByTestId('dahua-deterrence-card')).toBeVisible();
+  await page.getByTestId('det-light-toggle').click();
+  await expect.poll(() => detPost && detPost.target).toBe('white_light');
+  await assertNoHorizontalOverflow(page);
+
+  // 5. Network: Ethernet LAN + TVT P2P / NAT + HTTP/HTTPS/RTSP/NetPort + Security; wired TVT omits Wi-Fi without calling /api/wifi.
+  await page.getByTestId('detail-tab-network').click();
+  await expect(page.locator('#net-ip')).toHaveValue(TVT_CELESTIAL_FULL.host);
+  await expect(page.getByTestId('net-cloud-title')).toHaveText('TVT P2P / NAT Cloud');
+  await expect(page.getByTestId('net-cloud-status')).toContainText('Online');
+  await expect(page.getByTestId('net-adv-http')).toHaveValue('80');
+  await expect(page.getByTestId('net-adv-https')).toHaveValue('443');
+  await expect(page.getByTestId('net-adv-rtsp')).toHaveValue('554');
+  await expect(page.getByTestId('net-adv-tvt')).toHaveValue('6036');
+  await expect(page.getByTestId('net-security-card')).toBeVisible();
+  await expect(page.locator('#net-wifi-save-btn')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // 6. PTZ: Presets 1..255 + Speed 1..8 + TVT SmartTrack.
+  await page.getByTestId('detail-tab-ptz').click();
+  await expect(page.getByTestId('ptz-presets-range')).toHaveText('1–255');
+  await expect(page.locator('#ce-ptz-speed')).toHaveAttribute('max', '8');
+  await expect(page.getByTestId('ptz-saved-preset-120')).toBeVisible();
+  await page.getByTestId('ptz-preset-num').fill('255');
+  await page.getByTestId('ptz-preset-goto').click();
+  await expect.poll(() => ptzPresetPost && ptzPresetPost.preset).toBe(255);
+  await expect(page.getByTestId('ptz-imou-extras')).toBeVisible();
+  await expect(page.getByTestId('ptz-imou-smarttrack')).toBeChecked();
+  await page.getByTestId('ptz-imou-smarttrack').uncheck();
+  await page.getByTestId('detail-save-imou-extras').click();
+  await expect.poll(() => smartTrackPost && smartTrackPost.smartTrack).toBe(false);
+  await assertNoHorizontalOverflow(page);
+
+  // 7. AI: Motion 22x18 + TVT SMD (Person/Car/Motor) + 5 Exceptions.
+  await page.getByTestId('detail-tab-ai').click();
+  await expect(page.getByTestId('hik-motion-section')).toBeVisible();
+  await expect(page.getByTestId('hik-md-grid').locator('.motion-cell')).toHaveCount(396);
+  await expect(page.getByTestId('dahua-smd-section')).toBeVisible();
+  await expect(page.getByTestId('hik-exceptions-section')).toBeVisible();
+  await page.getByTestId('detail-save-smd').click();
+  await expect.poll(() => smdPost && smdPost.human).toBe(true);
+  await assertNoHorizontalOverflow(page);
+
+  // 8. Maint: SMART 42C healthy + 61C critical, PoE NVR channels (XSS escaped), Logs, Users (Kick hidden), WS Backup + Safe Restore.
+  await page.getByTestId('detail-tab-maint').click();
+  await expect(page.getByTestId('maint-record-schedule-card')).toBeVisible();
+  await expect(page.getByTestId('sd-attr-redundant-1')).toBeVisible();
+
+  const smartCard = page.getByTestId('smartpss-hdd-smart');
+  await expect(smartCard).toBeVisible();
+  await expect(page.getByTestId('smart-critical-banner')).toBeVisible();
+  const badges = smartCard.getByTestId('smart-temp-badge');
+  await expect(badges).toHaveCount(2);
+  await expect(badges.nth(0)).toHaveClass(/is-healthy/);
+  await expect(badges.nth(0)).toContainText('42°C');
+  await expect(badges.nth(1)).toHaveClass(/is-critical/);
+  await expect(badges.nth(1)).toContainText('61°C');
+
+  await expect(page.getByTestId('smartpss-telemetry')).toContainText('NVR-0816B2-16P');
+  const nvrCard = page.getByTestId('smartpss-nvr-channels');
+  await expect(nvrCard).toBeVisible();
+  await expect(nvrCard).toContainText('PoE');
+  await expect(nvrCard).toContainText('Rear Yard Ch16');
+  await expect(nvrCard.locator('img')).toHaveCount(0);
+
+  await expect(page.getByTestId('smartpss-device-logs')).toContainText('SetChlOSD');
+  const usersCard = page.getByTestId('smartpss-users-sessions');
+  await expect(usersCard).toBeVisible();
+  await expect(usersCard.locator('[data-kick-session]')).toHaveCount(0);
+
+  await expect(page.getByTestId('maint-capabilities-card')).toContainText('255 PTZ presets');
+  await page.getByTestId('cfg-backup-btn').click();
+  await expect.poll(() => backupCalled).toBe(true);
+  await expect(page.getByTestId('cfg-backup-result')).toContainText('tvt-ws-bin');
+
+  await page.getByTestId('cfg-restore-safe-btn').click();
+  await page.locator('#confirm-ok').click();
+  await expect.poll(() => restorePost && restorePost.confirm).toBe('RESTORE_EXCEPT_NETWORK');
+
+  const duplicateIds = await page.evaluate(() => {
+    const ids = Array.from(document.querySelectorAll('#camera-detail [id]')).map(el => el.id);
+    const seen = new Set();
+    return ids.filter(id => (seen.has(id) ? true : (seen.add(id), false)));
+  });
+  expect(duplicateIds).toEqual([]);
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+  expect(http5xx).toEqual([]);
+});
+
+test('TVT Celestial ONVIF-only (rtsp): OSD Ch16, AEDT UTC+11, ONVIF Picture/Net/PTZ/Users, graceful 403 notices, 0px overflow', async ({ page }, testInfo) => {
+  const pageErrors = [];
+  const jsConsoleErrors = [];
+  const http5xx = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error') {
+      const txt = msg.text();
+      // Expected Chromium resource log for mocked HTTP 403 XML-only endpoints.
+      if (!txt.includes('status of 403')) jsConsoleErrors.push(`${txt} (${msg.location()?.url || ''})`);
+    }
+  });
+  page.on('response', res => {
+    if (res.status() >= 500) http5xx.push(`${res.status()} ${res.url()}`);
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+
+  await openApp(page, {
+    hash: `cameras/cam/${TVT_CELESTIAL_ONVIF_ONLY.id}/osd`,
+    overrides: buildTvtCelestialOnvifOnlyOverrides(),
+  });
+
+  // 1. OSD Ch16 via ONVIF + Privacy Mask 403 graceful permission notice.
+  const chSel = page.getByTestId('detail-channel');
+  await expect(chSel.locator('option')).toHaveCount(16);
+  await chSel.selectOption('15');
+  await expect(page.getByTestId('detail-channel-name')).toHaveValue('Rear Yard Ch16');
+  await expect(page.getByTestId('pm-authority-notice')).toBeVisible();
+  await expect(page.getByTestId('hik-privacy-mask')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // 2. Picture via ONVIF Imaging.
+  await page.getByTestId('detail-tab-picture').click();
+  await expect(page.locator('#pf-lite-Brightness')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 3. Video via ONVIF streams.
+  await page.getByTestId('detail-tab-video').click();
+  await expect(page.locator('#ce-vid-body .ce-vid-stream').first()).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 4. Audio 403 graceful notice; Deterrence 403 hidden cleanly.
+  await page.getByTestId('detail-tab-audio').click();
+  await expect(page.getByTestId('audio-authority-notice')).toBeVisible();
+  await expect(page.getByTestId('dahua-deterrence-card')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // 5. Network: ONVIF LAN + Ports (authorityLimited badge); Cloud P2P & Security 403 notices; NO /api/wifi call.
+  await page.getByTestId('detail-tab-network').click();
+  await expect(page.locator('#net-ip')).toHaveValue(TVT_CELESTIAL_ONVIF_ONLY.host);
+  await expect(page.getByTestId('net-adv-authority-limited')).toBeVisible();
+  await expect(page.getByTestId('net-cloud-authority-notice')).toBeVisible();
+  await expect(page.getByTestId('net-sec-authority-notice')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 6. PTZ: ONVIF directional + Presets 1..255; SmartTrack skipped (supportsImouSmartTrack=false).
+  await page.getByTestId('detail-tab-ptz').click();
+  await expect(page.getByTestId('ptz-presets-range')).toHaveText('1–255');
+  await expect(page.getByTestId('ptz-imou-extras')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // 7. AI: Motion/SMD/Exceptions 403 -> clean non-blocking notices.
+  await page.getByTestId('detail-tab-ai').click();
+  await expect(page.getByTestId('motion-authority-notice')).toBeVisible();
+  await expect(page.getByTestId('smd-authority-notice')).toBeVisible();
+  await expect(page.getByTestId('exceptions-authority-notice')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 8. Maint: Time AEDT UTC+11, read-only NVR roster, authorityLimited Users/Telemetry, graceful 403 notices on XML-only cards.
+  await page.getByTestId('detail-tab-maint').click();
+  await expect(page.locator('#dt-timezone')).toHaveValue('11');
+  await expect(page.locator('#dt-timezone-desc')).toHaveValue(/AEDT UTC\+11/);
+  await expect(page.locator('#dt-dst-enable')).toBeChecked();
+  await expect(page.getByTestId('nvr-ch-authority-limited')).toBeVisible();
+  await expect(page.getByTestId('nvr-ch-discover-btn')).toBeDisabled();
+  await expect(page.getByTestId('users-authority-limited')).toBeVisible();
+  await expect(page.getByTestId('telemetry-authority-limited')).toBeVisible();
+  await expect(page.getByTestId('storage-authority-notice')).toBeVisible();
+  await expect(page.getByTestId('smart-authority-notice')).toBeVisible();
+  await expect(page.getByTestId('record-schedule-authority-notice')).toBeVisible();
+  await expect(page.getByTestId('logs-authority-notice')).toBeVisible();
+  await expect(page.getByTestId('autoreboot-authority-notice')).toBeVisible();
+
+  const duplicateIds = await page.evaluate(() => {
+    const ids = Array.from(document.querySelectorAll('#camera-detail [id]')).map(el => el.id);
+    const seen = new Set();
+    return ids.filter(id => (seen.has(id) ? true : (seen.add(id), false)));
+  });
+  expect(duplicateIds).toEqual([]);
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
+  expect(jsConsoleErrors).toEqual([]);
+  expect(http5xx).toEqual([]);
+});
+
+test('XMEye 4.2 NVR (NBD80N32RA-KL-V3 32ch): all 8 tabs, smartSupported=false, Conneted P2P, authorityLimited Users, UDP 34569 scan, 0px overflow', async ({ page }, testInfo) => {
+  const pageErrors = [];
+  const consoleErrors = [];
+  const http5xx = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(`${msg.text()} (${msg.location()?.url || ''})`);
+  });
+  page.on('response', res => {
+    if (res.status() >= 500) http5xx.push(`${res.status()} ${res.url()}`);
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+
+  let scanReqBody = null;
+  let backupCalled = false;
+  let restorePost = null;
+
+  const base = buildXmeye42NvrOverrides();
+  await openApp(page, {
+    hash: `cameras/cam/${XMEYE_4_2_NVR.id}/osd`,
+    overrides: Object.assign({}, base, {
+      '/api/config/backup': route => {
+        backupCalled = true;
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(base['/api/config/backup']) });
+      },
+      '/api/config/restore-safe': route => {
+        restorePost = JSON.parse(route.request().postData() || '{}');
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(base['/api/config/restore-safe']) });
+      },
+      '/api/scan': route => {
+        scanReqBody = JSON.parse(route.request().postData() || '{}');
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify([
+            { ip: '192.168.77.2', port: 34567, vendor: 'xiongmai', model: 'NBD80N32RA-KL-V3', mac: '00:12:17:42:00:02', via: 'xiongmai' },
+          ]),
+        });
+      },
+    }),
+  });
+
+  // All 8 tabs enabled + 32 channels populated!
+  for (const tab of ['osd', 'picture', 'video', 'audio', 'network', 'ptz', 'ai', 'maint']) {
+    await expect(page.getByTestId('detail-tab-' + tab)).toBeEnabled();
+  }
+  await expect(page.getByTestId('detail-tab-ai')).toContainText('Chuyển động & SMD');
+  await expect(page.getByTestId('detail-channel').locator('option')).toHaveCount(32);
+
+  // 1. OSD + 4-Zone Privacy Mask.
+  await expect(page.getByTestId('hik-osd-name')).toBeVisible();
+  await expect(page.getByTestId('hik-privacy-mask')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 2. Picture.
+  await page.getByTestId('detail-tab-picture').click();
+  await expect(page.locator('#pf-lite-Brightness')).toBeVisible();
+  await expect(page.locator('#pf-lite-Sharpness')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 3. Video.
+  await page.getByTestId('detail-tab-video').click();
+  await expect(page.locator('#ce-vid-body .ce-vid-stream').first().locator('.cv-w')).toHaveValue('2560');
+  await assertNoHorizontalOverflow(page);
+
+  // 4. Audio (Deterrence unsupported=false hidden cleanly).
+  await page.getByTestId('detail-tab-audio').click();
+  await expect(page.getByTestId('hik-audio-streams')).toBeVisible();
+  await expect(page.getByTestId('dahua-deterrence-card')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // 5. Network: XMEye / iCSee P2P Cloud (Online from "Conneted"), 34567/80/554/UPnP/MTU, NetIPFilter Security, wired NVR omits Wi-Fi.
+  await page.getByTestId('detail-tab-network').click();
+  await expect(page.locator('#net-ip')).toHaveValue(XMEYE_4_2_NVR.host);
+  await expect(page.getByTestId('net-cloud-title')).toHaveText('XMEye / iCSee P2P Cloud');
+  await expect(page.getByTestId('net-cloud-status')).toContainText('Online');
+  await expect(page.getByTestId('net-adv-xiongmai')).toHaveValue('34567');
+  await expect(page.getByTestId('net-adv-http')).toHaveValue('80');
+  await expect(page.getByTestId('net-adv-rtsp')).toHaveValue('554');
+  await expect(page.getByTestId('net-security-card')).toBeVisible();
+  await expect(page.locator('#net-wifi-save-btn')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // 6. PTZ: Presets 1..255, speed 1..8; /api/ptz/imou-extras MUST NEVER be called (501 trap!).
+  await page.getByTestId('detail-tab-ptz').click();
+  await expect(page.getByTestId('ptz-presets-range')).toHaveText('1–255');
+  await expect(page.getByTestId('ptz-saved-preset-200')).toBeVisible();
+  await expect(page.getByTestId('ptz-imou-extras')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // 7. AI: Motion 22x18 + XMEye SMD (PEARule) + 5 Exceptions (incl. ipConflict).
+  await page.getByTestId('detail-tab-ai').click();
+  await expect(page.getByTestId('hik-motion-section')).toBeVisible();
+  await expect(page.getByTestId('hik-md-grid').locator('.motion-cell')).toHaveCount(396);
+  await expect(page.getByTestId('dahua-smd-section')).toBeVisible();
+  await expect(page.getByTestId('hik-exceptions-section')).toContainText('Trùng IP');
+  await assertNoHorizontalOverflow(page);
+
+  // 8. Maint: smartSupported=false honest disk health, Telemetry, 32ch NVR Channels (XSS escaped), Logs, authorityLimited Users (Kick hidden), Backup/Restore.
+  await page.getByTestId('detail-tab-maint').click();
+  const smartCard = page.getByTestId('smartpss-hdd-smart');
+  await expect(smartCard).toBeVisible();
+  await expect(page.getByTestId('smart-unsupported-banner')).toBeVisible();
+  await expect(page.getByTestId('smart-critical-banner')).toHaveCount(0);
+  await expect(smartCard.getByTestId('smart-temp-badge')).toContainText('Không hỗ trợ SMART');
+  await expect(smartCard.getByTestId('smart-unsupported-cell')).toBeVisible();
+
+  await expect(page.getByTestId('smartpss-telemetry')).toContainText('NBD80N32RA-KL-V3');
+  const nvrCard = page.getByTestId('smartpss-nvr-channels');
+  await expect(nvrCard).toContainText('10/32 kênh online');
+  await expect(nvrCard.locator('script')).toHaveCount(0);
+  await expect(page.getByTestId('smartpss-device-logs')).toContainText('Detect.MotionDetect');
+
+  const usersCard = page.getByTestId('smartpss-users-sessions');
+  await expect(usersCard).toBeVisible();
+  await expect(page.getByTestId('users-authority-badge')).toBeVisible();
+  await expect(page.getByTestId('users-authority-limited')).toBeVisible();
+  await expect(usersCard.locator('[data-kick-session]')).toHaveCount(0);
+  await expect(page.getByTestId('smartpss-create-user-form')).toHaveCount(0);
+
+  await page.getByTestId('cfg-backup-btn').click();
+  await expect.poll(() => backupCalled).toBe(true);
+  await expect(page.getByTestId('cfg-backup-result')).toContainText('xmeye-json');
+  await page.getByTestId('cfg-restore-safe-btn').click();
+  await page.locator('#confirm-ok').click();
+  await expect.poll(() => restorePost && restorePost.confirm).toBe('RESTORE_EXCEPT_NETWORK');
+
+  const duplicateIds = await page.evaluate(() => {
+    const ids = Array.from(document.querySelectorAll('#camera-detail [id]')).map(el => el.id);
+    const seen = new Set();
+    return ids.filter(id => (seen.has(id) ? true : (seen.add(id), false)));
+  });
+  expect(duplicateIds).toEqual([]);
+  await assertNoHorizontalOverflow(page);
+
+  // Scan page: select "xiongmai" (Xiongmai / XMEye UDP 34569) and verify POST /api/scan payload.
+  await page.goto('/index.html#scan');
+  await page.waitForFunction(() => window.__kspReady === true);
+  await page.getByTestId('scan-method').selectOption('xiongmai');
+  await page.locator('#scan-lan-btn').click();
+  await expect.poll(() => scanReqBody && scanReqBody.method).toBe('xiongmai');
+  const row = page.locator('#scan-tbody tr').first();
+  await expect(row.locator('[data-label="Hãng"]')).toHaveText('xiongmai');
+  await expect(row.locator('[data-label="Cổng"]')).toHaveText('34567');
   await assertNoHorizontalOverflow(page);
 
   expect(pageErrors).toEqual([]);

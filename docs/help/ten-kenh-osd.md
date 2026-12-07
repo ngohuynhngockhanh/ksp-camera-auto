@@ -3,19 +3,21 @@ id: ten-kenh-osd
 title: "Tên kênh, OSD, Watermark & Che vùng riêng tư"
 section: cameras
 order: 40
-keywords: [tên kênh, đổi tên kênh, OSD, chữ trên hình, overlay, ngày giờ, định dạng ngày, dòng chữ, hiện chữ, sửa tên, chỉnh OSD, tên camera trên hình, watermark, watermark chống giả mạo, tắt logo ezviz, che vùng riêng tư, privacy mask, dahua, kbvision, imou, seetong, topsee, 8091, 704x576, hex, xem trước]
+keywords: [tên kênh, đổi tên kênh, OSD, chữ trên hình, overlay, ngày giờ, định dạng ngày, dòng chữ, hiện chữ, sửa tên, chỉnh OSD, tên camera trên hình, watermark, watermark chống giả mạo, tắt logo ezviz, logo, che vùng riêng tư, privacy mask, dahua, kbvision, imou, tvt, secuvision, nvms, ch16, ch04, xiongmai, xmeye, icsee, VideoWidget, 0-8192, 34567, seetong, topsee, 8091, 704x576, hex, xem trước]
 ui: "#cameras"
 covers: ["/api/channel-info", "/api/channel-name", "/api/channel-names", "/api/osd", "/api/osd-config", "/api/privacy-mask"]
-related: [anh-chup, kho-camera, doc-cau-hinh, hinh-anh-mau-sac]
+related: [anh-chup, kho-camera, doc-cau-hinh, hinh-anh-mau-sac, tvt-nvms, xiongmai-dvrip]
 ---
 ## Mục đích
 
 Đổi **tên kênh** hiển thị ngay trên hình (chữ overlay do chính camera vẽ lên
 luồng video), cấu hình **OSD ngày giờ & vị trí hiển thị**, bật **Watermark chống
-giả mạo** (Dahua / KBVision / Imou) hoặc tắt **Logo Watermark EZVIZ**
-(Hikvision / EZVIZ), và đặt tối đa **4 vùng che riêng tư (Privacy Mask)** trực
-tiếp trên thiết bị. Tên kênh ở đây ghi **trên chính camera**, khác với **Tên**
-trong [Kho camera](#help/kho-camera).
+giả mạo / Watermark & Logo** (Dahua / KBVision / Imou, TVT / Secuvision) hoặc
+tắt **Logo Watermark EZVIZ** (Hikvision / EZVIZ), và đặt tối đa **4 vùng che
+riêng tư (Privacy Mask)** trực tiếp trên thiết bị (hỗ trợ **Dahua / KBVision /
+Imou**, **Hikvision / EZVIZ**, **TVT / Secuvision**, **Xiongmai / XMEye** và
+**Seetong / Topsee**). Tên kênh ở đây ghi **trên chính camera**, khác với
+**Tên** trong [Kho camera](#help/kho-camera).
 
 ## Cách dùng
 
@@ -31,27 +33,48 @@ trong [Kho camera](#help/kho-camera).
    - **Dòng chữ tự do (Dahua / KBVision / các hãng hỗ trợ)**: nhập tối đa 4
      **Dòng OSD** kèm ô tick **Hiện** để gắn thêm thông tin (ví dụ tên cơ sở,
      số bàn, số quầy).
-   - **Watermark chống giả mạo (Dahua / KBVision / Imou)**: bật công tắc
-     **Watermark chống giả mạo** và nhập chuỗi ký tự xác thực cần nhúng vào luồng
-     video (hiển thị khi thiết bị hỗ trợ).
+   - **Watermark & Logo (Dahua / KBVision / Imou & TVT / Secuvision)**: bật công
+     tắc **Watermark** và nhập chuỗi ký tự xác thực cần nhúng vào luồng video;
+     trên đầu ghi/camera **TVT / Secuvision** dùng tài khoản Web Admin còn hỗ
+     trợ bật/tắt **Logo** trên kênh.
    - **Logo Watermark "EZVIZ" (Hikvision / EZVIZ cổng `8000`/`8443`)**: gạt tắt
      công tắc logo nếu bạn muốn bỏ chữ watermark EZVIZ ở góc hình.
    - Bấm **Lưu** để ghi xuống camera và tự động làm mới ảnh xem trước.
 3. **Che vùng riêng tư (Privacy Mask — Dahua / KBVision / Imou, Hikvision /
-   EZVIZ & Seetong / Topsee)**:
+   EZVIZ, TVT / Secuvision, Xiongmai / XMEye & Seetong / Topsee)**:
    - Bật công tắc **Che vùng riêng tư**.
    - Thêm tối đa **4 vùng che** theo tọa độ `{X, Y, Rộng, Cao}` để che khu vực
-     nhạy cảm (màn hình thu ngân, cửa sổ nhà dân, khu vực cá nhân).
-   - Bấm **Lưu vùng che** và kiểm tra khung che đen trên ảnh xem trước bên trái.
+     nhạy cảm (màn hình thu ngân, cửa sổ nhà dân, khu vực cá nhân); trên **TVT**
+     có thể chọn màu vùng che (`Đen / Trắng / Xám`).
+   - Bấm **Lưu vùng che** và kiểm tra khung che trên ảnh xem trước bên trái.
 
 ## Lưu ý
 
-- Hệ tọa độ khung hình khác nhau theo hãng và công cụ tự động chuẩn hóa cho bạn:
+- Hệ tọa độ khung hình và phạm vi hỗ trợ khác nhau theo hãng, công cụ tự động
+  chuẩn hóa cho bạn:
   - **Dahua / KBVision / Imou**: dùng hệ tọa độ chuẩn `0–8192` trên cả tên kênh,
     ngày giờ và 4 vùng che riêng tư; mọi thao tác chạy trực tiếp qua cổng DVRIP
     `37777`/`8888` và không làm mất cài đặt OSD khi sửa vùng che (hoặc ngược lại).
   - **Hikvision / EZVIZ**: dùng hệ tọa độ chuẩn `704×576` (công cụ tự kẹp trong
     giới hạn khung hình để tránh lỗi ghi).
+  - **TVT / Secuvision (cổng `80`)**:
+    - Với tài khoản **Web Admin (`NVMS-9000 XML`)**: hỗ trợ đầy đủ **Tên kênh**,
+      **OSD Ngày giờ**, **Watermark** (tự động xử lý tương thích cả hai dạng thẻ
+      watermark giữa các đời firmware), **Logo** và tối đa **4 vùng che riêng tư**
+      (`black` / `white` / `gray`).
+    - Với tài khoản chỉ có quyền **ONVIF/RTSP**: vẫn đọc và đổi được **Tên kênh**
+      và **OSD Ngày giờ** trên **toàn bộ `1..N` kênh** (bao gồm cả kênh cuối
+      như **Kênh 16 trên đầu ghi 16 kênh** hay **Kênh 4 trên đầu ghi 4 kênh**
+      vốn thường bị thiếu ở danh sách luồng ONVIF tiêu chuẩn). Các mục chỉ có
+      trên XML như **Watermark**, **Logo** và **Che vùng riêng tư** sẽ trả thông
+      báo giới hạn quyền (`403`) và cần tài khoản Web Admin.
+  - **Xiongmai / XMEye (cổng `34567` / `80`)**:
+    - Đọc và ghi **Tên kênh**, **OSD Ngày giờ**, định dạng ngày/giờ và cỡ chữ
+      qua bảng **`AVEnc.VideoWidget`**, **`ChannelTitle`** và `General.Location`.
+    - Hỗ trợ tối đa **4 vùng che riêng tư** (`AVEnc.VideoWidget.Covers`), tự
+      động quy đổi hai chiều giữa hệ tọa độ **`0–8192`** của XMEye và khung
+      **`704×576`** trên giao diện, đồng bộ cả luồng xem trực tiếp lẫn luồng
+      ghi hình mà **không làm mất tên kênh hay ngày giờ** đã đặt.
   - **Seetong / Topsee (TCP `8091`)**: hỗ trợ **Tên kênh**, **OSD Ngày giờ** và
     tối đa **4 vùng che riêng tư** trên khung `704×576` (tự động đồng bộ cả
     luồng chính và luồng phụ; tắt công tắc vùng che sẽ xóa sạch cả 4 vùng). Tên
@@ -70,8 +93,11 @@ trong [Kho camera](#help/kho-camera).
 - Lưu xong nhưng ảnh xem trước chưa thấy đổi → bấm **Tải lại ảnh** để lấy khung
   hình mới nhất ngoài bộ nhớ đệm.
 - Không thấy mục **Watermark chống giả mạo** hoặc **Logo Watermark** → model
-  camera đang kết nối không hỗ trợ tính năng này trên firmware hiện tại.
+  camera đang kết nối không hỗ trợ tính năng này trên firmware hiện tại, hoặc
+  đầu ghi **TVT** đang đăng nhập bằng tài khoản ONVIF/RTSP thay vì Web Admin.
 - Nhập dòng OSD (Dahua) nhưng camera không hiện chữ → kiểm tra lại ô tick
   **Hiện** của đúng dòng đó đã bật chưa.
 - Vẽ vùng che riêng tư nhưng không thấy che trên hình → kiểm tra công tắc tổng
-  **Che vùng riêng tư** đã bật và kích thước `Rộng`/`Cao` lớn hơn `0`.
+  **Che vùng riêng tư** đã bật và kích thước `Rộng`/`Cao` lớn hơn `0`; với
+  **TVT**, đảm bảo dùng tài khoản Web Admin (`NVMS-9000 XML`) vì tài khoản
+  ONVIF-only không có quyền sửa vùng che (`403`).

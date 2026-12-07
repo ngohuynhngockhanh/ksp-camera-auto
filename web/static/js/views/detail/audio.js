@@ -11,6 +11,9 @@
  * - Seetong / Topsee (TCP :8091): G.711 (8000 Hz) audio toggle plus Mic &
  *   Speaker volume controls via GET/POST api/audio, hiding unsupported
  *   Dahua-only noise reduction, audio anomaly, and active deterrence cards.
+ * - TVT / Secuvision (NVMS-9000 XML + ONVIF) & Xiongmai / XMEye (Sofia/CGI):
+ *   Audio stream/volume/codec via GET/POST api/audio + optional Active Deterrence
+ *   via GET/POST api/deterrence (gracefully hidden on false/403/501).
  * - Raysharp / legacy: Preserves existing probe table + 1-click AAC enable.
  */
 import { api } from '../../core/api.js';
@@ -75,8 +78,32 @@ function isSeetong() {
   return vendorLower() === 'seetong';
 }
 
+function isTVT() {
+  return vendorLower() === 'tvt';
+}
+
+function isXiongmai() {
+  return vendorLower() === 'xiongmai';
+}
+
 function supportsAdvancedAudio() {
-  return isHikvision() || isDahua() || isSeetong();
+  return isHikvision() || isDahua() || isSeetong() || isTVT() || isXiongmai();
+}
+
+function supportsDeterrence() {
+  return isDahua() || isTVT() || isXiongmai();
+}
+
+function isAuthorityDeniedErr(err) {
+  const m = String(err?.message || err || '').toLowerCase();
+  return (
+    m.includes('lacks required privileges') ||
+    m.includes('authority') ||
+    m.includes('forbidden') ||
+    m.includes('403') ||
+    m.includes('ret=107') ||
+    m.includes('không đủ quyền')
+  );
 }
 
 function clampInt(v, min, max, fallback = min) {
@@ -201,6 +228,10 @@ function renderDeterrenceCard(tile, data) {
         <button type="button" class="btn btn-sm btn-ghost" id="det-speaker-toggle" data-testid="det-speaker-toggle" disabled>Không khả dụng</button>
       </div>`;
 
+  const detVendorLabel = isTVT()
+    ? 'TVT / Secuvision'
+    : (isXiongmai() ? 'Xiongmai / XMEye' : 'Dahua/KBVision/Imou');
+
   host.innerHTML = `
     <section class="pf-group" data-testid="dahua-deterrence-card">
       <header class="pf-group-head">
@@ -210,7 +241,7 @@ function renderDeterrenceCard(tile, data) {
       <div class="pf-group-body">
         ${lightRow}
         ${speakerRow}
-        <p class="muted pf-row pf-row-wide" style="font-size:0.78rem">Kích hoạt tức thời đèn chớp hoặc loa hú cảnh báo trên các dòng camera Dahua/KBVision/Imou có hỗ trợ phần cứng răn đe chủ động.</p>
+        <p class="muted pf-row pf-row-wide" style="font-size:0.78rem">Kích hoạt tức thời đèn chớp hoặc loa hú cảnh báo trên các dòng camera ${escapeHtml(detVendorLabel)} có hỗ trợ phần cứng răn đe chủ động.</p>
       </div>
       <div class="ivms-card-foot">
         <button type="button" class="btn btn-ghost btn-sm" id="ce-det-refresh">Đọc lại trạng thái</button>
@@ -226,7 +257,7 @@ function renderDeterrenceCard(tile, data) {
 }
 
 async function refreshDeterrence(tile) {
-  if (!ctx || ctx.tile !== tile || !isDahua()) return;
+  if (!ctx || ctx.tile !== tile || !supportsDeterrence()) return;
   try {
     const res = await api.get('api/deterrence', {
       id: tile.camId,
@@ -286,8 +317,10 @@ function renderAdvancedAudio(tile, data, detData = null) {
   if (!body) return;
 
   const seetong = isSeetong() || String(data.vendor || '').toLowerCase() === 'seetong';
-  const dahua = !seetong && (isDahua() || String(data.vendor || '').toLowerCase() === 'dahua');
-  const hik = !dahua && !seetong && isHikvision();
+  const tvt = !seetong && (isTVT() || String(data.vendor || '').toLowerCase() === 'tvt');
+  const xiongmai = !seetong && !tvt && (isXiongmai() || String(data.vendor || '').toLowerCase() === 'xiongmai');
+  const dahua = !seetong && !tvt && !xiongmai && (isDahua() || String(data.vendor || '').toLowerCase() === 'dahua');
+  const hik = !dahua && !seetong && !tvt && !xiongmai && isHikvision();
 
   const resolvedNoise = data.noiseReduction !== undefined ? !!data.noiseReduction : !!data.noiseFilter;
   const resolvedInputType = data.inputType
@@ -296,11 +329,17 @@ function renderAdvancedAudio(tile, data, detData = null) {
   const hasAnomalyFields = data.audioDetectEnabled !== undefined || data.anomalyDetect !== undefined || data.anomalySensitive !== undefined;
   const hasAnomalySection = dahua && data.audioDetectSupported !== false && (data.audioDetectSupported === true || hasAnomalyFields);
   const sampleRate = clampInt(data.sampleRate, 8000, 48000, 8000);
-  const showSubAudio = !seetong || data.subAudioSupported === true || data.subAudioEnabled === true || Boolean(data.subAudioCodec);
-  const showMicInput = !seetong || data.micInputSupported === true || Boolean(data.inputType);
+  const showSubAudio = seetong
+    ? (data.subAudioSupported === true || data.subAudioEnabled === true || Boolean(data.subAudioCodec))
+    : data.subAudioSupported !== false;
+  const showMicInput = (seetong || tvt || xiongmai)
+    ? (data.micInputSupported === true || Boolean(data.inputType))
+    : data.micInputSupported !== false;
   const showNoiseFilter = (data.noiseFilterSupported === false || data.noiseReductionSupported === false)
     ? false
-    : (!seetong || data.noiseFilterSupported === true || data.noiseReduction !== undefined);
+    : ((seetong || tvt || xiongmai)
+      ? (data.noiseFilterSupported === true || data.noiseReduction !== undefined || data.noiseFilter === true)
+      : true);
   const showSpeaker = data.hasPlay !== false && data.speakerSupported !== false;
   const defaultCodecs = seetong ? ['G.711'] : DEFAULT_AUDIO_CODECS;
 
@@ -308,6 +347,8 @@ function renderAdvancedAudio(tile, data, detData = null) {
     dahua,
     hik,
     seetong,
+    tvt,
+    xiongmai,
     sampleRate,
     showSubAudio,
     showMicInput,
@@ -340,7 +381,7 @@ function renderAdvancedAudio(tile, data, detData = null) {
 
   const micInputFieldHtml = !showMicInput
     ? ''
-    : (dahua
+    : ((dahua || Boolean(data.inputType))
       ? `<div class="field field-sm pf-row">
           <label for="aud-input-type">Ngõ vào âm thanh (Input)</label>
           <select id="aud-input-type" data-testid="aud-input-type">
@@ -592,25 +633,23 @@ function collectAudioDelta() {
     if (speakerVolume !== audioState.speakerVolume) delta.speakerVolume = speakerVolume;
   }
 
-  if (audioState.dahua) {
-    if ($('aud-input-type')) {
-      const inputType = $('aud-input-type').value || audioState.inputType;
-      if (inputType !== audioState.inputType) {
-        delta.inputType = inputType;
-        delta.micInputType = inputType.toLowerCase() === 'linein' ? 1 : 0;
-      }
-    }
-    if (audioState.hasAnomalySection) {
-      const audioDetectEnabled = !!$('aud-detect-enable')?.checked;
-      const anomalyDetect = !!$('aud-anomaly-detect')?.checked;
-      const anomalySensitive = clampInt($('aud-anomaly-sens')?.value, 0, 100, audioState.anomalySensitive);
-      if (audioDetectEnabled !== audioState.audioDetectEnabled) delta.audioDetectEnabled = audioDetectEnabled;
-      if (anomalyDetect !== audioState.anomalyDetect) delta.anomalyDetect = anomalyDetect;
-      if (anomalySensitive !== audioState.anomalySensitive) delta.anomalySensitive = anomalySensitive;
+  if ($('aud-input-type')) {
+    const inputType = $('aud-input-type').value || audioState.inputType;
+    if (inputType !== audioState.inputType) {
+      delta.inputType = inputType;
+      delta.micInputType = inputType.toLowerCase() === 'linein' ? 1 : 0;
     }
   } else if ($('aud-mic-input')) {
     const micInputType = clampInt($('aud-mic-input').value, 0, 255, audioState.micInputType);
     if (micInputType !== audioState.micInputType) delta.micInputType = micInputType;
+  }
+  if (audioState.dahua && audioState.hasAnomalySection) {
+    const audioDetectEnabled = !!$('aud-detect-enable')?.checked;
+    const anomalyDetect = !!$('aud-anomaly-detect')?.checked;
+    const anomalySensitive = clampInt($('aud-anomaly-sens')?.value, 0, 100, audioState.anomalySensitive);
+    if (audioDetectEnabled !== audioState.audioDetectEnabled) delta.audioDetectEnabled = audioDetectEnabled;
+    if (anomalyDetect !== audioState.anomalyDetect) delta.anomalyDetect = anomalyDetect;
+    if (anomalySensitive !== audioState.anomalySensitive) delta.anomalySensitive = anomalySensitive;
   }
 
   const talkEl = $('aud-talk-codec');
@@ -738,7 +777,7 @@ export async function load(tile) {
         timeoutSeconds: store.timeoutSec(),
       };
       const reqs = [api.get('api/audio', params)];
-      if (isDahua()) reqs.push(api.get('api/deterrence', params));
+      if (supportsDeterrence()) reqs.push(api.get('api/deterrence', params));
       const [audRes, detRes] = await Promise.allSettled(reqs);
       if (!ctx || ctx.tile !== tile) return;
 
@@ -748,10 +787,16 @@ export async function load(tile) {
 
       if (audRes.status === 'fulfilled' && audRes.value && typeof audRes.value === 'object' && audRes.value.supported !== false) {
         const v = audRes.value;
-        if (v.vendor === 'hikvision' || v.vendor === 'dahua' || v.vendor === 'seetong' || 'mainAudioEnabled' in v || 'micVolume' in v) {
+        if (v.vendor === 'hikvision' || v.vendor === 'dahua' || v.vendor === 'seetong' || v.vendor === 'tvt' || v.vendor === 'xiongmai' || 'mainAudioEnabled' in v || 'micVolume' in v) {
           renderAdvancedAudio(tile, v, detData);
           return;
         }
+      }
+
+      if ((isTVT() || isXiongmai()) && audRes.status === 'rejected' && isAuthorityDeniedErr(audRes.reason)) {
+        body.innerHTML = `<div class="ivms-warn-banner" data-testid="audio-authority-notice"><span aria-hidden="true">🔒</span><div><b>Âm thanh (Audio):</b> Tài khoản hiện tại không đủ quyền XML quản trị cho mục này.</div></div><div id="ce-aud-deterrence-host" class="section-gap"></div>`;
+        if (detData) renderDeterrenceCard(tile, detData);
+        return;
       }
 
       if (isSeetong() && (audRes.status === 'rejected' || audRes.value?.supported === false)) {
