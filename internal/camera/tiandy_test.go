@@ -1517,3 +1517,114 @@ func TestTiandyFixedNonPTZPresetsCalm501AndVideoCodecsDedup(t *testing.T) {
 		}
 	}
 }
+
+func TestTiandySetOSDConfigSkipsUnchangedLogoAndToleratesBadXmlFormat(t *testing.T) {
+	// Reproduces the exact live 77.88.205.80 (10.1.1.219 TC-C130N FW NVSS_V26.2)
+	// bug: camera declares <bLogo>false</bLogo>, GET /Logo returns <enable>false</enable>,
+	// and PUT /Logo returns HTTP 200 statusCode=5 Invalid XML Format / badXmlFormat.
+	var (
+		mu          sync.Mutex
+		channelName = "Original"
+		logoPuts    int
+		osdPuts     int
+		logoCur     = false
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/CGI/Device/AllCapabilities/AllCapabilities":
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><AllCapabilities><oAVideo><bLogo>false</bLogo></oAVideo></AllCapabilities>`)
+		case "/CGI/System/Video/inputs/channels/1/overlays/type/1":
+			if r.Method == http.MethodGet {
+				_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><VideoOverlay><channelNameOverlay><enabled>true</enabled><positionX>16</positionX><positionY>16</positionY><channelName>%s</channelName></channelNameOverlay><DateTimeOverlay><enabled>true</enabled><positionX>0</positionX><positionY>7</positionY><dateStyle>YYYY/MM/DD</dateStyle><timeStyle>24hour</timeStyle><displayWeek>false</displayWeek></DateTimeOverlay><TextOverlayList/></VideoOverlay>`, channelName)
+				return
+			}
+			osdPuts++
+			b, _ := io.ReadAll(r.Body)
+			if v := extractTag(string(b), "channelName"); v != "" {
+				channelName = v
+			}
+			_, _ = io.WriteString(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+		case "/CGI/System/Video/inputs/channels/1/Logo":
+			if r.Method == http.MethodGet {
+				_, _ = fmt.Fprintf(w, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<TextOverlayLogo>\r\n<channelID>1</channelID>\r\n<enable>%t</enable>\r\n<LogoPosition>\r\n<LeftUpX>0</LeftUpX>\r\n<LeftUpY>0</LeftUpY>\r\n</LogoPosition>\r\n</TextOverlayLogo>\r\n", logoCur)
+				return
+			}
+			logoPuts++
+			_, _ = io.WriteString(w, `<ResponseStatus><statusCode>5</statusCode><statusString>Invalid XML Format</statusString><subStatusCode>badXmlFormat</subStatusCode></ResponseStatus>`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	h, pStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	port, _ := strconv.Atoi(pStr)
+	dev := config.Device{
+		ID:       "tiandy-580-logo",
+		Name:     "TC-C130N-219",
+		Vendor:   config.VendorTiandy,
+		Host:     h,
+		Port:     port,
+		Username: tiandyTestUser,
+	}
+	setDeviceTestCred(&dev, tiandyTestFixtureCred)
+
+	rawCam, err := openTiandyAdapter(context.Background(), dev, 5*time.Second)
+	if err != nil {
+		t.Fatalf("openTiandyAdapter: %v", err)
+	}
+	defer rawCam.Close()
+	cam := rawCam.(*tiandyAdapter)
+	ctx := context.Background()
+
+	// 1. GetOSDConfig honors <bLogo>false</bLogo> -> LogoOverlay.Supported=false.
+	cfg0, err := cam.GetOSDConfig(ctx, 0)
+	if err != nil {
+		t.Fatalf("GetOSDConfig: %v", err)
+	}
+	if cfg0.LogoOverlay.Supported {
+		t.Fatalf("expected LogoOverlay.Supported=false when AllCapabilities has <bLogo>false</bLogo>")
+	}
+
+	// 2. Saving OSD with unchanged logoOverlayEnabled=false MUST NOT call PUT /Logo at all!
+	newName := "Table-01"
+	logoOff := false
+	cfg1, err := cam.SetOSDConfig(ctx, 0, OSDConfigUpdate{
+		ChannelName:        &newName,
+		LogoOverlayEnabled: &logoOff,
+	})
+	if err != nil {
+		t.Fatalf("SetOSDConfig with unchanged logoOff failed: %v", err)
+	}
+	if cfg1.ChannelName != "Table-01" {
+		t.Fatalf("ChannelName = %q, want Table-01", cfg1.ChannelName)
+	}
+	mu.Lock()
+	if logoPuts != 0 || osdPuts != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 0 PUT /Logo and 1 PUT /overlays, got logoPuts=%d osdPuts=%d", logoPuts, osdPuts)
+	}
+	// 3. Even if camera reports logoCur=true or caller toggles logo while PUT /Logo returns
+	// HTTP 200 statusCode=5 badXmlFormat, OSD save MUST complete gracefully without aborting!
+	logoCur = true
+	mu.Unlock()
+
+	newName2 := "Table-02"
+	cfg2, err := cam.SetOSDConfig(ctx, 0, OSDConfigUpdate{
+		ChannelName:        &newName2,
+		LogoOverlayEnabled: &logoOff,
+	})
+	if err != nil {
+		t.Fatalf("SetOSDConfig must tolerate badXmlFormat on PUT /Logo when disabling/unconfigured: %v", err)
+	}
+	if cfg2.ChannelName != "Table-02" {
+		t.Fatalf("ChannelName = %q, want Table-02", cfg2.ChannelName)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if logoPuts != 1 || osdPuts != 2 {
+		t.Fatalf("expected 1 PUT /Logo (gracefully ignored) and 2 PUT /overlays, got logoPuts=%d osdPuts=%d", logoPuts, osdPuts)
+	}
+}

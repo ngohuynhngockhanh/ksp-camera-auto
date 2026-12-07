@@ -640,15 +640,23 @@ func (t *tiandyAdapter) GetOSDConfig(ctx context.Context, channel int) (OSDConfi
 	if err != nil {
 		return OSDConfigInfo{}, wrapTiandyErr("GetVideoOverlay", err)
 	}
+	logoCapAllowed := true
+	if caps, cerr := t.client.GetAllCapabilities(ctx); cerr == nil {
+		if v, ok := caps.Bool("bLogo"); ok && !v {
+			logoCapAllowed = false
+		}
+	}
 	logoInfo := LogoOverlayInfo{Supported: false}
-	if logo, lerr := t.client.GetLogoOverlay(ctx, ch1); lerr == nil {
-		logoInfo = LogoOverlayInfo{
-			Supported: true,
-			Enabled:   logo.Enabled,
-			X:         logo.X,
-			Y:         logo.Y,
-			Width:     logo.Width,
-			Height:    logo.Height,
+	if logoCapAllowed {
+		if logo, lerr := t.client.GetLogoOverlay(ctx, ch1); lerr == nil {
+			logoInfo = LogoOverlayInfo{
+				Supported: true,
+				Enabled:   logo.Enabled,
+				X:         logo.X,
+				Y:         logo.Y,
+				Width:     logo.Width,
+				Height:    logo.Height,
+			}
 		}
 	}
 	hour12 := strings.Contains(strings.ToLower(ov.TimeStyle), "12")
@@ -752,10 +760,33 @@ func (t *tiandyAdapter) SetOSDConfig(ctx context.Context, channel int, req OSDCo
 	}
 
 	if req.LogoOverlayEnabled != nil {
-		logo, _ := t.client.GetLogoOverlay(ctx, ch1)
-		logo.Enabled = *req.LogoOverlayEnabled
-		if err := t.client.SetLogoOverlay(ctx, ch1, logo); err != nil {
-			return OSDConfigInfo{}, wrapTiandyErr("SetLogoOverlay", err)
+		wantLogo := *req.LogoOverlayEnabled
+		curLogo, lerr := t.client.GetLogoOverlay(ctx, ch1)
+		wasEnabled := lerr == nil && curLogo.Enabled
+		// Only call SetLogoOverlay when the requested logo state actually differs
+		// from the camera's current state (or when GET failed and caller explicitly
+		// requested enabling the logo).
+		needSetLogo := false
+		if lerr != nil {
+			needSetLogo = wantLogo
+		} else if curLogo.Enabled != wantLogo {
+			needSetLogo = true
+		}
+		if needSetLogo {
+			curLogo.Enabled = wantLogo
+			if err := t.client.SetLogoOverlay(ctx, ch1, curLogo); err != nil {
+				// On Tiandy IPCs without logo support (<bLogo>false</bLogo>, e.g. TC-C130N
+				// FW NVSS_V26.2) or when no logo bitmap is configured, PUT /Logo returns
+				// HTTP 200 statusCode=5 (badXmlFormat -> ErrUnsupported) or ErrInvalidParam.
+				// Treat gracefully when logo is disabled/unconfigured or alongside an OSD
+				// save rather than aborting the whole OSD update.
+				if (errors.Is(err, tiandy.ErrUnsupported) || errors.Is(err, tiandy.ErrInvalidParam)) &&
+					(!wantLogo || !wasEnabled || osdDirty) {
+					// Graceful no-op so text/datetime OSD save still succeeds.
+				} else {
+					return OSDConfigInfo{}, wrapTiandyErr("SetLogoOverlay", err)
+				}
+			}
 		}
 	}
 	return t.GetOSDConfig(ctx, channel)

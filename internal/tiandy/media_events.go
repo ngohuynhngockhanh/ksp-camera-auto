@@ -615,6 +615,8 @@ func (c *Client) SetVideoOverlay(ctx context.Context, ch1 int, ov VideoOverlay) 
 }
 
 // GetLogoOverlay reads /CGI/System/Video/inputs/channels/{ch1}/Logo.
+// Supports both live Tiandy NVSS_V26.1/V26.2 XML (<enable>, <LogoPosition><LeftUpX>/<LeftUpY>)
+// and alternate ISAPI-style XML (<enabled>, <positionX>/<positionY>).
 func (c *Client) GetLogoOverlay(ctx context.Context, ch1 int) (LogoOverlay, error) {
 	if ch1 <= 0 {
 		ch1 = 1
@@ -624,33 +626,74 @@ func (c *Client) GetLogoOverlay(ctx context.Context, ch1 int) (LogoOverlay, erro
 		return LogoOverlay{}, err
 	}
 	return LogoOverlay{
-		Enabled: parseBoolLoose(xmlField(data, "enabled")),
-		X:       parseIntLoose(xmlField(data, "positionX")),
-		Y:       parseIntLoose(xmlField(data, "positionY")),
+		Enabled: parseBoolLoose(firstNonEmpty(xmlField(data, "enable"), xmlField(data, "enabled"))),
+		X:       parseIntLoose(firstNonEmpty(xmlField(data, "LeftUpX"), xmlField(data, "positionX"))),
+		Y:       parseIntLoose(firstNonEmpty(xmlField(data, "LeftUpY"), xmlField(data, "positionY"))),
 		Width:   parseIntLoose(xmlField(data, "width")),
 		Height:  parseIntLoose(xmlField(data, "height")),
 		RawXML:  string(data),
 	}, nil
 }
 
-// SetLogoOverlay writes /CGI/System/Video/inputs/channels/{ch1}/Logo.
+func hasXMLTag(doc, tag string) bool {
+	re := regexp.MustCompile(`<` + regexp.QuoteMeta(tag) + `(?:\s|>|/)`)
+	return re.MatchString(doc)
+}
+
+// SetLogoOverlay writes /CGI/System/Video/inputs/channels/{ch1}/Logo using a
+// clean GET-modify-PUT workflow that preserves the camera's exact XML root,
+// namespace/attributes, and element naming (e.g. live V26.1/V26.2
+// <TextOverlayLogo><channelID>1</channelID><enable>...</enable><LogoPosition><LeftUpX>...</LeftUpX><LeftUpY>...</LeftUpY></LogoPosition></TextOverlayLogo>).
 func (c *Client) SetLogoOverlay(ctx context.Context, ch1 int, logo LogoOverlay) error {
 	if ch1 <= 0 {
 		ch1 = 1
 	}
-	var body string
-	if strings.TrimSpace(logo.RawXML) != "" {
-		body = xmlSetTag(logo.RawXML, "enabled", strconv.FormatBool(logo.Enabled))
-		if logo.X > 0 {
-			body = xmlSetTag(body, "positionX", strconv.Itoa(logo.X))
+	rawDoc := strings.TrimSpace(logo.RawXML)
+	fetchedCurrent := false
+	if rawDoc == "" {
+		if cur, err := c.GetLogoOverlay(ctx, ch1); err == nil && strings.TrimSpace(cur.RawXML) != "" {
+			rawDoc = cur.RawXML
+			fetchedCurrent = true
 		}
-		if logo.Y > 0 {
-			body = xmlSetTag(body, "positionY", strconv.Itoa(logo.Y))
+	}
+	var body string
+	if rawDoc != "" {
+		body = rawDoc
+		enStr := strconv.FormatBool(logo.Enabled)
+		switch {
+		case hasXMLTag(body, "enable"):
+			body = xmlSetTag(body, "enable", enStr)
+		case hasXMLTag(body, "enabled"):
+			body = xmlSetTag(body, "enabled", enStr)
+		}
+		if logo.X > 0 || (!fetchedCurrent && logo.X >= 0) {
+			xStr := strconv.Itoa(logo.X)
+			switch {
+			case hasXMLTag(body, "LeftUpX"):
+				body = xmlSetTag(body, "LeftUpX", xStr)
+			case hasXMLTag(body, "positionX"):
+				body = xmlSetTag(body, "positionX", xStr)
+			}
+		}
+		if logo.Y > 0 || (!fetchedCurrent && logo.Y >= 0) {
+			yStr := strconv.Itoa(logo.Y)
+			switch {
+			case hasXMLTag(body, "LeftUpY"):
+				body = xmlSetTag(body, "LeftUpY", yStr)
+			case hasXMLTag(body, "positionY"):
+				body = xmlSetTag(body, "positionY", yStr)
+			}
+		}
+		if logo.Width > 0 && hasXMLTag(body, "width") {
+			body = xmlSetTag(body, "width", strconv.Itoa(logo.Width))
+		}
+		if logo.Height > 0 && hasXMLTag(body, "height") {
+			body = xmlSetTag(body, "height", strconv.Itoa(logo.Height))
 		}
 	} else {
 		body = fmt.Sprintf(
-			`<?xml version="1.0" encoding="UTF-8"?><TextOverlayLogo><enabled>%t</enabled><positionX>%d</positionX><positionY>%d</positionY></TextOverlayLogo>`,
-			logo.Enabled, logo.X, logo.Y,
+			`<?xml version="1.0" encoding="UTF-8"?><TextOverlayLogo><channelID>%d</channelID><enable>%t</enable><LogoPosition><LeftUpX>%d</LeftUpX><LeftUpY>%d</LeftUpY></LogoPosition></TextOverlayLogo>`,
+			ch1, logo.Enabled, logo.X, logo.Y,
 		)
 	}
 	_, err := c.Do(ctx, http.MethodPut, fmt.Sprintf("/CGI/System/Video/inputs/channels/%d/Logo", ch1), stripOptMax([]byte(body)))

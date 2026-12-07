@@ -634,3 +634,101 @@ func TestGetAdminAccessesEmptyEnabledXML(t *testing.T) {
 		t.Errorf("items[3] = %+v, want DATA_PORT:0 enabled=false", items[3])
 	}
 }
+
+func TestLogoOverlayGetModifyPutPreservesV262XML(t *testing.T) {
+	// Emulates exact live Tiandy TC-C130N (FW NVSS_V26.2) /Logo XML using
+	// <channelID>, <enable>, and <LogoPosition><LeftUpX>/<LeftUpY> (plus namespace attr),
+	// rejecting legacy <enabled>/<positionX> with HTTP 200 statusCode=5 badXmlFormat.
+	var (
+		mu         sync.Mutex
+		getCount   int
+		putCount   int
+		lastPutXML string
+		curEnabled = false
+		curX       = 120
+		curY       = 45
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/CGI/System/Video/inputs/channels/1/Logo" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodGet {
+			getCount++
+			_, _ = fmt.Fprintf(w,
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<TextOverlayLogo version=\"2.0\" xmlns=\"http://www.isapi.org/ver20/XMLSchema\">\r\n<channelID>1</channelID>\r\n<enable>%t</enable>\r\n<LogoPosition>\r\n<LeftUpX max=\"10000\">%d</LeftUpX>\r\n<LeftUpY max=\"10000\">%d</LeftUpY>\r\n</LogoPosition>\r\n</TextOverlayLogo>\r\n",
+				curEnabled, curX, curY)
+			return
+		}
+		if r.Method == http.MethodPut {
+			putCount++
+			b, _ := io.ReadAll(r.Body)
+			lastPutXML = string(b)
+			if strings.Contains(lastPutXML, "<enabled>") || strings.Contains(lastPutXML, "<positionX>") || strings.Contains(lastPutXML, `max="`) {
+				_, _ = io.WriteString(w, `<ResponseStatus><statusCode>5</statusCode><statusString>Invalid XML Format</statusString><subStatusCode>badXmlFormat</subStatusCode></ResponseStatus>`)
+				return
+			}
+			if !strings.Contains(lastPutXML, "<channelID>1</channelID>") ||
+				!strings.Contains(lastPutXML, `xmlns="http://www.isapi.org/ver20/XMLSchema"`) ||
+				!strings.Contains(lastPutXML, "<LogoPosition>") {
+				_, _ = io.WriteString(w, `<ResponseStatus><statusCode>5</statusCode><statusString>Invalid XML Format</statusString><subStatusCode>badXmlFormat</subStatusCode></ResponseStatus>`)
+				return
+			}
+			curEnabled = xmlField(b, "enable") == "true"
+			curX = parseIntLoose(xmlField(b, "LeftUpX"))
+			curY = parseIntLoose(xmlField(b, "LeftUpY"))
+			_, _ = io.WriteString(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+		}
+	}))
+	defer srv.Close()
+
+	h, p := hostPortFromServer(t, srv)
+	cl := NewWithPort(h, p, testFixtureUser, testFixtureCred, 5*time.Second)
+	defer cl.Close()
+	ctx := context.Background()
+
+	// 1. GetLogoOverlay parses <enable>, <LeftUpX>, <LeftUpY>.
+	got, err := cl.GetLogoOverlay(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetLogoOverlay: %v", err)
+	}
+	if got.Enabled || got.X != 120 || got.Y != 45 {
+		t.Fatalf("GetLogoOverlay = %+v, want Enabled=false X=120 Y=45", got)
+	}
+
+	// 2. SetLogoOverlay WITHOUT RawXML performs GET-modify-PUT, preserves exact root/namespace/LeftUpX/Y, strips max="...".
+	if err := cl.SetLogoOverlay(ctx, 1, LogoOverlay{Enabled: true}); err != nil {
+		t.Fatalf("SetLogoOverlay (auto GET-modify-PUT): %v", err)
+	}
+	got2, err := cl.GetLogoOverlay(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetLogoOverlay after enable: %v", err)
+	}
+	if !got2.Enabled || got2.X != 120 || got2.Y != 45 {
+		t.Fatalf("after auto GET-modify-PUT = %+v, want Enabled=true X=120 Y=45", got2)
+	}
+
+	// 3. SetLogoOverlay WITH RawXML updates <enable> and <LeftUpX>/<LeftUpY> cleanly.
+	got2.Enabled = false
+	got2.X = 240
+	got2.Y = 80
+	if err := cl.SetLogoOverlay(ctx, 1, got2); err != nil {
+		t.Fatalf("SetLogoOverlay (with RawXML): %v", err)
+	}
+	got3, err := cl.GetLogoOverlay(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetLogoOverlay after disable+move: %v", err)
+	}
+	if got3.Enabled || got3.X != 240 || got3.Y != 80 {
+		t.Fatalf("after explicit RawXML PUT = %+v, want Enabled=false X=240 Y=80", got3)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if putCount != 2 || getCount < 3 {
+		t.Fatalf("expected getCount>=3 putCount=2, got get=%d put=%d lastPut=%s", getCount, putCount, lastPutXML)
+	}
+}
