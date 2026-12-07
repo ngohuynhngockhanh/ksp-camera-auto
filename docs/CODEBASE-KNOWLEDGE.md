@@ -1,25 +1,26 @@
-# KSP Camera Auto - Codebase Knowledge (verified 2026-08-24)
+# KSP Camera Auto - Codebase Knowledge (verified 2026-12-07)
 
 Tai lieu nay la ban do hien tai cua repo, duoc doi chieu tu source code va cac
 test/fixture dang co. Khi tai lieu cu mau thuan voi code, uu tien code thuc te.
-Chi tiet protocol DaHua/Hikvision va gotcha live van nam trong
-`GEMINI.md`, `docs/PROTOCOL-DAHUA.md`, `docs/PROTOCOL-HIKVISION.md` va
-`docs/GOTCHAS.md`.
+Chi tiet protocol va API cua tung hang nam trong `GEMINI.md`, `docs/GOTCHAS.md`,
+cac tai lieu protocol (`docs/PROTOCOL-{HIKVISION,DAHUA,SEETONG,XIONGMAI,TVT,RAYSHARP}.md`),
+va 5 tai lieu API cau hinh day du (`docs/EZVIZ-IVMS-CONFIG-API.md`,
+`docs/SMARTPSS-DVRIP-API.md`, `docs/SEETONG-CONFIG-API.md`,
+`docs/XMEYE-CONFIG-API.md`, `docs/TVT-NVMS-API.md`).
 
 ## 1. What This Repo Is
 
-`ksp-camera-auto` (`kspcam`) la mot binary Go phuc vu web UI va API de:
+`ksp-camera-auto` (`kspcam`) la mot binary Go tinh (`CGO_ENABLED=0`) phuc vu web UI va API de:
 
-- quan ly inventory camera/NVR;
+- quan ly inventory camera/NVR da hang (**Hikvision / EZVIZ**, **Dahua / KBVision / Imou**, **Seetong / Topsee**, **Xiongmai / XMEye**, **TVT / Secuvision**, **Tiandy**, **Raysharp**);
 - probe va cau hinh hang loat camera theo tung thiet bi, tuan tu;
-- xem snapshot/live, recording search va playback/export;
-- discovery trong LAN va import monitor tu Shinobi;
+- cau hinh chuyen sau pure-Go (Picture/ISP, Audio, Active Deterrence, OSD/Watermark/Logo, Privacy Mask 4 vung, Motion + SMD/AI, System Exceptions, Cloud P2P, Ports/UPnP/MTU, Security, Time/NTP/DST, Auto-Reboot, Record Schedule, Storage/Format/S.M.A.R.T., PTZ Presets, NVR Channels CRUD/Discover, Audit Logs, Users/Sessions, Safe Config Backup/Restore);
+- xem snapshot/live, recording search va playback/export (bao gom NVR Bridge CMAF-HLS);
+- discovery trong LAN (ONVIF, Dahua DHDiscover, Hik SADP, Seetong UDP `3001`, Xiongmai UDP `34569`, nmap) va import monitor tu Shinobi;
 - quan ly monitor Shinobi bang REST;
-- expose 31 MCP tools qua Stdio va HTTP/SSE.
+- expose **88/89 MCP tools** (core + picture + 30 shared iVMS/SmartPSS + 14 NVR superpowers + Shinobi + RedBida) qua Stdio va HTTP/SSE.
 
-Binary mac dinh duoc build voi `CGO_ENABLED=0`, web assets duoc nhung qua
-`web/embed.go`. Build `hiksdk` la ngoai le, dung cgo va HCNetSDK cho Hikvision
-chi mo cong 8000.
+Binary mac dinh duoc build hoan toan pure-Go voi `CGO_ENABLED=0` (khong can C SDK ke ca Hikvision/EZVIZ cong `8000` nho `internal/hik8000`), web assets duoc nhung qua `web/embed.go` (`33` bai Help Center). Build `-tags hiksdk` chi con la tuy chon legacy.
 
 ## 2. Runtime Map
 
@@ -54,22 +55,30 @@ but currently have no Go source and are not part of `go test ./...`.
 | Package | Responsibility | Main seam |
 |---|---|---|
 | `internal/config` | YAML defaults, inventory persistence, AES-GCM password encryption | `Config`, `Inventory`, `Device` |
-| `internal/camera` | Vendor-neutral control surface and capability interfaces | `Camera`, `Profile`, `Open` |
+| `internal/camera` | Vendor-neutral control surface, 12 shared iVMS/SmartPSS + 11 NVR superpower interfaces | `Camera`, `Profile`, `Open`, `camera_ivms_types.go` |
 | `internal/bulk` | Sequential bulk execution and credential testing | `Apply`, progress events |
-| `internal/server` | HTTP routes, auth, SSE, playback, NVR health/watchdog | `Server.Handler()` |
-| `internal/dahua` | DVRIP login/framing, configManager, media and device controls | pure Go TCP/HTTP/RTSP |
-| `internal/isapi` | Hikvision-compatible XML API and Digest transport | `Transport`, `Client` |
+| `internal/server` | HTTP routes, auth, SSE, playback, NVR bridge/health/watchdog, Anti-A, Traffic | `Server.Handler()`, `api_ivms_*.go`, `api_smartpss.go` |
+| `internal/dahua` | Pure-Go DVRIP (`:37777`/`:8888`) SmartPSS suite: zero-`:80` Time/Picture/Snapshot, S.M.A.R.T., NVR CRUD, Logs, Users, Multi-frame Config Backup | pure Go TCP/HTTP/RTSP |
+| `internal/hik8000` | Pure-Go Hikvision / EZVIZ TCP `:8000` binary protocol (`CCDParamCfg`, iVMS-4200 22 configs, disk format `0x00030C00/01`, playback, pre-2000 stub filter) | pure Go TCP `:8000` |
+| `internal/isapi` | Hikvision-compatible XML API and Digest transport (incl. `FormatHDD` & `/ISAPI/Image`) | `Transport`, `Client` |
 | `internal/hik` | Adapter over `isapi` | HTTP or SDK-backed client |
-| `internal/hiksdk` | Optional HCNetSDK cgo transport | build tag `hiksdk` |
+| `internal/hiksdk` | Optional legacy HCNetSDK cgo transport | build tag `hiksdk` |
+| `internal/seetong` | Pure-Go Seetong / Topsee (`TpseeCAM`) TCP `:8091` XML (`58 91 58 51`), UDP `:3001` discovery, RTSP `/mpeg4`/`/mpeg4cif` MD5 | pure Go TCP `:8091` / UDP `:3001` |
+| `internal/xiongmai` | Pure-Go Xiongmai / XMEye dual-transport Sofia TCP `:34567` + HTTP CGI `:80`, UDP `:34569` discovery, NVR/IPC config suite | pure Go TCP `:34567` / HTTP `:80` |
+| `internal/tvt` | Pure-Go TVT Digital / Secuvision (`NVMS-9000`) dual-plane HTTP XML + WebSocket config backup + ONVIF 19.6 (with Ch16/Ch04 last-channel fix) | pure Go HTTP/WS/ONVIF |
+| `internal/raysharp` | Raysharp / Advantech NVR & AI IP Camera HTTP JSON API V1.0 | pure Go HTTP |
 | `internal/tiandy` | Tiandy RTSP media + session-auth ISAPI config plane | pure Go |
-| `internal/discovery` | ONVIF, Dahua DHDiscover, Hik SADP, nmap scan | `Scan`, `ScanSubnet` |
-| `internal/importer` | Shinobi monitor JSON to inventory devices | `ParseShinobi` |
-| `internal/shinobi` | Shinobi REST CRUD and manual two-way sync | `Client`, `SyncReport` |
-| `internal/mcp` | JSON-RPC 2.0 / MCP registry, Stdio, HTTP/SSE | `Server`, `Registry` |
-| `internal/nvrhealth` | Recording/storage/time health classification | report/status model |
+| `internal/discovery` | ONVIF, Dahua DHDiscover, Hik SADP, Seetong UDP `3001`, Xiongmai UDP `34569`, nmap scan | `Scan`, `ScanSubnet` |
+| `internal/importer` | Shinobi monitor JSON to inventory devices (auto-detects Dahua, Hikvision, Seetong `/mpeg4`, Xiongmai, TVT, Tiandy, Raysharp) | `ParseShinobi` |
+| `internal/shinobi` | Shinobi REST CRUD and manual two-way sync (`acodec="no"` G.711 guard) | `Client`, `SyncReport` |
+| `internal/mcp` | JSON-RPC 2.0 / MCP registry (**88/89 tools**), Stdio, HTTP/SSE | `Server`, `tools_ivms*.go`, `tools_smartpss.go` |
+| `internal/redbida` | MQTT / Node-RED catalog & onboarding preset bridge | pure Go MQTT |
+| `internal/traffic` | On-demand AF_PACKET raw socket `iftop`-style live bandwidth monitor (`0%` idle CPU) | pure Go |
+| `internal/bidahub` | Analytics edge agent & hub ingest/realtime aggregation | pure Go |
+| `internal/nvrhealth` | Recording/storage/time & HDD S.M.A.R.T. thermal health classification | report/status model |
 | `internal/mediaexport` | Parallel RTSP chunk fetch + ffmpeg MP4/MKV remux | `FastMP4Range`, `FastNativeRange` |
-| `web/static` | SPA HTML/CSS/JS, help bundle, timeline and QR assets | embedded by `web/embed.go` |
-| `tools/docgen` | Build/check `web/static/help/help-index.json` | `make docs`, `make docs-check` |
+| `web/static` | SPA HTML/CSS/JS, 33-article help bundle, timeline and QR assets | embedded by `web/embed.go` |
+| `tools/docgen` | Build/check `web/static/help/help-index.json` | `go run ./tools/docgen -check` |
 
 ## 4. Data and Persistence
 
@@ -107,31 +116,35 @@ Capability interfaces keep risky or vendor-specific operations out of the base
 interface: FPS, serial, picture, network/Wi-Fi, reboot, storage, remote-device
 listing, auto-reboot, device time, NVR health, recording, and PTZ.
 
-### Dahua / KBVision
+### Dahua / KBVision / Imou (`docs/PROTOCOL-DAHUA.md`, `docs/SMARTPSS-DVRIP-API.md`)
 
-- DVRIP over TCP 37777, with automatic retry on 8888 and persisted fallback;
-- 32-byte binary framing, two-step challenge/login, `configManager` JSON-RPC;
-- encode, smart codec, AAC, GOP/FPS/bitrate, OSD, channel name, picture,
-  network/Wi-Fi, storage, reboot, PTZ, recordings and playback;
-- snapshot path prefers RTSP+ffmpeg in current implementation; HTTP CGI is a
-  fallback/legacy path and may be unreachable behind NAT.
+- Pure-Go DVRIP over TCP `37777` (automatic retry on `8888` KBVision fallback, STARTTLS capable) with **Zero-`:80` hardening** (`global.getCurrentTime`/`NTP`/`Locales`, `devVideoInput.getCapsEx`, multi-channel DVRIP snapshot + dynamic `Web.Port`/`RTSP.Port`);
+- Full SmartPSS suite implementing all 12 shared `camera_ivms_types.go` + 11 NVR superpower interfaces: HDD S.M.A.R.T. (`params.device`/`params.values`, `<55°C`/`55–59°C`/`>=60°C`), Telemetry, SMD 4.0, Active Deterrence, Imou SmartTrack/LensMask, PTZ Presets `1..300`, NVR Channels CRUD/Discover, Audit Logs (`StartTime`/`BeginTime`), Users/Sessions/Kick, and multi-frame binary `configManager.exportPackConfig` + `restoreExcept`.
 
-### Hikvision
+### Hikvision / EZVIZ (`docs/PROTOCOL-HIKVISION.md`, `docs/EZVIZ-IVMS-CONFIG-API.md`)
 
-- default adapter uses ISAPI HTTP(S) with RFC 2617 Digest;
-- XML GET/modify/PUT is shared by encode, smart codec, AAC, GOP/bitrate,
-  network, channel names, overlays, storage, reboot and playback/search;
-- channel IDs follow `channel*100 + stream + 1` (`101`, `102`, `201`, ...);
-- `-tags hiksdk` swaps the transport to HCNetSDK `NET_DVR_STDXMLConfig` over
-  port 8000 while reusing the same XML logic.
+- Pure-Go TCP `8000` (`internal/hik8000`) AND HTTP(S) ISAPI (`internal/isapi` + `internal/hik`);
+- Full iVMS-4200 suite over pure-Go `:8000`: `CCDParamCfg` Picture/Color + 180° flip, Storage Format (`0x00030C00`/`0x00030C01` + ISAPI `FormatHDD`), pre-2000 stub filter, Record Schedule/Quota/WorkState, Audio, OSD/Logo, 4-zone Privacy Mask, 22×18 Motion, 5 Exceptions, EZVIZ Cloud (`verifCode` never exposed), Ports/UPnP/NAT, Security, DST, PTZ Presets `1..32`, Capabilities;
+- `-tags hiksdk` remains optional legacy Cgo fallback only.
 
-### Tiandy
+### Seetong / Topsee (`docs/PROTOCOL-SEETONG.md`, `docs/SEETONG-CONFIG-API.md`)
 
-- RTSP `:554` is the media/playback plane;
-- ISAPI-compatible config is on `:8081` with Tiandy CGI session auth, wrapped as
-  an `isapi.Transport`;
-- playback uses shared media export; native `.dav` and some Wi-Fi operations
-  remain unsupported.
+- Pure-Go TCP `8091` (`58 91 58 51` framed XML, skips unsolicited `ALARM_REPORT_MESSAGE` frames), UDP `3001` broadcast discovery, RTSP `/mpeg4`/`/mpeg4cif` MD5 query auth, Shinobi `acodec="no"` G.711 guard;
+- Live-verified across `TR38Y22` (Novatek) and `TR38Y51` (HiSilicon): Video Encode (`H264`/`H265`/`H265+` + `CapList`/`CapListV2`), Picture/ISP, Audio G.711, OSD hex title, flat `<Mask>` 4-zone Privacy Mask, Motion (`4×3`/`22×18`), P2P Cloud, Ports/MTU, Time (`TimeZone=720+offset`, `CTRL 1048` split clock), Auto-Reboot, PTZ, and `NO_LOCAL_STOARGE` handling.
+
+### Xiongmai / XMEye (`docs/PROTOCOL-XIONGMAI.md`, `docs/XMEYE-CONFIG-API.md`)
+
+- Dual-transport pure-Go Sofia TCP `34567` (`MD5_8`) + HTTP CGI `:80` (`RSA-1024 + AES-128-CBC`) + UDP `34569` broadcast discovery (`SO_REUSEADDR` bind);
+- Full NVR & IPC suite: `Ret=607` (`ErrUnsupported`) & post-login `Ret=107` (`ErrAuthorityDenied`) mapping, Picture (`VideoColor` + IPC `Camera.Param`), Record Schedule, Storage `DirverType`/WorkMode/Format, honest `smartSupported: false` Disk Health, Audio & WhiteLight Deterrence, OSD + `0..8192` Privacy Mask, `16×12`/`22×18` Motion, IPC/NVR SMD, 5 Exceptions (`Alarm.NetIPConflict`), `NetWork.Upnp`, XMEye P2P (`Conneted`/`Connected`), `System.TimeZone.timeMin`, `AutoMaintain`, PTZ Presets `1..255`, NVR Channels CRUD (`RemoteDeviceV3`+`ChnStatus`), `OPLogQuery`, Users/Groups (`authorityLimited`), Config Backup (`1542` + sanitized JSON fallback), `OPDefaultConfig` Safe Restore.
+
+### TVT Digital / Secuvision (`docs/PROTOCOL-TVT.md`, `docs/TVT-NVMS-API.md`)
+
+- Dual-Plane pure-Go HTTP `:80`: **Plane 1** NVMS-9000 XML (`307/325` actions, nonce+SHA512 `<auth>`, AES-ECB IPC creds, opaque string GUID `@id`, dual `<watermark>`/`<waterMark>`, S.M.A.R.T., PoE Power, LAN Discover/CRUD, Audit Logs, Users/Online, WebSocket `/requestWebsocketConnection` binary backup, `restoreDefaults`) + **Plane 2** ONVIF 19.6 (12 services + off-by-one last-channel `Ch16`/`Ch04` rescue via direct `/onvif/snapshot?<ch1>_<stream>` & `Media2.GetOSDs`, graceful `403 ErrAuthorityDenied` on XML-only features when authenticated with an ONVIF-only account).
+
+### Tiandy & Raysharp
+
+- **Tiandy**: RTSP `:554` media/playback + `:8081` session-auth ISAPI config plane.
+- **Raysharp**: HTTP JSON API V1.0 (`docs/PROTOCOL-RAYSHARP.md`) with AI event workspace.
 
 ## 6. HTTP Surface
 
@@ -173,26 +186,11 @@ Transports:
 - HTTP stateless `POST /mcp`;
 - HTTP SSE `GET /mcp` plus `POST /mcp/messages?sessionId=...`.
 
-The registry currently exposes 31 tools:
-
-```text
-kspcam_list_cameras             kspcam_upsert_camera
-kspcam_delete_camera            kspcam_probe_camera
-kspcam_apply_profile            kspcam_set_channel_name
-kspcam_set_osd                  kspcam_reboot_camera
-kspcam_change_password          kspcam_scan_lan
-kspcam_try_password             kspcam_wifi_scan
-kspcam_get_network              kspcam_get_nvr_health
-kspcam_get_recordings           kspcam_get_snapshot
-shinobi_list_monitors           shinobi_add_monitor
-shinobi_edit_monitor            shinobi_delete_monitor
-shinobi_sync_to_shinobi         shinobi_sync_from_shinobi
-shinobi_sync_inventory          shinobi_change_monitor_state
-shinobi_get_videos              redbida_list_catalog
-redbida_get_keys                redbida_set_keys
-redbida_apply_onboarding_preset redbida_trigger_go2rtc
-redbida_get_time_status
-```
+The registry currently exposes **88 core tools** (`89` when optional live runtime extensions are active):
+- Core / inventory / discovery / picture (`17`): `kspcam_list_cameras`, `kspcam_upsert_camera`, `kspcam_delete_camera`, `kspcam_probe_camera`, `kspcam_apply_profile`, `kspcam_set_channel_name`, `kspcam_set_osd`, `kspcam_reboot_camera`, `kspcam_change_password`, `kspcam_scan_lan`, `kspcam_try_password`, `kspcam_wifi_scan`, `kspcam_get_network`, `kspcam_get_nvr_health`, `kspcam_get_recordings`, `kspcam_get_snapshot`, `kspcam_get_picture`, `kspcam_set_picture` (see `internal/mcp/tools_*.go`).
+- Shared iVMS-4200 / SmartPSS config tools (`30`, working across Hikvision/EZVIZ, Dahua/KBVision/Imou, Seetong, Xiongmai, and TVT via capability interfaces): record schedule, storage property/mode, audio, OSD config, privacy mask, motion, exceptions, cloud P2P, network advanced, security, zone/DST, PTZ presets, capabilities.
+- SmartPSS / NVR superpower tools (`14`, working across Dahua, Xiongmai, and TVT): `kspcam_get_hdd_smart`, `kspcam_get_system_telemetry`, `kspcam_get_smd`, `kspcam_set_smd`, `kspcam_get_deterrence`, `kspcam_trigger_deterrence`, `kspcam_get_imou_ptz_extras`, `kspcam_set_imou_ptz_extras`, `kspcam_get_nvr_channels_live`, `kspcam_discover_nvr_lan`, `kspcam_manage_nvr_channel`, `kspcam_query_device_logs`, `kspcam_get_users_sessions`, `kspcam_kick_session`.
+- Shinobi (`9`) & RedBida (`6`) orchestration tools.
 
 HTTP MCP auth accepts loopback bypass when configured, `X-MCP-Key`, Bearer
 token, or `key`/`apiKey` query parameters. `MCPConfig.Enabled` is present in the
@@ -235,39 +233,28 @@ make docs           # regenerate help-index.json
 make docs-check     # verify help coverage
 ```
 
-Current source inventory contains 45 Go test files and 8 Playwright specs.
-Playwright serves `web/static` with Python and mocks every `/api/*` call in
-`tests/ui/fixtures.js`; it does not boot the Go backend.
-
-Verification note for this snapshot: the current shell does not have the `go`
-binary installed, so Go tests/build/vet could not be executed here. Node-based
-fixtures and committed artifacts remain inspectable, but a Go-capable CI or
-developer machine must run the Make targets before release.
+Current verified suite (`2026-12-07`, `HEAD 3b61f27`): **27/27 Go test packages PASS** (`-race` `0` races), **258/258 Playwright UI tests PASS** (`0` failures across Desktop `1366×900` & Mobile `390×844`), and **`docgen -check` PASS (`33` Vietnamese Help Center articles)**.
 
 ## 11. Change Navigation
 
 | Task | Start here |
 |---|---|
-| Add/modify HTTP endpoint | `internal/server/server.go`, then handler in `internal/server/api.go` or `api_shinobi.go` |
+| Add/modify HTTP endpoint | `internal/server/server.go`, then handler in `api.go`, `api_ivms_*.go`, `api_smartpss.go`, or `api_shinobi.go` |
 | Change bulk behavior | `internal/bulk/bulk.go`, `internal/camera/camera.go` |
-| Add vendor operation | vendor client, then capability interface/adapter, then server route or MCP tool |
-| Change Dahua wire behavior | `internal/dahua/dhip.go`, related tests and `docs/PROTOCOL-DAHUA.md` |
-| Change Hikvision XML | `internal/isapi`, `internal/hik`, related fake-server tests |
+| Add vendor operation | vendor client (`dahua`/`hik8000`/`seetong`/`xiongmai`/`tvt`), then `internal/camera/camera_ivms_types.go` adapter, then server route or MCP tool |
+| Change Dahua wire behavior | `internal/dahua/dhip.go`, `dvrip_*.go`, and `docs/PROTOCOL-DAHUA.md` / `docs/SMARTPSS-DVRIP-API.md` |
+| Change Hikvision / EZVIZ | `internal/hik8000/*`, `internal/isapi/*`, `internal/hik/*`, and `docs/PROTOCOL-HIKVISION.md` / `docs/EZVIZ-IVMS-CONFIG-API.md` |
+| Change Seetong / Topsee | `internal/seetong/*`, `internal/camera/seetong.go`, and `docs/PROTOCOL-SEETONG.md` / `docs/SEETONG-CONFIG-API.md` |
+| Change Xiongmai / XMEye | `internal/xiongmai/*`, `internal/camera/xiongmai*.go`, and `docs/PROTOCOL-XIONGMAI.md` / `docs/XMEYE-CONFIG-API.md` |
+| Change TVT / Secuvision | `internal/tvt/*`, `internal/camera/tvt*.go`, and `docs/PROTOCOL-TVT.md` / `docs/TVT-NVMS-API.md` |
 | Change inventory/config | `internal/config/config.go`, `inventory.go`, `crypto.go` |
 | Add MCP tool | `internal/mcp/tools_*.go`, then `internal/mcp/*_test.go` |
 | Change Shinobi mapping/sync | `internal/shinobi/sync.go`, `client.go`, tests |
-| Change UI | `web/static/app.js`, `review.js`, `ui-core.js`, matching Playwright spec/fixture |
-| Change help content | `docs/help/*.md`, run `make docs` and `make docs-check` |
+| Change UI | `web/static/js/views/camera-detail.js`, `detail/*.js`, matching `tests/ui/detail.spec.js` & `fixtures.js` |
+| Change help content | `docs/help/*.md`, run `CGO_ENABLED=0 go run ./tools/docgen && CGO_ENABLED=0 go run ./tools/docgen -check` |
 
 ## 12. Known Documentation Drift / Follow-up
 
-- `GEMINI.md`, `AGENTS.md` and parts of `docs/ARCHITECTURE.md` still describe
-  the empty `cmd/nvrdiag` and `internal/localrecorder` directories as active
-  implementations.
-- Older documents call Hikvision port 8000 the default, while the pure-Go
-  HTTP adapter requires the configured ISAPI port (normally 80); 8000 is only
-  available in the optional `hiksdk` build.
+- `GEMINI.md`, `AGENTS.md` and older architecture notes still mention empty `cmd/nvrdiag` and `internal/localrecorder` directories; prefer this file and the per-vendor `*-API.md` docs.
 - `MCPConfig.Enabled` is not currently enforced by route construction.
-- The repository has extensive unit/fake-server coverage, but live write paths
-  for risky device operations should still be validated on one maintenance
-  camera before fleet rollout; see `docs/GOTCHAS.md`.
+- Always validate risky write operations (e.g., storage format, safe restore, network IP change) on a single maintenance device with explicit user confirmation; see `docs/GOTCHAS.md`.

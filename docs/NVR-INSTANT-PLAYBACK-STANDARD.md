@@ -755,4 +755,47 @@ Implemented pure-Go (`CGO_ENABLED=0`) remote storage formatting for Hikvision an
    - **`camera03` (`192.168.1.103:8000`, `SD-0` `100%` full stuck since `2026-03-04`):** `POST /api/storage` HTTP `200` in **`49.03s`** → `state=Success`, `usedBytes=502 MiB (0.8%)`, wiped `2,000` stale clips, immediately began recording live `2026-12-07 07:56:39..08:01:54` (`315s`, `35.27 MB`, `ch01_00000000000000013`), verified CMAF-HLS (`avc1`) + MP4 `h264 1920x1080` **`0` decode errors**.
    - **Safety Invariants:** **`16/16`** healthy formatted `SD-0` (`15/16` active recent `2026-12-06..07` recordings up from `14/16`), **`16/16`** live HLS HTTP `200`, `/media/usb1` (`99/117G`, `85%`) untouched, **`0`** `go-shinobi-ksp` restarts, **`0`** MQTT alarms, and embedded Web UI `maint.js` verified live without the old Hikvision/EZVIZ disable guard.
 
+---
+
+## 15. `2026-12-07` — Full 5-Vendor Pure-Go Configuration Suites & Live Edge QA Ledger
+
+Hoàn thiện đồng bộ toàn bộ 5 họ giao thức camera & đầu ghi NVR thuần Go (`CGO_ENABLED=0`, 0 C SDK, 0 phụ thuộc ngoài mới) trên cùng hợp đồng giao diện thống nhất (`internal/camera/camera_ivms_types.go` — 12 shared iVMS/SmartPSS + 11 NVR superpower interfaces, **88/89 MCP tools**, **33 bài Help Center**, **27/27 Go packages** & **258/258 Playwright E2E** PASS).
+
+### 15.1 Golden Static Binaries (`HEAD 3b61f27`, `CGO_ENABLED=0`, `/tmp/mitkute-build/`)
+
+| Arch | Binary | SHA-256 |
+|---|---|---|
+| `linux/arm64` | `kspcam-arm64` | `af3429d6b44995c961b68b49d0ab3031cd703441641baa1cf9c0c9cf02466b16` |
+| `linux/armv7` (`GOARM=7`) | `kspcam-armv7` | `bfd0027a0d8afe5b9009d2b0b6bf84b833418b8ff52dc2cc6c028b8fd28e0419` |
+| `linux/amd64` | `kspcam-amd64` | `440a498683e488afb62b43763f0f1c218346059fa17ef4f5cf9edac67e4fd025` |
+
+### 15.2 Commit & Documentation Matrix (`origin/main`)
+
+| Vendor Suite | Commits (`ksp-camera-auto`) | Protocol & API Docs | Highlights |
+|---|---|---|---|
+| **Hikvision / EZVIZ iVMS-4200 (`:8000` + ISAPI)** | `c15617f`, `77a7d93` | `docs/PROTOCOL-HIKVISION.md`, `docs/EZVIZ-IVMS-CONFIG-API.md` | `CCDParamCfg` Picture/Color + 180° flip, 22 iVMS-4200 configs (`BE16 wSize` header + selective `forceEncrypt`), zero `verifCode` leakage |
+| **Dahua / KBVision / Imou SmartPSS (`:37777` / `:8888`)** | `4c84823`, `6f7d0dd` | `docs/PROTOCOL-DAHUA.md`, `docs/SMARTPSS-DVRIP-API.md` | Zero-`:80` hardening, live `params.device`/`params.values` HDD S.M.A.R.T. (`>=60°C` Critical), Telemetry, SMD 4.0, Deterrence, Imou SmartTrack/LensMask, PTZ `1..300`, NVR CRUD/Discover, Logs, Users/Kick, multi-frame binary `exportPackConfig`, `restoreExcept` |
+| **Seetong / Topsee (`TCP 8091` / `UDP 3001`)** | `664ff1e`, `4607a78` | `docs/PROTOCOL-SEETONG.md`, `docs/SEETONG-CONFIG-API.md` | Native `58 91 58 51` XML, unsolicited alarm skip, `CapList/CapListV2`, flat `<Mask>`, `CTRL 1048` split clock, `TimeZone=720+offset`, UDP `3001` scan, Shinobi `/mpeg4` auto-import (`acodec="no"`), 8/12 shared interfaces |
+| **Xiongmai / XMEye (`Sofia :34567` / `CGI :80` / `UDP 34569`)** | `f798a2e`, `3b61f27` | `docs/PROTOCOL-XIONGMAI.md`, `docs/XMEYE-CONFIG-API.md` | Dual-transport Sofia+CGI, `Ret=607`/`107` mapping, UDP `:34569` bind fix, `Conneted`/`DirverType`/`Tuesday`/`timeMin`/`NetWork.Upnp`/`Alarm.NetIPConflict`, `16×12↔22×18` motion, `0..8192` mask, IPC/NVR SMD, NVR CRUD, `OPLogQuery`, Users `authorityLimited`, JSON/bin Backup, `OPDefaultConfig` Safe Restore |
+| **TVT Digital / Secuvision (`NVMS-9000 XML` + `ONVIF 19.6`)** | `be1aa19`, `3b61f27` | `docs/PROTOCOL-TVT.md`, `docs/TVT-NVMS-API.md` | Dual-Plane: 307/325 XML actions (`nonce+SHA512 <auth>`, AES-ECB, GUID `@id`, dual watermark, S.M.A.R.T., PoE Power, WS binary backup, `restoreDefaults`) + ONVIF 19.6 **last-channel `Ch16`/`Ch04` snapshot & OSD rescue**, clean `403` on ONVIF-only accounts |
+
+### 15.3 Live 9-Box Hardware, API, MCP & Playwright QA Proof (`0` `go-shinobi-ksp` Restarts)
+
+| # | Box (`IP`) | Venue / Target Hardware | Live Verification Summary | Post-QA Safety |
+|---|---|---|---|---|
+| **1** | `77.88.207.13` | **TOP ONE HP** (`CS-TY1`, `CS-TY2`, `CS-H6c 1L3WF`) | EZVIZ iVMS-4200: `44/44` GET `200`, `8/8` write→read-back→restore PASS, MCP `6/6` `200`, Playwright Desk+Mob `0/0/0` | `go-shinobi-ksp` PID `246262` (`0` restarts), `16/16` HLS `200`, `0` alarms |
+| **2** | `77.88.205.33` | **PQ STAR** (`CS-H6c 1J5WF`) | EZVIZ iVMS-4200: `11/11` GET `200`, `0` `verifCode` leaks | `go-shinobi-ksp` PID `46203` (`0` restarts), `7/7` active HLS `200`, `0` alarms |
+| **3** | `77.88.204.20` | **MTP Huế (`4.20`)** (`DHI-NVR4232-4KS3`, closed `:80`) | SmartPSS Zero-`:80` all `200`, S.M.A.R.T. `WDCWD63PURU64C4FY0` `43°C` (`POH=13153h`), Backup `192,778 B` (`sha256`), `28/33` ch live, MCP `4/4`, Playwright `0/0/0` | `go-shinobi-ksp` PID `2323664` (`0` restarts), `18/18` HLS `200`, `0` alarms |
+| **4** | `77.88.205.82` | **Hoàng Tom (`5.82`)** (KBVision `.108:8888`, `.252:8888`) | **Live S.M.A.R.T. Alerts Caught:** `.108` `WDCWD10EALX009BA0` **`62°C` Critical** (`POH=11857h`); `.252` `ST2000VX0031HH164` **`55°C` Warning** (`POH=25929h`, `crcErrors=1`); `18/19` ch live | `go-shinobi-ksp` PID `1347321` (`0` restarts), `16/16` HLS `200`, `0` alarms |
+| **5** | `77.88.204.31` | **ASAP Billiards (`4.31`)** (Imou `IPC-GK2C-3C0WR` `.249`/`.253`) | All `10/10` GET `200` (`smd`, `imou-extras` SmartTrack, SD `/dev/mmc0`), safe round-trip `motion`/`audio` PASS & restored | `go-shinobi-ksp` PID `3676422` (`0` restarts), `10/10` HLS `200`, `0` alarms |
+| **6** | `77.88.204.18` | **Luxury Thái Nguyên `lux1`** (`14×` Seetong `TR38Y22`) | Migrated `14/15` entries to `vendor: seetong :8091`, UDP `3001` found `49` cams, `16/16` GET + `3/3` round-trip PASS, MCP `5/5`, Playwright Desk+Mob `0/0/0` | `go-shinobi-ksp` PID `550869` (`0` restarts), `14/14` active HLS `200`, `0` alarms |
+| **7** | `77.88.204.180` | **Luxury Thái Nguyên `lux21`** (`9×` Seetong `TR38Y51`) | Migrated `9/16` entries to `vendor: seetong :8091` (7 Dahua untouched), UDP `3001` found `20` cams, `16/16` GET + `3/3` round-trip PASS | `go-shinobi-ksp` PID `3190884` (`0` restarts), `16/16` HLS `200`, `0` alarms |
+| **8** | `77.88.204.2` | **Dragon Billiards (`4.2`)** (`NBD80N32RA-KL-V3` + 10 IPC) | XMEye UDP `34569` found `11` devices, Backup `325,107 B` (25 sections), `32ch/10 online`, `smartSupported: false` honest disk health, `preRecord` round-trip PASS, MCP `5/5`, Playwright `0/0/0` | `go-shinobi-ksp` PID `1207` (`0` restarts), `10/10` active HLS `200`, `0` alarms |
+| **9** | `77.88.204.61` | **Celestial AU (`4.61`)** (`NVR-0816B2-16P` `.253` & `NVR-0804B1-4P` `.254`, `rtsp` ONVIF-only) | TVT Dual-Plane: **Ch16 `Table 15` (`114 KB` JPEG)** & **Ch04 `Table 2` (`99 KB` JPEG)** rescued, `16/16` & `4/4` OSD names, AEDT `UTC+11` DST, graceful `403` on XML-only routes, MCP `4/4`, Playwright `0/0/0` | `go-shinobi-ksp` PID `1072` (`0` restarts), `15/15` HLS `200`, `0` alarms |
+
+### 15.4 Operational Follow-Up Notes
+- **Hoàng Tom (`77.88.205.82`) Thermal Alert:** Inspect ventilation/cooling fans on KBVision XVRs `.108:8888` (`62°C` Critical) and `.252:8888` (`55°C` Warning, `CRC=1`).
+- **Celestial Australia (`77.88.204.61`) Full XML Unlock:** Once a TVT Web Admin account is entered in `cameras.yaml` (replacing the ONVIF-only `rtsp` user), all 307/325 NVMS-9000 XML & WebSocket features (HDD S.M.A.R.T., PoE Power, LAN Discover/CRUD, Audit Logs, Format/RAID, WS Backup, Safe Restore) activate automatically with zero code changes.
+
+
 
