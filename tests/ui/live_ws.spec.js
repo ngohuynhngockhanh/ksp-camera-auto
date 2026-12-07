@@ -26,6 +26,12 @@ function g711Frame(tag, samples) {
   return Buffer.concat([hdr, samples]);
 }
 
+function rawFrame(tag, payload) {
+  const hdr = Buffer.alloc(9);
+  hdr[0] = tag;
+  return Buffer.concat([hdr, payload]);
+}
+
 test.describe('Phase 2 Realtime WebSocket Live Player', () => {
   test('buildWsUrl resolves root and Fleet Proxy <base href> paths cleanly', async ({ page }) => {
     await openApp(page, { hash: 'cameras/list' });
@@ -373,6 +379,7 @@ test.describe('Phase 2 Realtime WebSocket Live Player', () => {
     await startBtn.click();
 
     // Must NOT fall back to /api/live MJPEG; must stop cleanly and show Vietnamese status message.
+    await expect(page.locator('#cd-live-status')).toContainText('giao thức trực tiếp / RTSP');
     await expect(page.locator('#cd-live-status')).toContainText(/Không thể mở luồng trực tiếp|Snapshot/);
     await expect(page.locator('#cd-live')).toBeHidden();
     await expect(page.locator('#cd-live-video')).toBeHidden();
@@ -501,6 +508,279 @@ test.describe('Phase 2 Realtime WebSocket Live Player', () => {
     await page.keyboard.press('Escape');
     await expect(video).not.toHaveClass(/is-pseudo-fullscreen/);
     await page.getByTestId('live-stop').click();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('renders native transport badges (TPS 555, NVSS 3001, etc.) in live-telemetry pill across vendors', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    const transports = [
+      { id: 'cam-st', name: 'Cam Seetong', vendor: 'seetong', port: 8091, transport: 'seetong-tps-555', expected: 'TPS 555', codec: 'H.265', fps: 20 },
+      { id: 'cam-td', name: 'Cam Tiandy', vendor: 'tiandy', port: 80, transport: 'tiandy-3001', expected: 'NVSS 3001', codec: 'H.264', fps: 25 },
+      { id: 'cam-xm', name: 'Cam XM', vendor: 'xiongmai', port: 34567, transport: 'xm-34567', expected: 'Sofia 34567', codec: 'H.264', fps: 15 },
+      { id: 'cam-uv', name: 'Cam Uniview', vendor: 'uniview', port: 80, transport: 'uniview-rtsp+lapi', expected: 'LAPI+RTSP', codec: 'H.264', fps: 25 },
+    ];
+    const byId = Object.fromEntries(transports.map(t => [t.id, t]));
+
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      const u = new URL(ws.url());
+      const item = byId[u.searchParams.get('id')] || transports[0];
+      ws.send(JSON.stringify({
+        type: 'meta',
+        codec: item.codec,
+        fps: item.fps,
+        stream: 1,
+        channel: 0,
+        transport: item.transport,
+      }));
+      ws.send(tagFrame(0x01, FMP4_INIT));
+      ws.send(tagFrame(0x02, FMP4_KEY));
+    });
+
+    await openApp(page, {
+      hash: 'cameras/cam/cam-st/osd',
+      overrides: {
+        '/api/cameras': transports.map((t, idx) => ({
+          id: t.id, name: t.name, host: `192.168.1.${50 + idx}`, port: t.port,
+          vendor: t.vendor, username: 'admin', password: 'x',
+        })),
+      },
+    });
+
+    // Verify formatTransportBadge covers all 10-vendor native + RTSP transport keys cleanly.
+    const badgeMap = await page.evaluate(async () => {
+      const { formatTransportBadge } = await import('/js/components/live-preview.js');
+      const keys = [
+        'dvrip', 'hik8000', 'tiandy-3001', 'xm-34567', 'seetong-tps-555',
+        'raysharp-fmp4', 'tvt-ws', 'tplink-http-8800', 'uniview-rtsp+lapi',
+        'onvif-rtsp+syncpt', 'tvt-rtsp+onvif', 'seetong-rtsp', 'raysharp-rtsp',
+        'tplink-rtsp', 'rtsp', '',
+      ];
+      return Object.fromEntries(keys.map(k => [k, formatTransportBadge(k)]));
+    });
+    expect(badgeMap).toEqual({
+      dvrip: 'DVRIP',
+      hik8000: 'Hik8000',
+      'tiandy-3001': 'NVSS 3001',
+      'xm-34567': 'Sofia 34567',
+      'seetong-tps-555': 'TPS 555',
+      'raysharp-fmp4': 'Native MP4',
+      'tvt-ws': 'NVMS WS',
+      'tplink-http-8800': 'Native 8800',
+      'uniview-rtsp+lapi': 'LAPI+RTSP',
+      'onvif-rtsp+syncpt': 'ONVIF+RTSP',
+      'tvt-rtsp+onvif': 'ONVIF+RTSP',
+      'seetong-rtsp': 'RTSP',
+      'raysharp-rtsp': 'RTSP',
+      'tplink-rtsp': 'RTSP',
+      rtsp: 'RTSP',
+      '': '',
+    });
+
+    for (const item of transports) {
+      await page.evaluate(id => { location.hash = `#cameras/cam/${encodeURIComponent(id)}/osd`; }, item.id);
+      await expect(page.locator('#detail-name')).toHaveText(item.name);
+      await page.getByTestId('live-start').click();
+
+      const telemetry = page.locator('#cd-live-telemetry');
+      await expect(telemetry).toBeVisible();
+      await expect(telemetry).toHaveText(`${item.codec} · ${item.fps}fps · ${item.expected} · WS`);
+      await assertNoHorizontalOverflow(page);
+
+      await page.getByTestId('live-stop').click();
+      await expect(telemetry).toBeHidden();
+    }
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('automatic MSE fmp4 unsupported_codec seamlessly retries WebCodecs mode=raw on <canvas> without MJPEG fallback', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    let mjpegRequests = 0;
+    page.on('request', req => {
+      const u = new URL(req.url());
+      if (u.pathname === '/api/live') mjpegRequests++;
+    });
+
+    const wsUrls = [];
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      const url = ws.url();
+      wsUrls.push(url);
+      const mode = new URL(url).searchParams.get('mode');
+      if (mode === 'fmp4') {
+        ws.send(JSON.stringify({
+          type: 'meta',
+          codec: 'H.265',
+          codecString: 'hvc1.1.6.L93.B0',
+          fps: 20,
+          stream: 1,
+          channel: 0,
+          transport: 'seetong-tps-555',
+        }));
+        ws.send(tagFrame(0x01, FMP4_INIT));
+        return;
+      }
+      if (mode === 'raw') {
+        ws.send(JSON.stringify({
+          type: 'meta',
+          codec: 'H.265',
+          fps: 20,
+          stream: 1,
+          channel: 0,
+          transport: 'seetong-tps-555',
+        }));
+        ws.send(tagFrame(0x10, Buffer.from(JSON.stringify({
+          videoCodec: 'hev1.1.6.L93.B0',
+          width: 320,
+          height: 180,
+        }))));
+        ws.send(rawFrame(0x11, Buffer.from([0x00, 0x00, 0x00, 0x01, 0x26, 0x01])));
+      }
+    });
+
+    await openApp(page, { hash: 'cameras/cam/cam-1/osd' });
+
+    // Force MSE isTypeSupported -> false while mocking WebCodecs VideoDecoder as supported.
+    await page.evaluate(() => {
+      if (window.MediaSource) {
+        window.MediaSource.isTypeSupported = () => false;
+      }
+      if (window.ManagedMediaSource) {
+        window.ManagedMediaSource.isTypeSupported = () => false;
+      }
+      class MockVideoDecoder {
+        constructor({ output, error }) {
+          this._output = output;
+          this._error = error;
+          this.state = 'unconfigured';
+        }
+        static async isConfigSupported() {
+          return { supported: true };
+        }
+        configure() {
+          this.state = 'configured';
+        }
+        decode() {
+          const frame = document.createElement('canvas');
+          frame.width = 320;
+          frame.height = 180;
+          frame.displayWidth = 320;
+          frame.displayHeight = 180;
+          frame.close = () => {};
+          this._output(frame);
+        }
+        close() {
+          this.state = 'closed';
+        }
+      }
+      window.VideoDecoder = MockVideoDecoder;
+      window.EncodedVideoChunk = class MockEncodedVideoChunk {
+        constructor(init) { Object.assign(this, init); }
+      };
+    });
+
+    await page.getByTestId('live-start').click();
+
+    // Must seamlessly retry with mode=raw and activate <canvas> without falling back to MJPEG.
+    const canvas = page.locator('#cd-live-canvas');
+    await expect(canvas).toBeVisible();
+    await expect(page.locator('#cd-live-video')).toBeHidden();
+    await expect(page.locator('#cd-live')).toBeHidden();
+    expect(mjpegRequests).toBe(0);
+
+    await expect.poll(() => wsUrls.length).toBe(2);
+    expect(wsUrls[0]).toContain('mode=fmp4');
+    expect(wsUrls[1]).toContain('mode=raw');
+
+    const telemetry = page.locator('#cd-live-telemetry');
+    await expect(telemetry).toBeVisible();
+    await expect(telemetry).toHaveText('H.265 · 20fps · TPS 555 · WC');
+    await assertNoHorizontalOverflow(page);
+
+    await page.getByTestId('live-stop').click();
+    await expect(canvas).toBeHidden();
+    await expect(page.locator('#cd-live-toolbar')).toBeHidden();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('MSE fmp4 -> WebCodecs raw fallback stops after one raw retry and degrades to MJPEG when WebCodecs also fails', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    const wsUrls = [];
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      const url = ws.url();
+      wsUrls.push(url);
+      const mode = new URL(url).searchParams.get('mode');
+      if (mode === 'fmp4') {
+        ws.send(JSON.stringify({ type: 'meta', codec: 'H.265', codecString: 'hvc1.1.6.L93.B0', fps: 20, stream: 1, transport: 'dvrip' }));
+        ws.send(tagFrame(0x01, FMP4_INIT));
+        return;
+      }
+      if (mode === 'raw') {
+        ws.send(JSON.stringify({ type: 'meta', codec: 'H.265', fps: 20, stream: 1, transport: 'dvrip' }));
+        ws.send(tagFrame(0x10, Buffer.from(JSON.stringify({ videoCodec: 'hev1.1.6.L93.B0', width: 320, height: 180 }))));
+      }
+    });
+
+    await openApp(page, { hash: 'cameras/cam/cam-1/osd' });
+
+    await page.evaluate(() => {
+      if (window.MediaSource) window.MediaSource.isTypeSupported = () => false;
+      if (window.ManagedMediaSource) window.ManagedMediaSource.isTypeSupported = () => false;
+      window.VideoDecoder = class UnsupportedMockVideoDecoder {
+        static async isConfigSupported() { return { supported: false }; }
+      };
+      window.EncodedVideoChunk = class MockEncodedVideoChunk {
+        constructor(init) { Object.assign(this, init); }
+      };
+    });
+
+    await page.getByTestId('live-start').click();
+
+    // After fmp4 -> raw both fail, cam-1 (Dahua) degrades cleanly to Tier-3 MJPEG without looping.
+    const img = page.locator('#cd-live');
+    await expect(img).toBeVisible();
+    await expect(img).toHaveAttribute('src', /\/api\/live\?/);
+    await expect(page.locator('#cd-live-canvas')).toBeHidden();
+    await expect(page.locator('#cd-live-video')).toBeHidden();
+    expect(wsUrls.length).toBe(2);
+    expect(wsUrls[0]).toContain('mode=fmp4');
+    expect(wsUrls[1]).toContain('mode=raw');
+
+    await page.getByTestId('live-stop').click();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('all 10 vendors unlock live-start in camera detail', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    const allTen = [
+      { id: 'v10-dh', name: 'V10 Dahua', host: '192.168.1.10', port: 37777, vendor: 'dahua', username: 'admin', password: 'x' },
+      { id: 'v10-hik', name: 'V10 Hik', host: '192.168.1.11', port: 8000, vendor: 'hikvision', username: 'admin', password: 'x' },
+      { id: 'v10-td', name: 'V10 Tiandy', host: '192.168.1.12', port: 80, vendor: 'tiandy', username: 'admin', password: 'x' },
+      { id: 'v10-rs', name: 'V10 Raysharp', host: '192.168.1.13', port: 80, vendor: 'raysharp', username: 'admin', password: 'x' },
+      { id: 'v10-xm', name: 'V10 Xiongmai', host: '192.168.1.14', port: 34567, vendor: 'xiongmai', username: 'admin', password: 'x' },
+      { id: 'v10-tvt', name: 'V10 TVT', host: '192.168.1.15', port: 80, vendor: 'tvt', username: 'admin', password: 'x' },
+      { id: 'v10-st', name: 'V10 Seetong', host: '192.168.1.16', port: 8091, vendor: 'seetong', username: 'admin', password: 'x' },
+      { id: 'v10-uv', name: 'V10 Uniview', host: '192.168.1.17', port: 80, vendor: 'uniview', username: 'admin', password: 'x' },
+      { id: 'v10-tp', name: 'V10 TPLink', host: '192.168.1.18', port: 443, vendor: 'tplink', username: 'admin', password: 'x' },
+      { id: 'v10-onv', name: 'V10 ONVIF', host: '192.168.1.19', port: 80, vendor: 'onvif', username: 'admin', password: 'x' },
+    ];
+
+    await openApp(page, {
+      hash: 'cameras/list',
+      overrides: { '/api/cameras': allTen },
+    });
+
+    for (const c of allTen) {
+      await page.evaluate(id => { location.hash = `#cameras/cam/${encodeURIComponent(id)}/osd`; }, c.id);
+      await expect(page.locator('#detail-name')).toHaveText(c.name);
+      await expect(page.getByTestId('live-start')).toBeEnabled();
+    }
     expect(pageErrors).toEqual([]);
   });
 });

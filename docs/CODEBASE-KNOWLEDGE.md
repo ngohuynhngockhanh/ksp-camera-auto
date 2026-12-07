@@ -81,6 +81,7 @@ but currently have no Go source and are not part of `go test ./...`.
 | `internal/traffic` | On-demand AF_PACKET raw socket `iftop`-style live bandwidth monitor (`0%` idle CPU) | pure Go |
 | `internal/bidahub` | Analytics edge agent & hub ingest/realtime aggregation | pure Go |
 | `internal/nvrhealth` | Recording/storage/time & HDD S.M.A.R.T. thermal health classification | report/status model |
+| `internal/livehub` | Fan-out realtime WebSocket live stream hub (`/api/live/ws`) across all 10 vendors: native local-protocol drivers (`source_dahua.go`, `source_hik8000.go`, `source_tiandy.go`, `source_xiongmai.go`, `source_seetong.go`, `source_raysharp.go`, `source_tvt.go`, `source_tplink.go`, `source_uniview.go`, `source_onvif.go`) + pure-Go TCP-interleaved RTSP (`source_rtsp.go`), fMP4/raw fan-out, and `Transport()` telemetry | `Hub`, `StreamSource`, `New*Source` |
 | `internal/mediaexport` | Parallel RTSP chunk fetch + ffmpeg MP4/MKV remux | `FastMP4Range`, `FastNativeRange` |
 | `web/static` | SPA HTML/CSS/JS, single-source `core/vendors.js` (10 vendors, calm `403`/`501` degraded banners), **38-article** help bundle, timeline and QR assets | embedded by `web/embed.go` |
 | `tools/docgen` | Build/check `web/static/help/help-index.json` | `go run ./tools/docgen -check` |
@@ -191,7 +192,7 @@ Authenticated API families:
   `/api/picture`, `/api/network`, `/api/wifi*`, `/api/device-time`,
   `/api/autoreboot`, `/api/ptz`, `/api/reboot`, `/api/storage`;
 - discovery: `/api/scan`, `/api/scan/try-password`;
-- media: `/api/snapshot`, `/api/live`, `/api/recordings`, `/api/playback`,
+- media: `/api/snapshot`, `/api/live`, `/api/live/ws`, `/api/recordings`, `/api/playback`,
   `/api/playback-token`, `/api/export-progress`;
 - NVR: `/api/nvr/scan`, `/api/nvr/link`, `/api/nvr/channels`,
   `/api/nvr/health`, `/api/nvr/health/check`, `/api/nvr/watchdog`;
@@ -267,6 +268,30 @@ Xiongmai/TVT fast lanes), dropping incompatible G.711 audio in pure Go
 (`AudioAACOnly: true`). MP4 exports may transcode G.711 audio to AAC; native MKV
 preserves the original audio/video bitstreams.
 
+### Realtime Live View (`internal/livehub` + `web/static/js/components/live-*.js`)
+
+`/api/live/ws` fans out single upstream camera sessions to multiple browsers with
+zero server-side transcoding across **all 10 camera vendors** (2 existing native
+drivers + 8 newly added vendor realplay/livehub drivers):
+
+| Vendor | Vendor RealPlay Driver | LiveHub Source | `meta.transport` → UI Badge |
+|---|---|---|---|
+| Dahua / KBVision / Imou | `internal/dahua/realplay.go` (DVRIP `:37777`/`:8888`) | `internal/livehub/source_dahua.go` | `dvrip` → `DVRIP` (RTSP fallback → `RTSP`) |
+| Hikvision / EZVIZ | `internal/hik8000/realplay.go` (TCP `:8000` / TLS `:8443`) | `internal/livehub/source_hik8000.go` | `hik8000` → `Hik8000` (RTSP fallback → `RTSP`) |
+| Tiandy | `internal/tiandy/realplay.go` (NVSS TCP `:3001`/`:3000`) | `internal/livehub/source_tiandy.go` | `tiandy-3001` → `NVSS 3001` (RTSP fallback → `RTSP`) |
+| Xiongmai / XMEye | `internal/xiongmai/realplay.go` (Sofia TCP `:34567`) | `internal/livehub/source_xiongmai.go` | `xm-34567` → `Sofia 34567` (RTSP fallback → `RTSP`) |
+| Seetong / Topsee | `internal/seetong/realplay.go` (TPS `:555` + `CTRL 1032` over `:8091`) | `internal/livehub/source_seetong.go` | `seetong-tps-555` → `TPS 555` (`seetong-rtsp` → `RTSP`) |
+| Raysharp / Advantech | `internal/raysharp/realplay.go` (HTTP `/live.mp4` fMP4) | `internal/livehub/source_raysharp.go` | `raysharp-fmp4` → `Native MP4` (`raysharp-rtsp` → `RTSP`) |
+| TVT / Secuvision | `internal/tvt/realplay.go` (NVMS WebSocket) | `internal/livehub/source_tvt.go` | `tvt-ws` → `NVMS WS` (`tvt-rtsp+onvif` → `ONVIF+RTSP`) |
+| TP-Link VIGI & Tapo | `internal/tplink/realplay.go` (HTTP `:8800`) | `internal/livehub/source_tplink.go` | `tplink-http-8800` → `Native 8800` (`tplink-rtsp` → `RTSP`) |
+| Uniview / Uniarch | `internal/uniview/realplay.go` (LAPI keyframe + RTSP) | `internal/livehub/source_uniview.go` | `uniview-rtsp+lapi` → `LAPI+RTSP` |
+| Generic ONVIF | `internal/onvif/media.go` (`SetSynchronizationPoint` + `GetStreamUri`) | `internal/livehub/source_onvif.go` | `onvif-rtsp+syncpt` → `ONVIF+RTSP` |
+
+Frontend (`web/static/js/components/live-player.js`, `live-preview.js`):
+- `CONNECT_TIMEOUT_MS = 8000` tolerates cold 2–4s GOPs and native TCP handshakes over VPN/LAN while activating immediately on first media chunk.
+- Automatic **MSE (`mode=fmp4`) → WebCodecs (`mode=raw`)** retry on pre-active `unsupported_codec`, `sourcebuffer_error`, or `sourcebuffer_decode_error` (when `supportsWebCodecs()` and `<canvas>` are available), falling back to Tier-3 MJPEG (`/api/live`, for `dahua`/`hikvision`/`tiandy`) or calm Vietnamese status copy only if WebCodecs also fails.
+- Telemetry pill (`#cd-live-telemetry`) renders `formatTransportBadge(lastMeta.transport)` alongside codec, FPS, and transport mode (`WS` for MSE, `WC` for WebCodecs).
+
 ## 10. Tests, Builds, and Verification
 
 Make targets:
@@ -304,7 +329,7 @@ Current verified suite (`2026-12-07`, 10-vendor pure-Go Vietnam Camera Fleet): *
 | Change inventory/config | `internal/config/config.go`, `inventory.go`, `crypto.go` |
 | Add MCP tool | `internal/mcp/tools_*.go`, then `internal/mcp/*_test.go` |
 | Change Shinobi mapping/sync | `internal/shinobi/sync.go`, `client.go`, `internal/importer/shinobi.go`, tests |
-| Change UI | `web/static/js/core/vendors.js`, `views/camera-detail.js`, `detail/*.js`, matching `tests/ui/detail.spec.js` & `fixtures.js` |
+| Change UI | `web/static/js/core/vendors.js`, `components/live-player.js`, `components/live-preview.js`, `views/camera-detail.js`, `detail/*.js`, matching `tests/ui/live_ws.spec.js`, `detail.spec.js` & `fixtures.js` |
 | Change help content | `docs/help/*.md`, run `CGO_ENABLED=0 go run ./tools/docgen && CGO_ENABLED=0 go run ./tools/docgen -check` |
 
 ## 12. Known Documentation Drift / Follow-up

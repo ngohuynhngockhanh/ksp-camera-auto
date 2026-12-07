@@ -14,6 +14,32 @@ export const MJPEG_FALLBACK_VENDORS = new Set(['dahua', 'tiandy', 'hikvision']);
 export const LIVE_VENDORS = MJPEG_FALLBACK_VENDORS;
 export const WS_LIVE_VENDORS = new Set(['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt', 'seetong', 'uniview', 'tplink', 'onvif']);
 
+const TRANSPORT_BADGES = {
+  dvrip: 'DVRIP',
+  hik8000: 'Hik8000',
+  'tiandy-3001': 'NVSS 3001',
+  'xm-34567': 'Sofia 34567',
+  'seetong-tps-555': 'TPS 555',
+  'raysharp-fmp4': 'Native MP4',
+  'tvt-ws': 'NVMS WS',
+  'tplink-http-8800': 'Native 8800',
+  'uniview-rtsp+lapi': 'LAPI+RTSP',
+  'onvif-rtsp+syncpt': 'ONVIF+RTSP',
+  'tvt-rtsp+onvif': 'ONVIF+RTSP',
+  'seetong-rtsp': 'RTSP',
+  'raysharp-rtsp': 'RTSP',
+  'tplink-rtsp': 'RTSP',
+  rtsp: 'RTSP',
+};
+
+export function formatTransportBadge(t) {
+  const key = String(t || '').trim().toLowerCase();
+  if (!key) return '';
+  if (TRANSPORT_BADGES[key]) return TRANSPORT_BADGES[key];
+  if (key.endsWith('-rtsp')) return 'RTSP';
+  return '';
+}
+
 export function supportsLiveMjpeg(vendor) {
   return MJPEG_FALLBACK_VENDORS.has(String(vendor || '').toLowerCase());
 }
@@ -77,6 +103,8 @@ export function createLivePreview(els, source) {
     if (lastMeta?.codec) parts.push(lastMeta.codec);
     const fps = lastStats?.fps > 0 ? Math.round(lastStats.fps) : (lastMeta?.fps || 0);
     if (fps > 0) parts.push(`${fps}fps`);
+    const badge = formatTransportBadge(lastMeta?.transport);
+    if (badge) parts.push(badge);
     parts.push(player.activeMode() === 'raw' ? 'WC' : 'WS');
     els.telemetry.textContent = parts.join(' · ');
     els.telemetry.hidden = false;
@@ -151,13 +179,13 @@ export function createLivePreview(els, source) {
           no_mse_or_webcodecs: 'Trình duyệt không hỗ trợ phát trực tiếp WebSocket (MSE/WebCodecs) — vui lòng dùng ảnh chụp Snapshot.',
           unsupported_codec: 'Trình duyệt không hỗ trợ giải mã định dạng video của camera này — thử chuyển sang H.264 hoặc dùng ảnh chụp Snapshot.',
           unsupported_webcodecs: 'Trình duyệt không hỗ trợ WebCodecs cho luồng này — hãy tắt chế độ Siêu nhanh và thử lại.',
-          connect_timeout: 'Hết thời gian chờ kết nối trực tiếp RTSP/WebSocket — kiểm tra camera và cổng RTSP 554.',
+          connect_timeout: 'Hết thời gian chờ kết nối luồng trực tiếp — kiểm tra camera và cổng giao thức trực tiếp / RTSP.',
           channel_offline: 'Kênh camera đang ngoại tuyến.',
-          no_permission: 'Tài khoản camera không có quyền xem trực tiếp RTSP.',
+          no_permission: 'Tài khoản camera không có quyền xem trực tiếp qua giao thức trực tiếp / RTSP.',
           too_many_streams: 'Máy chủ đang đạt giới hạn số luồng trực tiếp đồng thời — vui lòng đóng bớt luồng khác.',
           too_many_viewers: 'Đã đạt giới hạn số người xem trực tiếp đồng thời.',
         };
-        els.status.textContent = msgMap[reason] || 'Không thể mở luồng trực tiếp WebSocket/RTSP — vui lòng kiểm tra kết nối camera hoặc dùng ảnh chụp Snapshot.';
+        els.status.textContent = msgMap[reason] || 'Không thể mở luồng trực tiếp (giao thức trực tiếp / RTSP) — vui lòng kiểm tra kết nối camera hoặc dùng ảnh chụp Snapshot.';
       }
     },
     onEnded(reason) {

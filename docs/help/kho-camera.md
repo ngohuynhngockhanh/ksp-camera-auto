@@ -104,8 +104,9 @@ camera có trong kho này.
   `80` và mở đủ cả 8 tab chi tiết trên cả đầu ghi NVR/HVR lẫn camera IP độc lập.
 - Camera **Seetong / Topsee** (`TR38Y22` / `TR38Y51`) hỗ trợ chuẩn nén
   `H.264 / H.265 / H.265+` trực tiếp qua TCP `8091` (ngay cả khi Web UI cổng
-  `80` bị tắt trên `TR38Y51`), và chụp ảnh nhanh / xem trực tiếp tự động qua
-  RTSP `/mpeg4cif` → `/mpeg4`.
+  `80` bị tắt trên `TR38Y51`), xem trực tiếp ưu tiên giao thức gốc TPS cổng
+  `555` (kèm lệnh khung hình chính `CTRL 1032`) và tự dự phòng RTSP `/mpeg4cif`
+  → `/mpeg4`.
 - Không nhớ mật khẩu camera → dùng [Thử mật khẩu hàng loạt](#help/thu-mat-khau)
   ở tab Quét mạng trước khi thêm vào kho.
 - Sửa xong không thấy thay đổi → kiểm tra có bấm nhầm **Sửa** ở dòng khác rồi

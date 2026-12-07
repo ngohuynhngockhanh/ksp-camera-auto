@@ -3,7 +3,7 @@ id: anh-chup
 title: "Ảnh chụp nhanh"
 section: cameras
 order: 30
-keywords: [ảnh chụp, chụp hình, xem hình, xem hình hàng loạt, snapshot, tất cả kênh, lightbox, phóng to, tải lại ảnh, kiểm tra hình ảnh, gallery, đầu ghi]
+keywords: [ảnh chụp, chụp hình, xem hình, xem hình hàng loạt, snapshot, tất cả kênh, lightbox, phóng to, tải lại ảnh, kiểm tra hình ảnh, gallery, đầu ghi, xem trực tiếp, live, realtime, websocket, webcodecs, h.265, dvrip, hik8000, nvss, sofia, tps 555]
 ui: "#cameras"
 covers: ["/api/snapshot", "/api/live", "/api/live/ws"]
 related: [kho-camera, doc-cau-hinh, ten-kenh-osd]
@@ -35,27 +35,47 @@ xem camera riêng.
 6. Ô nào lỗi sẽ hiện thẳng thông báo lỗi từ camera thay vì icon vỡ hình — bấm
    vào ô lỗi để thử chụp lại.
 
-## Xem trực tiếp thời gian thực (Realtime WebSocket — Hỗ trợ đủ 6 hãng)
+## Xem trực tiếp thời gian thực (Realtime WebSocket — Đủ 10 hãng, giao thức gốc nội mạng)
 
 - Khi bấm **▶ Xem trực tiếp** trong trang chi tiết camera hoặc cửa sổ PTZ nhanh,
   trình duyệt kết nối WebSocket thời gian thực (`/api/live/ws`) phát trực tiếp
-  H.265/H.264 gốc kèm âm thanh (AAC / G.711A / G.711U) không cần giải mã lại
-  trên thiết bị (0% `ffmpeg`).
-- Hỗ trợ đầy đủ cả **6 hãng camera**: **Dahua / KBVision** (ưu tiên kết nối trực
-  tiếp DVRIP và tự động chuyển sang RTSP khi cần), **Hikvision / EZVIZ** (hỗ trợ
-  cả kết nối thuần cổng `8000`/`8443` RealPlay lẫn RTSP `554` và tự động chuyển
-  đổi qua lại), cùng **Tiandy**, **Raysharp**, **Xiongmai**, và **TVT** (kết nối
-  RTSP TCP-interleaved thuần Go trên cổng `554`).
-- Có thể chuyển nhanh luồng **SD / HD**, bật/tắt tiếng (**Âm thanh**), hoặc bật
-  chế độ **Siêu nhanh** (WebCodecs trên kết nối HTTPS) để điều khiển PTZ mượt mà.
-- Nhiều người cùng xem một camera sẽ chia sẻ chung một kết nối về camera. Nếu
-  trình duyệt đời cũ, trình duyệt Linux chưa có bộ giải mã H.265/HEVC (như khi xem
-  EZVIZ H6c), hoặc kết nối WebSocket gặp lỗi:
+  luồng video H.265/H.264 gốc kèm âm thanh (AAC / G.711A / G.711U) không cần
+  giải mã lại trên máy chủ (`0%` CPU chuyển mã).
+- Hệ thống hỗ trợ đầy đủ **10 hãng camera**, ưu tiên giao thức truyền hình
+  trực tiếp gốc của từng hãng trên mạng nội bộ và tự động lùi về RTSP khi cần
+  (hiển thị huy hiệu giao thức ngay trên thanh trạng thái, ví dụ
+  `H.265 · 20fps · TPS 555 · WS`):
+
+| Hãng camera / đầu ghi | Giao thức trực tiếp ưu tiên | Huy hiệu hiển thị | Dự phòng tự động |
+|---|---|---|---|
+| **Dahua / KBVision / Imou** | DVRIP TCP cổng `37777` (hoặc `8888`) | `DVRIP` | RTSP → MJPEG (`/api/live`) |
+| **Hikvision / EZVIZ** | RealPlay thuần cổng `8000` / TLS `8443` | `Hik8000` | RTSP → MJPEG (`/api/live`) |
+| **Tiandy** | NVSS nhị phân TCP cổng `3001` | `NVSS 3001` | RTSP → MJPEG (`/api/live`) |
+| **Seetong / Topsee** | TPS trực tiếp cổng `555` + gọi khung hình chính `CTRL 1032` | `TPS 555` | RTSP (`/mpeg4cif` → `/mpeg4`) |
+| **Xiongmai / XMEye / iCSee** | Sofia TCP cổng `34567` | `Sofia 34567` | RTSP |
+| **Raysharp / Advantech / Lorex / Swann** | HTTP fMP4 gốc `/live.mp4` | `Native MP4` | RTSP |
+| **TVT / Secuvision** | Kênh NVMS WebSocket trực tiếp | `NVMS WS` | ONVIF + RTSP (`ONVIF+RTSP`) |
+| **TP-Link VIGI & Tapo** | Kênh HTTP cục bộ cổng `8800` | `Native 8800` | RTSP |
+| **Uniview / Uniarch** | Điều khiển LAPI kết hợp RTSP TCP-interleaved | `LAPI+RTSP` | RTSP |
+| **ONVIF Đa Hãng** | Lệnh gọi khung hình đồng bộ ONVIF SyncPoint + RTSP | `ONVIF+RTSP` | RTSP |
+
+- Bạn có thể chuyển nhanh luồng **SD / HD**, bật/tắt tiếng (**Âm thanh**), hoặc
+  bật chế độ **Siêu nhanh** (WebCodecs trên kết nối HTTPS, hiển thị huy hiệu
+  `WC`) để điều khiển PTZ mượt mà với độ trễ tối thiểu.
+- **Tự động chuyển đổi MSE → WebCodecs cho luồng H.265**: nếu trình duyệt không
+  hỗ trợ giải mã H.265/HEVC qua MSE (`fmp4`), trình phát tự động đóng kết nối
+  cũ và thử lại ngay bằng **WebCodecs (`raw`)** trên khung hình `<canvas>` mà
+  không làm rơi phiên xem (khi trình duyệt hỗ trợ WebCodecs).
+- Nhiều người cùng xem một camera sẽ chia sẻ chung một kết nối tới camera để
+  không làm quá tải thiết bị. Khi cả WebSocket MSE lẫn WebCodecs đều không mở
+  được luồng:
   - Camera **Dahua / KBVision**, **Hikvision / EZVIZ** và **Tiandy** tự động lùi
-    về luồng MJPEG (`/api/live` — với Hikvision/EZVIZ dùng ảnh chụp trực tiếp
-    qua cổng `8000` hoặc ISAPI).
-  - Camera **Raysharp**, **Xiongmai**, **TVT** hiển thị thông báo lỗi tiếng Việt
-    rõ ràng để kiểm tra cổng RTSP `554` hoặc dùng **Ảnh chụp (Snapshot)**.
+    về luồng ảnh liên tiếp MJPEG (`/api/live` — với Hikvision/EZVIZ dùng ảnh
+    chụp trực tiếp qua cổng `8000` hoặc ISAPI).
+  - Các hãng còn lại (**Seetong**, **Xiongmai**, **Raysharp**, **TVT**,
+    **TP-Link**, **Uniview**, **ONVIF Đa Hãng**) dừng sạch và hiện thông báo
+    tiếng Việt rõ ràng để bạn kiểm tra cổng giao thức trực tiếp / RTSP hoặc dùng
+    **Ảnh chụp (Snapshot)**.
 
 ## Lưu ý
 
