@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -29,6 +30,8 @@ type SystemBaseInfo struct {
 	QRCodeStr       string `json:"qrcode_str"`
 	HDDVolume       string `json:"hdd_volume"`
 	Language        string `json:"language"`
+	NetworkState    string `json:"network_state"`
+	FlashWriteCnt   int64  `json:"flash_write_cnt"`
 }
 
 // GetSystemBase queries /API/SystemInfo/Base/Get.
@@ -225,6 +228,9 @@ func (c *Client) Snapshot(ctx context.Context, channel int) ([]byte, error) {
 // GetRemoteDevices lists connected IP cameras on a Raysharp NVR via
 // /API/ChannelConfig/IPChannel/Get.
 func (c *Client) GetRemoteDevices(ctx context.Context) ([]dahua.RemoteChannel, error) {
+	if err := c.ensureNVRDevice(ctx); err != nil {
+		return nil, err
+	}
 	env, err := c.Call(ctx, "ChannelConfig/IPChannel/Get", map[string]any{})
 	if err != nil {
 		return nil, err
@@ -405,59 +411,219 @@ func (c *Client) Reboot(ctx context.Context) error {
 	return nil
 }
 
-// GetStorageInfo queries /API/StorageConfig/Disk/Get and converts disk_info[]
-// into []dahua.StorageDevice.
-func (c *Client) GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, error) {
+// DiskInfo represents one physical HDD / SD / eSATA / USB / Network / RAID
+// volume returned by POST /API/StorageConfig/Disk/Get using live Raysharp keys.
+type DiskInfo struct {
+	ID           int    `json:"id"`
+	DisplayID    string `json:"display_id"`
+	SlotNo       int    `json:"slot_no"`
+	Model        string `json:"model"`
+	SerialNo     string `json:"serial_no"`
+	Firmware     string `json:"firmware"`
+	DeviceType   string `json:"device_type"` // Normal | Sd | Esata | Usb | Network | Raid
+	Status       string `json:"status"`
+	TotalSizeMB  int64  `json:"total_size"`
+	FreeSizeMB   int64  `json:"free_size"`
+	DiskType     string `json:"disk_type"` // ReadAndWriteDisk | RedundantDisk | ReadOnlyDisk
+	FormatEnable bool   `json:"format_enable"`
+	Name         string `json:"name"`
+}
+
+// StorageDiskList holds the decoded /API/StorageConfig/Disk/Get response.
+type StorageDiskList struct {
+	Disks         []DiskInfo
+	OverWrite     string // Off | Auto | 1Day..90Days
+	HDDFormatType string
+}
+
+func flexAnyString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(x)
+	case float64:
+		return strconv.FormatInt(int64(x), 10)
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	default:
+		return strings.TrimSpace(fmt.Sprintf("%v", x))
+	}
+}
+
+func flexAnyInt(v any) int {
+	switch x := v.(type) {
+	case float64:
+		return int(x)
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(x))
+		return n
+	default:
+		return 0
+	}
+}
+
+func formatRaysharpDiskName(d DiskInfo, idx int) string {
+	if strings.TrimSpace(d.Name) != "" {
+		return strings.TrimSpace(d.Name)
+	}
+	prefix := "HDD"
+	if strings.EqualFold(d.DeviceType, "Sd") {
+		prefix = "SD"
+	} else if strings.EqualFold(d.DeviceType, "Usb") {
+		prefix = "USB"
+	} else if strings.EqualFold(d.DeviceType, "Esata") {
+		prefix = "ESATA"
+	} else if strings.EqualFold(d.DeviceType, "Raid") {
+		prefix = "RAID"
+	}
+	if d.DisplayID != "" {
+		up := strings.ToUpper(d.DisplayID)
+		if strings.HasPrefix(up, "HDD") || strings.HasPrefix(up, "SD") || strings.HasPrefix(up, "DISK") || strings.HasPrefix(up, "USB") || strings.HasPrefix(up, "RAID") {
+			return d.DisplayID
+		}
+		return fmt.Sprintf("%s-%s", prefix, d.DisplayID)
+	}
+	if d.ID > 0 {
+		return fmt.Sprintf("%s-%d", prefix, d.ID)
+	}
+	return fmt.Sprintf("%s-%d", prefix, idx+1)
+}
+
+func normalizeRaysharpDiskWorkMode(diskType string) string {
+	switch strings.ToLower(strings.TrimSpace(diskType)) {
+	case "readonlydisk", "readonly", "ro", "read_only":
+		return "ReadOnly"
+	case "redundantdisk", "redundant", "redundancy":
+		return "Redundant"
+	default:
+		return "ReadWrite"
+	}
+}
+
+// GetStorageDisks queries /API/StorageConfig/Disk/Get and decodes the live
+// Raysharp disk_info[] schema (id, display_id, slot_no, model, serial_no,
+// firmware, device_type, status, total_size, free_size, disk_type, over_write,
+// format_enable), with fallback for legacy field aliases.
+func (c *Client) GetStorageDisks(ctx context.Context) (StorageDiskList, error) {
 	env, err := c.Call(ctx, "StorageConfig/Disk/Get", map[string]any{})
 	if err != nil {
-		return nil, err
+		return StorageDiskList{}, err
 	}
 	var payload struct {
-		DiskInfo []struct {
-			DiskID     any    `json:"disk_id"`
-			DiskName   string `json:"disk_name"`
-			Status     string `json:"status"`
-			Property   string `json:"property"`
-			TotalSpace int64  `json:"total_space"` // MB or bytes depending on firmware
-			FreeSpace  int64  `json:"free_space"`
+		OverWrite     string `json:"over_write"`
+		HDDFormatType string `json:"hdd_format_type"`
+		DiskInfo      []struct {
+			ID           int    `json:"id"`
+			DisplayID    any    `json:"display_id"`
+			SlotNo       int    `json:"slot_no"`
+			Model        string `json:"model"`
+			SerialNo     string `json:"serial_no"`
+			Firmware     string `json:"firmware"`
+			DeviceType   string `json:"device_type"`
+			Status       string `json:"status"`
+			TotalSize    int64  `json:"total_size"`
+			FreeSize     int64  `json:"free_size"`
+			DiskType     string `json:"disk_type"`
+			FormatEnable bool   `json:"format_enable"`
+			// Legacy field aliases kept as fallback for older firmware/mocks
+			LegacyDiskID     any    `json:"disk_id"`
+			LegacyDiskName   string `json:"disk_name"`
+			LegacyProperty   string `json:"property"`
+			LegacyTotalSpace int64  `json:"total_space"`
+			LegacyFreeSpace  int64  `json:"free_space"`
 		} `json:"disk_info"`
 	}
 	if err := json.Unmarshal(env.Data, &payload); err != nil {
-		return nil, fmt.Errorf("raysharp StorageConfig/Disk/Get decode: %w", err)
+		return StorageDiskList{}, fmt.Errorf("raysharp StorageConfig/Disk/Get decode: %w", err)
 	}
-	var out []dahua.StorageDevice
-	for i, d := range payload.DiskInfo {
-		name := d.DiskName
-		if name == "" {
-			name = fmt.Sprintf("HDD-%v", d.DiskID)
-			if name == "HDD-<nil>" {
-				name = fmt.Sprintf("HDD-%d", i+1)
+	res := StorageDiskList{
+		OverWrite:     strings.TrimSpace(payload.OverWrite),
+		HDDFormatType: strings.TrimSpace(payload.HDDFormatType),
+		Disks:         make([]DiskInfo, 0, len(payload.DiskInfo)),
+	}
+	for i, raw := range payload.DiskInfo {
+		id := raw.ID
+		if id <= 0 {
+			id = flexAnyInt(raw.LegacyDiskID)
+		}
+		if id <= 0 {
+			id = i + 1
+		}
+		totalMB := raw.TotalSize
+		freeMB := raw.FreeSize
+		if totalMB == 0 && raw.LegacyTotalSpace > 0 {
+			totalMB = raw.LegacyTotalSpace
+			if totalMB >= 100*1024*1024 {
+				totalMB /= (1024 * 1024)
 			}
 		}
-		totalBytes := d.TotalSpace
-		freeBytes := d.FreeSpace
-		// Raysharp reports disk capacity in MB when < 100,000,000
-		if totalBytes > 0 && totalBytes < 100*1024*1024 {
-			totalBytes *= 1024 * 1024
-			freeBytes *= 1024 * 1024
+		if freeMB == 0 && raw.LegacyFreeSpace > 0 {
+			freeMB = raw.LegacyFreeSpace
+			if freeMB >= 100*1024*1024 {
+				freeMB /= (1024 * 1024)
+			}
 		}
+		diskType := strings.TrimSpace(raw.DiskType)
+		if diskType == "" {
+			diskType = strings.TrimSpace(raw.LegacyProperty)
+		}
+		devType := strings.TrimSpace(raw.DeviceType)
+		if devType == "" {
+			devType = "Normal"
+		}
+		d := DiskInfo{
+			ID:           id,
+			DisplayID:    flexAnyString(raw.DisplayID),
+			SlotNo:       raw.SlotNo,
+			Model:        strings.TrimSpace(raw.Model),
+			SerialNo:     strings.TrimSpace(raw.SerialNo),
+			Firmware:     strings.TrimSpace(raw.Firmware),
+			DeviceType:   devType,
+			Status:       strings.TrimSpace(raw.Status),
+			TotalSizeMB:  totalMB,
+			FreeSizeMB:   freeMB,
+			DiskType:     diskType,
+			FormatEnable: raw.FormatEnable,
+			Name:         strings.TrimSpace(raw.LegacyDiskName),
+		}
+		d.Name = formatRaysharpDiskName(d, i)
+		res.Disks = append(res.Disks, d)
+	}
+	return res, nil
+}
+
+// GetStorageInfo queries /API/StorageConfig/Disk/Get and converts disk_info[]
+// into []dahua.StorageDevice.
+func (c *Client) GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, error) {
+	list, err := c.GetStorageDisks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dahua.StorageDevice, 0, len(list.Disks))
+	for _, d := range list.Disks {
+		totalBytes := d.TotalSizeMB * 1024 * 1024
+		freeBytes := d.FreeSizeMB * 1024 * 1024
 		usedBytes := totalBytes - freeBytes
 		if usedBytes < 0 {
 			usedBytes = 0
 		}
-		rwType := "ReadWrite"
-		if strings.EqualFold(d.Property, "ReadOnly") || strings.EqualFold(d.Property, "RO") {
-			rwType = "ReadOnly"
-		}
+		rwType := normalizeRaysharpDiskWorkMode(d.DiskType)
 		st := strings.ToLower(d.Status)
-		isErr := strings.Contains(st, "err") || strings.Contains(st, "bad")
+		isErr := strings.Contains(st, "err") || strings.Contains(st, "bad") || strings.Contains(st, "fail") || strings.Contains(st, "abnormal")
 		needFmt := strings.Contains(st, "unformat") || strings.Contains(st, "noformat")
 		out = append(out, dahua.StorageDevice{
-			Name:  name,
+			Name:  d.Name,
 			State: d.Status,
 			Details: []dahua.StorageDetail{
 				{
-					Path:         name,
+					Path:         d.Name,
 					Type:         rwType,
 					TotalBytes:   totalBytes,
 					UsedBytes:    usedBytes,
@@ -470,13 +636,147 @@ func (c *Client) GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, err
 	return out, nil
 }
 
-// FormatStorage formats a storage disk on the Raysharp NVR/IPC.
+// ParseDiskID extracts a 1-based Raysharp disk ID from selectors such as
+// "HDD-1", "SD-1", "Disk-2", "/dev/sda" (->1), or "1".
+func ParseDiskID(selector string) (int, bool) {
+	s := strings.TrimSpace(selector)
+	if s == "" {
+		return 0, false
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "/dev/sd") && len(low) == len("/dev/sd")+1 && low[len(low)-1] >= 'a' && low[len(low)-1] <= 'z' {
+		return int(low[len(low)-1]-'a') + 1, true
+	}
+	for _, p := range []string{"hdd-", "hdd_", "hdd", "sd-", "sd_", "sd", "disk-", "disk_", "disk", "esata-", "usb-", "raid-"} {
+		if strings.HasPrefix(low, p) {
+			rem := strings.TrimSpace(low[len(p):])
+			if n, err := strconv.Atoi(rem); err == nil && n > 0 {
+				return n, true
+			}
+		}
+	}
+	if n, err := strconv.Atoi(low); err == nil && n > 0 {
+		return n, true
+	}
+	return 0, false
+}
+
+func (c *Client) resolveDiskID(ctx context.Context, name string) (int, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, fmt.Errorf("raysharp: disk name is required: %w", ErrInvalidParam)
+	}
+	if list, err := c.GetStorageDisks(ctx); err == nil && len(list.Disks) > 0 {
+		for _, d := range list.Disks {
+			if strings.EqualFold(d.Name, name) ||
+				(d.DisplayID != "" && strings.EqualFold(d.DisplayID, name)) ||
+				(d.SerialNo != "" && strings.EqualFold(d.SerialNo, name)) ||
+				strconv.Itoa(d.ID) == name {
+				return d.ID, nil
+			}
+		}
+	}
+	if id, ok := ParseDiskID(name); ok {
+		return id, nil
+	}
+	return 0, fmt.Errorf("raysharp: invalid or unknown disk %q: %w", name, ErrInvalidParam)
+}
+
+// FormatStorage formats a storage disk on the Raysharp NVR/IPC via
+// POST /API/StorageConfig/Disk/Format with PBKDF2 SecondaryAuth.
 func (c *Client) FormatStorage(ctx context.Context, name string) error {
-	_, err := c.Call(ctx, "StorageConfig/Disk/Set", map[string]any{
+	diskID, err := c.resolveDiskID(ctx, name)
+	if err != nil {
+		return err
+	}
+	req := map[string]any{
+		"hdd_id":          []int{diskID},
 		"hdd_format_type": "AllHddData",
-		"disk_name":       name,
-	})
+	}
+	auth, authErr := c.SecondaryAuth(ctx, "")
+	if authErr == nil {
+		req["base_secondary_authentication"] = auth
+	} else if !errors.Is(authErr, ErrUnsupported) {
+		return authErr
+	}
+	_, err = c.Call(ctx, "StorageConfig/Disk/Format", req)
 	return err
+}
+
+// GetFormatProgress polls POST /API/StorageConfig/Disk/Format/Progress.
+func (c *Client) GetFormatProgress(ctx context.Context) (map[string]any, error) {
+	env, err := c.Call(ctx, "StorageConfig/Disk/Format/Progress", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(env.Data, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ChangePasswordEncrypted changes a device account password using Raysharp's
+// TransKey encrypted flow (base_secondary_authentication + base_enc_password)
+// with graceful fallback to legacy plaintext /API/Login/Password/Set when
+// Maintenance/TransKey/Get returns HTTP 404 / not_found.
+func (c *Client) ChangePasswordEncrypted(ctx context.Context, username, newPass string) error {
+	if newPass == "" {
+		return fmt.Errorf("raysharp: new password cannot be empty: %w", ErrInvalidParam)
+	}
+	targetUser := strings.TrimSpace(username)
+	if targetUser == "" {
+		targetUser = c.Username()
+	}
+	if targetUser == "" {
+		targetUser = "admin"
+	}
+
+	secAuth, encPass, err := c.EncryptPassword(ctx, newPass, "")
+	if err == nil {
+		req := map[string]any{
+			"username":                      targetUser,
+			"base_secondary_authentication": secAuth,
+			"base_enc_password":             encPass,
+		}
+		_, callErr := c.Call(ctx, "Login/Password/Set", req)
+		if callErr != nil && errors.Is(callErr, ErrUnsupported) {
+			// Some firmware exposes password change via SystemConfig/User/Set.
+			slot := "ADMIN"
+			if !strings.EqualFold(targetUser, "admin") {
+				slot = targetUser
+			}
+			_, callErr = c.Call(ctx, "SystemConfig/User/Set", map[string]any{
+				"type":                          "SavePassword",
+				"user_level":                    slot,
+				"username":                      targetUser,
+				"base_secondary_authentication": secAuth,
+				"base_enc_password":             encPass,
+			})
+		}
+		if callErr != nil {
+			return callErr
+		}
+		if strings.EqualFold(targetUser, c.Username()) {
+			c.SetPassword(newPass)
+		}
+		return nil
+	}
+	if !errors.Is(err, ErrUnsupported) {
+		return err
+	}
+
+	// Legacy firmware without TransKey/Get: fall back to plaintext Login/Password/Set.
+	if _, err := c.Call(ctx, "Login/Password/Set", map[string]any{
+		"username": targetUser,
+		"password": newPass,
+	}); err != nil {
+		return err
+	}
+	if strings.EqualFold(targetUser, c.Username()) {
+		c.SetPassword(newPass)
+	}
+	return nil
 }
 
 // GetAutoReboot queries /API/Maintenance/AutoReboot/Get.
@@ -667,15 +967,58 @@ func (c *Client) GetPictureCaps(ctx context.Context, channel int) (map[string]an
 	return out, nil
 }
 
-// PTZMove maps standard PTZ codes to /API/PreviewChannel/PTZ/Control.
+// PTZMove maps standard PTZ movement and preset codes to /API/PreviewChannel/PTZ/Control.
+// Live PreviewChannel/PTZ/Range requires Ptz_Cmd_ZoomMinus/Add, FocusMinus/Add,
+// IrisMinus/Add, and Ptz_Cmd_CallPreset/AddPreset/ClearPreset.
 func (c *Client) PTZMove(ctx context.Context, channel int, code string, speed int, start bool) error {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return fmt.Errorf("raysharp PTZ: empty code: %w", ErrInvalidParam)
+	}
+	chKey := ChannelKey(channel)
+
+	// Handle preset commands ("GotoPreset", "SetPreset", "ClearPreset", or "GotoPreset:5").
+	baseCode := code
+	presetNo := speed
+	if prefix, suffix, hasColon := strings.Cut(code, ":"); hasColon {
+		baseCode = strings.TrimSpace(prefix)
+		n, err := strconv.Atoi(strings.TrimSpace(suffix))
+		if err != nil {
+			return fmt.Errorf("raysharp PTZ: invalid PTZ preset %q: %w", code, ErrInvalidParam)
+		}
+		presetNo = n
+	}
+	switch baseCode {
+	case "GotoPreset", "SetPreset", "ClearPreset":
+		if presetNo < 1 || presetNo > 255 {
+			return fmt.Errorf("raysharp PTZ: preset %d out of range [1..255]: %w", presetNo, ErrInvalidParam)
+		}
+		req := map[string]any{
+			"channel":         chKey,
+			"preset_point_no": presetNo,
+			"state":           "Start",
+		}
+		switch baseCode {
+		case "GotoPreset":
+			req["cmd"] = "Ptz_Cmd_CallPreset"
+		case "SetPreset":
+			req["cmd"] = "Ptz_Cmd_AddPreset"
+			req["preset_point_name"] = fmt.Sprintf("Preset%d", presetNo)
+			req["preset_point_time"] = 10
+		case "ClearPreset":
+			req["cmd"] = "Ptz_Cmd_ClearPreset"
+		}
+		_, err := c.Call(ctx, "PreviewChannel/PTZ/Control", req)
+		return err
+	}
+
 	if speed < 1 {
 		speed = 1
 	}
 	if speed > 8 {
 		speed = 8
 	}
-	// Map Dahua PTZ code to Raysharp Ptz_Cmd_*
+	// Map canonical PTZ codes to live-verified Raysharp Ptz_Cmd_* names.
 	cmdMap := map[string]string{
 		"Up":        "Ptz_Cmd_Up",
 		"Down":      "Ptz_Cmd_Down",
@@ -685,23 +1028,27 @@ func (c *Client) PTZMove(ctx context.Context, channel int, code string, speed in
 		"LeftDown":  "Ptz_Cmd_DownLeft",
 		"RightUp":   "Ptz_Cmd_UpRight",
 		"RightDown": "Ptz_Cmd_DownRight",
-		"ZoomWide":  "Ptz_Cmd_ZoomDec",
-		"ZoomTele":  "Ptz_Cmd_ZoomInc",
-		"FocusNear": "Ptz_Cmd_FocusDec",
-		"FocusFar":  "Ptz_Cmd_FocusInc",
-		"IrisLarge": "Ptz_Cmd_IrisInc",
-		"IrisSmall": "Ptz_Cmd_IrisDec",
+		"ZoomWide":  "Ptz_Cmd_ZoomMinus",
+		"ZoomTele":  "Ptz_Cmd_ZoomAdd",
+		"FocusNear": "Ptz_Cmd_FocusMinus",
+		"FocusFar":  "Ptz_Cmd_FocusAdd",
+		"IrisLarge": "Ptz_Cmd_IrisAdd",
+		"IrisSmall": "Ptz_Cmd_IrisMinus",
 	}
 	rsCmd := cmdMap[code]
 	if rsCmd == "" {
-		rsCmd = code
+		if strings.HasPrefix(code, "Ptz_Cmd_") {
+			rsCmd = code
+		} else {
+			return fmt.Errorf("raysharp PTZ: unknown PTZ code %q: %w", code, ErrInvalidParam)
+		}
 	}
 	state := "Start"
 	if !start {
 		state = "Stop"
 	}
 	_, err := c.Call(ctx, "PreviewChannel/PTZ/Control", map[string]any{
-		"channel": ChannelKey(channel),
+		"channel": chKey,
 		"cmd":     rsCmd,
 		"speed":   speed * 10,
 		"state":   state,
@@ -712,20 +1059,57 @@ func (c *Client) PTZMove(ctx context.Context, channel int, code string, speed in
 // FindRecordings queries /API/Playback/SearchRecord/Search for recorded video segments.
 func (c *Client) FindRecordings(ctx context.Context, channel int, start, end time.Time) ([]dahua.Recording, error) {
 	chKey := ChannelKey(channel)
-	req := map[string]any{
-		"channel":             []string{chKey},
-		"start_date":          start.Format("2006-01-02"),
-		"start_time":          start.Format("15:04:05"),
-		"end_date":            end.Format("2006-01-02"),
-		"end_time":            end.Format("15:04:05"),
-		"stream_mode":         "Mainstream",
-		"record_type":         0,
-		"record_type_ex":      []string{},
-		"enable_smart_search": 0,
-		"smart_region":        []int{},
-		"record_type_arr":     []string{"normal", "motion", "io", "sound", "pd&vd", "fd", "lcd", "sod", "cc", "cd", "qd", "lpd", "rsd", "intrusion"},
+	dateFmt := "MM/DD/YYYY"
+	if rngEnv, rErr := c.Call(ctx, "Playback/SearchRecord/Range", map[string]any{}); rErr == nil {
+		var rng struct {
+			DateFormat string `json:"date_format"`
+			StartDate  struct {
+				Format string `json:"format"`
+			} `json:"start_date"`
+		}
+		if json.Unmarshal(rngEnv.Data, &rng) == nil {
+			if f := strings.TrimSpace(rng.StartDate.Format); f != "" {
+				dateFmt = f
+			} else if f := strings.TrimSpace(rng.DateFormat); f != "" {
+				dateFmt = f
+			}
+		}
 	}
-	env, err := c.Call(ctx, "Playback/SearchRecord/Search", req)
+
+	buildReq := func(df string) map[string]any {
+		return map[string]any{
+			"channel":             []string{chKey},
+			"start_date":          formatRaysharpLogDate(start, df),
+			"start_time":          start.Format("15:04:05"),
+			"end_date":            formatRaysharpLogDate(end, df),
+			"end_time":            end.Format("15:04:05"),
+			"stream_mode":         "Mainstream",
+			"record_type":         0,
+			"record_type_ex":      []string{},
+			"enable_smart_search": 0,
+			"smart_region":        []int{},
+			"record_type_arr":     []string{"normal", "motion", "io", "sound", "pd&vd", "fd", "lcd", "sod", "cc", "cd", "qd", "lpd", "rsd", "intrusion"},
+		}
+	}
+
+	env, err := c.Call(ctx, "Playback/SearchRecord/Search", buildReq(dateFmt))
+	if err != nil && errors.Is(err, ErrInvalidParam) {
+		if dtEnv, dErr := c.Call(ctx, "SystemConfig/DateTime/Get", map[string]any{}); dErr == nil {
+			var dt struct {
+				DateFormat string `json:"date_format"`
+			}
+			if json.Unmarshal(dtEnv.Data, &dt) == nil {
+				if altFmt := strings.TrimSpace(dt.DateFormat); altFmt != "" && !strings.EqualFold(altFmt, dateFmt) {
+					env, err = c.Call(ctx, "Playback/SearchRecord/Search", buildReq(altFmt))
+				}
+			}
+		}
+		if err != nil && errors.Is(err, ErrInvalidParam) {
+			if disks, dErr := c.GetStorageDisks(ctx); dErr == nil && len(disks.Disks) == 0 {
+				return []dahua.Recording{}, nil
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

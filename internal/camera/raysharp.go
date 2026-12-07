@@ -2,8 +2,10 @@ package camera
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"time"
 
@@ -12,14 +14,74 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/raysharp"
 )
 
+// Compile-time OOP interface conformance assertions for core raysharpCamera capabilities.
+var (
+	_ Camera             = (*raysharpCamera)(nil)
+	_ FPSSettings        = (*raysharpCamera)(nil)
+	_ DeviceIdentity     = (*raysharpCamera)(nil)
+	_ PictureSettings    = (*raysharpCamera)(nil)
+	_ NetworkSettings    = (*raysharpCamera)(nil)
+	_ Rebooter           = (*raysharpCamera)(nil)
+	_ StorageManager     = (*raysharpCamera)(nil)
+	_ RemoteDeviceLister = (*raysharpCamera)(nil)
+	_ AutoRebootConfig   = (*raysharpCamera)(nil)
+	_ DeviceTimeConfig   = (*raysharpCamera)(nil)
+	_ Recorder           = (*raysharpCamera)(nil)
+	_ PTZControl         = (*raysharpCamera)(nil)
+	_ AIConfig           = (*raysharpCamera)(nil)
+	_ RawRPC             = (*raysharpCamera)(nil)
+)
+
 // raysharpCamera adapts *raysharp.Client to the full Camera and capability
-// interfaces (FPSSettings, DeviceIdentity, PictureSettings, NetworkSettings,
-// Rebooter, StorageManager, RemoteDeviceLister, AutoRebootConfig,
-// DeviceTimeConfig, Recorder, PTZControl, AIConfig, RawRPC).
+// interfaces (core 14 + 12 iVMS + 10 SmartPSS/NVR + NVRHealthConfig = 37).
 type raysharpCamera struct {
 	client  *raysharp.Client
 	device  config.Device
 	timeout time.Duration
+}
+
+// wrapRaysharpErr maps internal/raysharp sentinel errors onto canonical package
+// camera sentinels so the HTTP server layer maps them consistently to:
+//   - camera.ErrInvalidParam (HTTP 400)
+//   - camera.ErrAuthorityDenied (HTTP 403)
+//   - camera.ErrUnsupported (HTTP 501)
+//   - raysharp.ErrAuthFailed (preserved via %w)
+func wrapRaysharpErr(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrInvalidParam) || errors.Is(err, ErrUnsupported) || errors.Is(err, ErrAuthorityDenied) {
+		return err
+	}
+	if errors.Is(err, raysharp.ErrAuthorityDenied) {
+		return fmt.Errorf("raysharp %s: %w: %w", op, ErrAuthorityDenied, err)
+	}
+	if errors.Is(err, raysharp.ErrUnsupported) {
+		return fmt.Errorf("raysharp %s: %w: %w", op, ErrUnsupported, err)
+	}
+	if errors.Is(err, raysharp.ErrInvalidParam) {
+		return fmt.Errorf("raysharp %s: %w: %w", op, ErrInvalidParam, err)
+	}
+	return fmt.Errorf("raysharp %s: %w", op, err)
+}
+
+func (r *raysharpCamera) resolveChannel(channel int) int {
+	if channel == 0 && r.device.NVRChannel > 0 && !r.device.IsNVR && r.device.NVRID == "" {
+		return r.device.NVRChannel - 1
+	}
+	return channel
+}
+
+func (r *raysharpCamera) raysharpChannel(channel int) (int, error) {
+	if channel < 0 {
+		return 0, fmt.Errorf("raysharp: channel %d must be >= 0: %w", channel, ErrInvalidParam)
+	}
+	return r.resolveChannel(channel), nil
+}
+
+func validRaysharpIPv4(s string) bool {
+	ip := net.ParseIP(strings.TrimSpace(s))
+	return ip != nil && ip.To4() != nil
 }
 
 func toRaysharpStreamInfo(info raysharp.StreamInfo) StreamInfo {
@@ -51,7 +113,7 @@ func (r *raysharpCamera) GetSerialNumber(ctx context.Context) (string, error) {
 }
 
 func (r *raysharpCamera) Probe(ctx context.Context) ([]StreamInfo, error) {
-	if r.device.NVRChannel > 0 {
+	if r.device.NVRChannel > 0 && r.device.NVRID == "" {
 		ch := r.device.NVRChannel - 1
 		var out []StreamInfo
 		for _, s := range []int{StreamMain, StreamSub1} {
@@ -84,7 +146,11 @@ func (r *raysharpCamera) Probe(ctx context.Context) ([]StreamInfo, error) {
 }
 
 func (r *raysharpCamera) GetFPSCapability(ctx context.Context, channel, stream, width, height int, codec string) (FPSCapability, error) {
-	cur, max, src, err := r.client.GetFPSCapability(ctx, channel, stream, width, height, codec)
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return FPSCapability{}, err
+	}
+	cur, max, src, err := r.client.GetFPSCapability(ctx, ch, stream, width, height, codec)
 	if err != nil {
 		return FPSCapability{}, err
 	}
@@ -337,68 +403,101 @@ func (r *raysharpCamera) applyOSD(ctx context.Context, ch int, lines []string) S
 }
 
 func (r *raysharpCamera) ChangePassword(ctx context.Context, newUser, newPass string) error {
-	_, err := r.client.Call(ctx, "Login/Password/Set", map[string]any{
-		"username": r.device.Username,
-		"password": newPass,
-	})
-	return err
+	targetUser := strings.TrimSpace(newUser)
+	if targetUser == "" {
+		targetUser = r.device.Username
+	}
+	if newPass == "" {
+		return fmt.Errorf("raysharp: new password cannot be empty: %w", ErrInvalidParam)
+	}
+	return wrapRaysharpErr("ChangePassword", r.client.ChangePasswordEncrypted(ctx, targetUser, newPass))
 }
 
 func (r *raysharpCamera) Snapshot(ctx context.Context, channel, stream int) ([]byte, error) {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return nil, err
 	}
-	return r.client.Snapshot(ctx, channel)
+	data, err := r.client.Snapshot(ctx, ch)
+	return data, wrapRaysharpErr("Snapshot", err)
 }
 
 func (r *raysharpCamera) ChannelInfo(ctx context.Context, channel int) (string, []string, []bool, bool, error) {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return "", nil, nil, false, err
 	}
-	return r.client.GetChannelOSD(ctx, channel)
+	name, lines, enabled, supported, err := r.client.GetChannelOSD(ctx, ch)
+	return name, lines, enabled, supported, wrapRaysharpErr("ChannelInfo", err)
 }
 
 func (r *raysharpCamera) SetChannelName(ctx context.Context, channel int, name string) error {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return err
 	}
-	return r.client.SetChannelName(ctx, channel, name)
+	return wrapRaysharpErr("SetChannelName", r.client.SetChannelName(ctx, ch, name))
 }
 
 func (r *raysharpCamera) SetOSDLines(ctx context.Context, channel int, lines []string, enabled []bool) (int, error) {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return 0, err
 	}
-	return r.client.SetOSDLines(ctx, channel, lines, enabled)
+	n, err := r.client.SetOSDLines(ctx, ch, lines, enabled)
+	return n, wrapRaysharpErr("SetOSDLines", err)
 }
 
 func (r *raysharpCamera) GetPicture(ctx context.Context, channel int) (map[string]any, map[string]any, error) {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return nil, nil, err
 	}
-	return r.client.GetPicture(ctx, channel)
+	col, opts, err := r.client.GetPicture(ctx, ch)
+	return col, opts, wrapRaysharpErr("GetPicture", err)
 }
 
 func (r *raysharpCamera) SetPicture(ctx context.Context, channel int, colorChanges, optionsChanges map[string]any) (map[string]any, map[string]any, error) {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return nil, nil, err
 	}
-	return r.client.SetPicture(ctx, channel, colorChanges, optionsChanges)
+	col, opts, err := r.client.SetPicture(ctx, ch, colorChanges, optionsChanges)
+	return col, opts, wrapRaysharpErr("SetPicture", err)
 }
 
 func (r *raysharpCamera) GetPictureCaps(ctx context.Context, channel int) (map[string]any, error) {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return nil, err
 	}
-	return r.client.GetPictureCaps(ctx, channel)
+	caps, err := r.client.GetPictureCaps(ctx, ch)
+	return caps, wrapRaysharpErr("GetPictureCaps", err)
 }
 
 func (r *raysharpCamera) GetNetworkConfig(ctx context.Context) (dahua.NetworkConfig, error) {
-	return r.client.GetNetworkConfig(ctx)
+	cfg, err := r.client.GetNetworkConfig(ctx)
+	return cfg, wrapRaysharpErr("GetNetworkConfig", err)
 }
 
 func (r *raysharpCamera) SetStaticIP(ctx context.Context, iface string, dhcpEnable bool, ip, mask, gateway string, dns []string) error {
-	return r.client.SetStaticIP(ctx, iface, dhcpEnable, ip, mask, gateway, dns)
+	if !dhcpEnable {
+		if !validRaysharpIPv4(ip) {
+			return fmt.Errorf("raysharp: invalid IPv4 address %q: %w", ip, ErrInvalidParam)
+		}
+		if mask != "" && !validRaysharpIPv4(mask) {
+			return fmt.Errorf("raysharp: invalid subnet mask %q: %w", mask, ErrInvalidParam)
+		}
+		if gateway != "" && !validRaysharpIPv4(gateway) {
+			return fmt.Errorf("raysharp: invalid gateway %q: %w", gateway, ErrInvalidParam)
+		}
+	}
+	for _, d := range dns {
+		if strings.TrimSpace(d) != "" && !validRaysharpIPv4(d) {
+			return fmt.Errorf("raysharp: invalid DNS IPv4 %q: %w", d, ErrInvalidParam)
+		}
+	}
+	return wrapRaysharpErr("SetStaticIP", r.client.SetStaticIP(ctx, iface, dhcpEnable, ip, mask, gateway, dns))
 }
 
 func (r *raysharpCamera) GetWiFiConfig(ctx context.Context) (map[string]map[string]any, error) {
@@ -406,7 +505,7 @@ func (r *raysharpCamera) GetWiFiConfig(ctx context.Context) (map[string]map[stri
 }
 
 func (r *raysharpCamera) SetWiFiConfig(ctx context.Context, iface, ssid, password, encryption string) error {
-	return fmt.Errorf("raysharp: Wi-Fi config not supported on this model")
+	return fmt.Errorf("raysharp: Wi-Fi config not supported on this model: %w", ErrUnsupported)
 }
 
 func (r *raysharpCamera) ScanWiFi(ctx context.Context) ([]dahua.WiFiAP, error) {
@@ -414,49 +513,56 @@ func (r *raysharpCamera) ScanWiFi(ctx context.Context) ([]dahua.WiFiAP, error) {
 }
 
 func (r *raysharpCamera) Reboot(ctx context.Context) error {
-	return r.client.Reboot(ctx)
+	return wrapRaysharpErr("Reboot", r.client.Reboot(ctx))
 }
 
 func (r *raysharpCamera) GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, error) {
-	return r.client.GetStorageInfo(ctx)
+	info, err := r.client.GetStorageInfo(ctx)
+	return info, wrapRaysharpErr("GetStorageInfo", err)
 }
 
 func (r *raysharpCamera) FormatStorage(ctx context.Context, name string) error {
-	return r.client.FormatStorage(ctx, name)
+	return wrapRaysharpErr("FormatStorage", r.client.FormatStorage(ctx, name))
 }
 
 func (r *raysharpCamera) GetRemoteDevices(ctx context.Context) ([]dahua.RemoteChannel, error) {
-	return r.client.GetRemoteDevices(ctx)
+	devs, err := r.client.GetRemoteDevices(ctx)
+	return devs, wrapRaysharpErr("GetRemoteDevices", err)
 }
 
 func (r *raysharpCamera) GetAutoReboot(ctx context.Context) (dahua.AutoReboot, error) {
-	return r.client.GetAutoReboot(ctx)
+	ar, err := r.client.GetAutoReboot(ctx)
+	return ar, wrapRaysharpErr("GetAutoReboot", err)
 }
 
 func (r *raysharpCamera) SetAutoReboot(ctx context.Context, ar dahua.AutoReboot) error {
-	return r.client.SetAutoReboot(ctx, ar)
+	return wrapRaysharpErr("SetAutoReboot", r.client.SetAutoReboot(ctx, ar))
 }
 
 func (r *raysharpCamera) GetTimeConfig(ctx context.Context) (dahua.TimeConfig, error) {
-	return r.client.GetTimeConfig(ctx)
+	tc, err := r.client.GetTimeConfig(ctx)
+	return tc, wrapRaysharpErr("GetTimeConfig", err)
 }
 
 func (r *raysharpCamera) SetTimeConfig(ctx context.Context, cfg dahua.TimeConfig) error {
-	return r.client.SetTimeConfig(ctx, cfg)
+	return wrapRaysharpErr("SetTimeConfig", r.client.SetTimeConfig(ctx, cfg))
 }
 
 func (r *raysharpCamera) FindRecordings(ctx context.Context, channel int, start, end time.Time) ([]dahua.Recording, error) {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return nil, err
 	}
-	return r.client.FindRecordings(ctx, channel, start, end)
+	recs, err := r.client.FindRecordings(ctx, ch, start, end)
+	return recs, wrapRaysharpErr("FindRecordings", err)
 }
 
 func (r *raysharpCamera) StreamPlayback(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return err
 	}
-	return raysharp.StreamPlayback(ctx, w, r.device.Host, r.device.Username, r.device.Password, channel, start, end)
+	return raysharp.StreamPlayback(ctx, w, r.device.Host, r.device.Username, r.device.Password, ch, start, end)
 }
 
 func (r *raysharpCamera) StreamPlaybackFast(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
@@ -468,50 +574,61 @@ func (r *raysharpCamera) StreamNative(ctx context.Context, w io.Writer, channel 
 }
 
 func (r *raysharpCamera) PTZMove(ctx context.Context, channel int, code string, speed int, start bool) error {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return err
 	}
-	return r.client.PTZMove(ctx, channel, code, speed, start)
+	return wrapRaysharpErr("PTZMove", r.client.PTZMove(ctx, ch, code, speed, start))
 }
 
 // --- AIConfig & RawRPC implementation ---
 
 func (r *raysharpCamera) GetChnSmart(ctx context.Context) ([]raysharp.ChannelSmartSummary, error) {
-	return r.client.GetChnSmart(ctx)
+	sum, err := r.client.GetChnSmart(ctx)
+	return sum, wrapRaysharpErr("GetChnSmart", err)
 }
 
 func (r *raysharpCamera) GetAISetting(ctx context.Context, channel int, ability string) (map[string]any, map[string]any, error) {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return nil, nil, err
 	}
-	return r.client.GetAISetting(ctx, channel, ability)
+	data, rng, err := r.client.GetAISetting(ctx, ch, ability)
+	return data, rng, wrapRaysharpErr("GetAISetting", err)
 }
 
 func (r *raysharpCamera) SetAISetting(ctx context.Context, channel int, ability string, changes map[string]any) (map[string]any, error) {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return nil, err
 	}
-	return r.client.SetAISetting(ctx, channel, ability, changes)
+	out, err := r.client.SetAISetting(ctx, ch, ability, changes)
+	return out, wrapRaysharpErr("SetAISetting", err)
 }
 
 func (r *raysharpCamera) GetAIAlarmLinkage(ctx context.Context, channel int, ability string) (map[string]any, error) {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return nil, err
 	}
-	return r.client.GetAIAlarmLinkage(ctx, channel, ability)
+	out, err := r.client.GetAIAlarmLinkage(ctx, ch, ability)
+	return out, wrapRaysharpErr("GetAIAlarmLinkage", err)
 }
 
 func (r *raysharpCamera) SetAIAlarmLinkage(ctx context.Context, channel int, ability string, changes map[string]any) (map[string]any, error) {
-	if channel == 0 && r.device.NVRChannel > 0 {
-		channel = r.device.NVRChannel - 1
+	ch, err := r.raysharpChannel(channel)
+	if err != nil {
+		return nil, err
 	}
-	return r.client.SetAIAlarmLinkage(ctx, channel, ability, changes)
+	out, err := r.client.SetAIAlarmLinkage(ctx, ch, ability, changes)
+	return out, wrapRaysharpErr("SetAIAlarmLinkage", err)
 }
 
 func (r *raysharpCamera) ConfigureEventPush(ctx context.Context, enable bool, targetHost string, targetPort int, targetPath string) error {
-	return r.client.ConfigureEventPush(ctx, enable, targetHost, targetPort, targetPath)
+	return wrapRaysharpErr("ConfigureEventPush", r.client.ConfigureEventPush(ctx, enable, targetHost, targetPort, targetPath))
 }
 
 func (r *raysharpCamera) CallRaw(ctx context.Context, apiPath string, reqData any) (map[string]any, error) {
-	return r.client.CallRaw(ctx, apiPath, reqData)
+	out, err := r.client.CallRaw(ctx, apiPath, reqData)
+	return out, wrapRaysharpErr("CallRaw", err)
 }

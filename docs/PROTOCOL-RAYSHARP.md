@@ -95,8 +95,55 @@ sequenceDiagram
    - Mặc định thiết bị chấp nhận JSON thuần (`Content-Type: application/json; charset=utf-8`) cho mọi request. Trên NVR 256 kênh, `/API/Login/DeviceInfo/Get` khai báo `"accepted_compress_encoding": ["gzip"]`, cho phép client gửi body nén gzip nếu payload quá lớn, nhưng JSON không nén vẫn hoạt động 100%.
 4. **Chia nhỏ Request theo Batch (`support_partial_request`)**:
    - Với NVR 256 kênh, một số endpoint nặng như `/API/IPCMaintaint/IPCDisk/Get` quy định `quota: 16, total: 256` (gửi danh sách `channel_list` tối đa 16 kênh mỗi lần).
-5. **Đổi mật khẩu dùng Ephemeral Key (`Login/TransKey/Get` & `Maintenance/TransKey/Get`)**:
-   - Các thao tác đổi mật khẩu tài khoản (`/API/SystemConfig/User/Set`) hoặc xác thực bậc 2 (`base_secondary_authentication`) sử dụng khóa phiên PBKDF2-SHA256 (`base_salt`) + ECDH/X25519 (`base_x_public` trong `sdk_se_wasm.wasm`) lấy từ `/API/Maintenance/TransKey/Get`.
+5. **Đổi mật khẩu & Xác thực bậc 2 dùng Ephemeral Key (`Maintenance/TransKey/Get`)**:
+   - Các thao tác nhạy cảm (`StorageConfig/Disk/Format`, `Login/Password/Set`, `SystemConfig/User/Set`, `Maintenance/ParamManagement/Get`, `Maintenance/Reset/Set`) sử dụng khối `base_secondary_authentication` (PBKDF2-HMAC-SHA256) và `base_enc_password` (X25519 + HKDF-SHA256 + AES-256-GCM) lấy khóa phiên từ `/API/Maintenance/TransKey/Get` (chi tiết mục 2.3).
+6. **Lỗi ngắt kết nối TCP Keep-Alive ngay sau HTTP `404` trên IPC (`6M019A` / `VC31`)**:
+   - Firmware camera IP (`VC31`) đóng socket TCP keep-alive ngay lập tức sau khi trả về HTTP `404` (`{"version":"1.0","error_code":"not_found"}`), khiến yêu cầu `POST` hợp lệ tiếp theo trên kết nối tái sử dụng gặp `io.EOF` / `io.ErrUnexpectedEOF`.
+   - Cách xử lý chuẩn trong `internal/raysharp/client.go`: đóng toàn bộ idle connection (`CloseIdleConnections()`) ngay sau mọi phản hồi HTTP ngoài `2xx`, đồng thời tự động thử lại `1` lần trên kết nối mới khi các thao tác đọc idempotent (`/Get`, `/Range`, `/Search`, `/Check`, `/Progress`) gặp `EOF`.
+7. **Bẫy Payload `4.67 MB` của `/API/SystemConfig/User/Range` trên NVR 256 kênh**:
+   - Trên đầu ghi `N10256N`, `SystemConfig/User/Range` trả về **4.67 MB** (ma trận quyền cho 512 slot người dùng × 256 kênh), trong khi `SystemConfig/User/Get` chỉ `77 KB` và `Schedules/Record/Get` là `143 KB`. **Tuyệt đối không gọi `SystemConfig/User/Range`** trong các luồng vận hành thường nhật — luôn dùng `SystemConfig/User/Get` kết hợp `{"user_level": "<slot>", "type": "GetPermission"}` cho từng tài khoản đang bật.
+8. **Phân biệt route thực tế giữa NVR và IPC**:
+   - **Motion Detection**: Luôn dùng `/API/Event/SettingConfig/{Range,Get,Set}` (`ability: "MotionDetection"`) + `/API/Event/AlarmLinkage/{Get,Set}` + `/API/Event/Plan/{Get,Set}` (route `/API/AlarmConfig/Motion` trả `404` trên NVR và `400` trên IPC).
+   - **P2P Cloud**: Luôn dùng `p2p_switch` trong `/API/NetworkConfig/NetBase/{Get,Set}` và `p2p_id` / `network_state` trong `/API/SystemInfo/Base/Get` (route `/API/NetworkConfig/P2P` trả `404` trên cả hai).
+   - **Khôi phục cài đặt gốc an toàn**: `/API/Maintenance/Reset/Set` bắt buộc truyền `"factory_type": "restore_defaults"` (giữ nguyên cấu hình mạng và mật khẩu quản trị, **không** gửi full-wipe).
+
+### 2.3 Mật Mã `TransKey` Thuần Go (`internal/raysharp/crypto.go` — Go `1.25+` stdlib, `CGO_ENABLED=0`)
+
+Hoàn toàn không cần `sdk_se_wasm.wasm` hay thư viện C/CGO — toàn bộ mật mã Raysharp được hiện thực trực tiếp bằng thư viện chuẩn Go (`crypto/pbkdf2`, `crypto/ecdh`, `crypto/hkdf`, `crypto/aes`, `crypto/cipher`, `crypto/sha256`):
+
+1. **Xác thực bậc 2 (`base_secondary_authentication` — PBKDF2-HMAC-SHA256)**:
+   - Bước 1: Gửi `POST /API/Maintenance/TransKey/Get` với `{"type": ["base_salt"]}` → nhận `Key_lists[0] = {"type": "base_salt", "seq": <int>, "iter": 10086, "key": "<44-char base64url>"}`.
+   - Bước 2: Giải mã **`saltBytes = base64url_decode(key)`** thành `32` byte nhị phân thô (**bắt buộc dùng byte thô sau giải mã, không dùng chuỗi ASCII**).
+   - Bước 3: Tính `dk = PBKDF2-HMAC-SHA256(utf8(secret), saltBytes, iter, 32)` và mã hóa `cipher = base64_std(dk)`.
+   - Bước 4: Đính kèm `"base_secondary_authentication": {"seq": seq, "cipher": cipher}` vào body request.
+
+2. **Mã hóa mật khẩu trên đường truyền (`base_enc_password` — X25519 + HKDF-SHA256 + AES-256-GCM)**:
+   - Bước 1: Gửi `POST /API/Maintenance/TransKey/Get` với `{"type": ["base_salt", "base_x_public"]}` → `base_x_public.key` có dạng `"0" + base64_std(serverPubKey32B)`.
+   - Bước 2: Tạo cặp khóa tạm `ecdh.X25519()` → tính khóa chung `shared = ECDH(ephPriv, base64_decode(key[1:]))`.
+   - Bước 3: Mở rộng khóa bằng HKDF-Expand-SHA256 (không trích xuất lại):
+     - `aesKey = HKDF-Expand(SHA256, shared, "expand key", 32)`
+     - `iv     = HKDF-Expand(SHA256, shared, "expand iv", 12)`
+   - Bước 4: Mã hóa AES-256-GCM không AAD và ghép theo đúng thứ tự wire của Raysharp:
+     - **`blob = ciphertext || iv (12B) || tag (16B)`** *(lưu ý Go `gcm.Seal` trả `ciphertext || tag`, cần chèn `iv` 12 byte vào giữa `ciphertext` và `tag`!)*.
+   - Bước 5: Đính kèm:
+     ```json
+     "base_enc_password": {
+       "seq": "<base_x_public.seq>",
+       "peer_key": "0<base64_std(ephPub32B)>",
+       "cipher": "0<base64_std(ct || iv || tag)>"
+     }
+     ```
+   - Nếu thiết bị đời cũ trả `404 not_found` cho `Maintenance/TransKey/Get`, driver tự động hạ cấp mượt về luồng plaintext tương thích ngược.
+
+### 2.4 Bảng Ánh Xạ Mã Lỗi Firmware → Sentinel Error (`APIError.Unwrap`)
+
+| Sentinel (`internal/raysharp` → `internal/camera`) | Mã HTTP / `error_code` / `reason` thực tế từ firmware & `ENU.js` | HTTP Status trên `kspcam` |
+|---|---|---|
+| `ErrSessionExpired` *(tự động login lại 1 lần)* | HTTP `401`, `one_IE`, `no_login`, `expired`, `session_invalid`, `no_heartbeat`, `forced_offline`, `logout` | *(Retry tự động)* |
+| `ErrAuthorityDenied` → `camera.ErrAuthorityDenied` | HTTP `403`, `no_permission`, `overreach`, `black_ip`, `permission_denied`, `access_denied`, `remote_access_denied`, `netip_limited`, `current_pwd_error`, `current_pwd_error_ntime`, `user_auth_failed`, `verify_failed` | `403 Forbidden` |
+| `ErrUnsupported` → `camera.ErrUnsupported` | HTTP `404`, `no_support`, `not_found`, `unsupported`, hoặc `reason` chứa `"Not support"` | `501 Not Implemented` |
+| `ErrInvalidParam` → `camera.ErrInvalidParam` | `param_error`, `illegal_param`, `invalid_argument`, `time_error`, `err_net_config_invalid`, `invalid_region_error`, `parameter_error`, `detection_type_error`, `not_exist_necessary_params` | `400 Bad Request` |
+| `ErrAuthFailed` | Sai thông tin Digest tại `/API/Web/Login` (`401`/`403` bước 2 hoặc `result: "failed"`) | `502 Bad Gateway` |
 
 ---
 
@@ -201,9 +248,26 @@ Mọi endpoint dưới đây đều nhận `POST /API/<Path>/<Action>` (trong đ
 | **Đọc/Ghi Giờ & NTP** | `/API/SystemConfig/DateTime/{Get,Set}` & `/API/SystemConfig/NTP/{Get,Set}` | Quản lý `date`, `time`, `time_zone`, `ntp_enable`, `server`. |
 | **Tự Động Reboot** | `/API/Maintenance/AutoReboot/{Get,Set}` | `auto_reboot` (`bool`), `maintenance_interval` (`"7 Day"`), `maintenance_time` (`"00:00-02:00"`). |
 | **Khởi Động Lại Ngay** | `/API/Maintenance/DeviceReboot/Set` (hoặc `/API/Maintenance/DeviceReboot`) | Khởi động lại thiết bị từ xa. |
-| **Quản Lý Ổ Đĩa / HDD** | `/API/StorageConfig/Disk/{Get,Set}` | Đọc `disk_info[]`, `hdd_format_type`, `over_write`. |
+| **Quản Lý Ổ Đĩa / HDD** | `/API/StorageConfig/Disk/{Get,Control,Set,Format}` | `Disk/Get` trả về `over_write` (`Off\|Auto\|1Day..90Days`) và `disk_info[]` với các khóa thực tế: `id` (1..29), `display_id`, `slot_no`, `model`, `serial_no`, `firmware`, `device_type` (`Normal\|Sd\|Esata\|Usb\|Network\|Raid`), `status`, `total_size` (MB), `free_size` (MB), `disk_type` (`ReadAndWriteDisk\|RedundantDisk\|ReadOnlyDisk`), `format_enable`. Đổi chế độ R/W qua `Disk/Control` (`operation_type: "editHDD"`, `Info: {id, disk_type}`) hoặc `Disk/Set`. Format qua **`POST /API/StorageConfig/Disk/Format`** với `hdd_id: [int]`, `hdd_format_type: "AllHddData"`, `base_secondary_authentication` (và theo dõi tiến độ qua `Disk/Format/Progress`). |
 | **Tra Cứu Ghi Hình** | `/API/Playback/SearchMonth/Get` & `/API/Playback/SearchRecord/Search` | Tìm kiếm lịch sử ghi hình theo tháng và danh sách đoạn video trong ngày (`channel: ["CH2"]`, `start_date`, `start_time`, `end_date`, `end_time`, `stream_mode: "Mainstream"`). |
-| **Điều Khiển PTZ** | `/API/PreviewChannel/PTZ/Control` | Điều khiển xoay/zoom PTZ (`channel`, `cmd`, `speed`, `state`). |
+| **Điều Khiển PTZ & Preset** | `/API/PreviewChannel/PTZ/{Range,Get,Control}` | Danh sách lệnh chuẩn từ `PTZ/Range`: `Ptz_Cmd_Up/Down/Left/Right/UpLeft/UpRight/DownLeft/DownRight`, **`Ptz_Cmd_ZoomMinus`/`Add`**, **`Ptz_Cmd_FocusMinus`/`Add`**, **`Ptz_Cmd_IrisMinus`/`Add`**, và preset `Ptz_Cmd_CallPreset` / `Ptz_Cmd_AddPreset` / `Ptz_Cmd_ClearPreset` (`preset_point_no: 1..255`). Đọc preset đã lưu từ `PTZ/Get` (`preset_point_obj[]` hoặc mảng legacy `preset_point[]`). |
+
+### 3.4 Tóm Tắt 314-Route `pageURIEnum` & Nhóm Mở Rộng iVMS / SmartPSS / NVR (22+ Interface)
+
+| Nhóm Chức Năng | Endpoint Raysharp Đã Kiểm Chứng Live | Ghi Chú Schema & Khác Biệt NVR / IPC |
+|---|---|---|
+| **Lịch Ghi & Trạng Thái Ghi** | `RecordConfig/{Get,Set}`, `Schedules/Record/{Get,Set}`, `SystemInfo/Record/Get` | `record_switch`, `stream_mode` (`Mainstream\|DualStream\|Substream`), `prerecord`; lịch tuần theo `category[].schedule_list[]` (`weekday`, `start_time: 0..1439`, `end_time: 0..1440`). |
+| **Vùng Che Riêng Tư (Privacy Mask)** | `ChannelConfig/VideoCover/{Range,Get,Set}` | `privacy_zone_enable`, `zone_info[{zone_no, zone_enable, rect:{left, top, width, height}}]` trên hệ tọa độ gốc **`704×576` PAL** (tối đa 4–6 vùng tùy kênh). |
+| **Phát Hiện Chuyển Động (Motion)** | `Event/SettingConfig/{Range,Get,Set}` (`MotionDetection`) + `Event/AlarmLinkage/{Get,Set}` + `Event/Plan/{Get,Set}` | `switch`, `sensitivity` (`1..8` ↔ `0..5`), `mbrow` (`30`), `mbcol` (`44`), `region_setting` (mảng phẳng `0/1` dài `1600`, nội suy 2 chiều không mất dữ liệu `30×44 ↔ 18×22`). |
+| **SMD (Người / Phương Tiện)** | `Event/SettingConfig/{Get,Set}` (`MotionDetection` & `HumanVehicle`) | Hỗ trợ luồng kép: ưu tiên `MotionDetection` (`smart_motion_detection` + `target_type: ["Pedestrian","Vehicle"]`), tự động fallback `HumanVehicle` (`switch` + `detection_type` + `sensitivity 1..100`). |
+| **Cảnh Báo Ngoại Lệ Hệ Thống** | `AlarmConfig/Exception/{Range,Get,Set}` | `exception_info.{disk_error, no_space_on_disk, video_loss, fan_abnormal}` (`switch`, `buzzer`, `alarm_out[]`, `show_message`, `send_email`). Hoạt động trên NVR (`200 OK`), trả `404` (`ErrUnsupported`) trên IPC. |
+| **Răn Đe Chủ Động (Đèn / Còi)** | `PreviewChannel/Floodlight2AudioAlarm/{Get,Set}` + `AlarmConfig/{Deterrence,Siren}/Get` | `floodlight_switch`, `audioAlarm_switch`, `redBlueLight_switch`, `audioAlarm_value` (`1..10`); kích hoạt tức thời bằng `operation_type: "Floodlight"\|"AudioAlarm"\|"RedBlueLight"`. |
+| **Che Ống Kính & Theo Dõi Thông Minh** | `PreviewChannel/ControlBtn/{Get,Set}` (`privacy_protection`) + `PreviewChannel/PTZ/Range` (`Ptz_QuickUse_AutoHumanTrace`) + `AI/Setup/Tracking/{Get,Set}` | `PrivacyProtection` (LensMask) kiểm chứng sống trên IPC `6M019A`; `AutoHumanTrace` kiểm tra trung thực và báo `SupportedSmartTrack: false` nếu không hỗ trợ. |
+| **Mạng Nâng Cao, Bảo Mật, P2P & DST** | `NetworkConfig/{NetBase,https,Rtsp,IPFilter,Onvif}/{Get,Set}`, `SystemConfig/{General,DateTime,DST}/{Get,Set}` | `NetBase.port[]` (Web/Rtsp/Https/Client + UPnP), `p2p_switch`, `video_encrypt_transfer[]`, `IPFilter` (`Whitelist\|Blacklist`), `Onvif` (NVR), `Rtsp` (IPC), `DST` (`Week\|Date`, `time_offset` 1/2 giờ). |
+| **Quản Lý Kênh NVR & Quét LAN** | `ChannelConfig/IPChannel/{Get,Set}`, `SystemInfo/Channel/Get`, `ChannelConfig/RemoteDev/Search` | Thêm/sửa (`operation_type: "AddOrEditChannel"`), xóa (`remove_ipc: ["CHn"], force_delete: true`), quét LAN qua `RemoteDev/Search` (`device_info[]`). Trả `404` (`ErrUnsupported`) trên IPC. |
+| **Nhật Ký Thiết Bị (Audit Logs)** | `Maintenance/Log/{Range,Search}` | Định dạng ngày đọc động từ `Log/Range` (`MM/DD/YYYY` mặc định), trả `data.log[]` (tối đa 1000 bản ghi/lần). |
+| **Tài Khoản & Phân Quyền** | `SystemConfig/User/{Get,Set}` *(không bao giờ gọi `User/Range`)* | Đọc `user_info.{ADMIN,USER1..}` + `GetPermission`; tạo user ở slot `USERx` trống đầu tiên (`SavePassword` mã hóa `TransKey` + `SavePermission`); cấm tuyệt đối xóa `ADMIN`. |
+| **Sao Lưu & Khôi Phục An Toàn** | `Maintenance/ParamManagement/Get`, `Maintenance/Reset/Set` | `ParamManagement/Get` kèm `SecondaryAuth` trả Base64 `.bin` (`data.param`) → tính `SizeBytes` + `SHA256` trong bộ nhớ và hủy buffer ngay, không lộ raw bytes; `Reset/Set` luôn dùng `factory_type: "restore_defaults"`. |
 
 ---
 

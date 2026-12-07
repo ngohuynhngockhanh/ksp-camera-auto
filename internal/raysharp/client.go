@@ -37,8 +37,139 @@ import (
 // ErrAuthFailed is returned when Digest credentials are rejected.
 var ErrAuthFailed = errors.New("raysharp: authentication failed")
 
-// ErrSessionExpired is returned when the device reports "one_IE", "no_login", or "expired".
+// ErrSessionExpired is returned when the device reports a session-invalid or
+// expired error code ("one_IE", "no_login", "expired", "session_invalid",
+// "no_heartbeat", "forced_offline", "logout") or HTTP 401.
 var ErrSessionExpired = errors.New("raysharp: session expired or invalid csrf token")
+
+// ErrAuthorityDenied is returned when the authenticated user lacks privilege
+// or fails secondary authentication / IP access checks.
+var ErrAuthorityDenied = errors.New("raysharp: authority denied")
+
+// ErrUnsupported is returned when an endpoint or feature is not supported by
+// the target Raysharp firmware (HTTP 404, "not_found", "no_support", or
+// per-channel "Not support").
+var ErrUnsupported = errors.New("raysharp: unsupported capability")
+
+// ErrInvalidParam is returned when the device rejects a malformed or
+// out-of-range parameter.
+var ErrInvalidParam = errors.New("raysharp: invalid parameter")
+
+// APIError is a typed Raysharp HTTP JSON API failure carrying HTTP status,
+// firmware error_code, and human-readable reason. Its Unwrap method translates
+// live Raysharp error codes onto package sentinel errors.
+type APIError struct {
+	Path       string
+	HTTPStatus int
+	ErrorCode  string
+	Reason     string
+}
+
+func (e *APIError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.HTTPStatus != 0 && (e.HTTPStatus < 200 || e.HTTPStatus >= 300) {
+		if e.ErrorCode != "" || e.Reason != "" {
+			return fmt.Sprintf("raysharp %s HTTP %d: %s (%s)", e.Path, e.HTTPStatus, e.ErrorCode, e.Reason)
+		}
+		return fmt.Sprintf("raysharp %s HTTP %d", e.Path, e.HTTPStatus)
+	}
+	return fmt.Sprintf("raysharp %s failed: %s (%s)", e.Path, e.ErrorCode, e.Reason)
+}
+
+func (e *APIError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	code := strings.ToLower(strings.TrimSpace(e.ErrorCode))
+	reason := strings.ToLower(strings.TrimSpace(e.Reason))
+
+	if e.HTTPStatus == http.StatusUnauthorized || isSessionExpiredCode(code) {
+		return ErrSessionExpired
+	}
+	if e.HTTPStatus == http.StatusForbidden || isAuthorityDeniedCode(code) {
+		return ErrAuthorityDenied
+	}
+	if e.HTTPStatus == http.StatusNotFound || isUnsupportedCode(code) || strings.Contains(reason, "not support") {
+		return ErrUnsupported
+	}
+	if isInvalidParamCode(code) {
+		return ErrInvalidParam
+	}
+	return nil
+}
+
+func isSessionExpiredCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "one_ie", "no_login", "expired", "session_invalid", "no_heartbeat", "forced_offline", "logout":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAuthorityDeniedCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "no_permission", "overreach", "black_ip", "permission_denied",
+		"access_denied", "remote_access_denied", "netip_limited",
+		"current_pwd_error", "current_pwd_error_ntime", "user_auth_failed",
+		"verify_failed":
+		return true
+	default:
+		return false
+	}
+}
+
+func isUnsupportedCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "no_support", "not_found", "unsupported":
+		return true
+	default:
+		return false
+	}
+}
+
+func isInvalidParamCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "param_error", "illegal_param", "invalid_argument", "time_error",
+		"err_net_config_invalid", "invalid_region_error", "parameter_error",
+		"detection_type_error", "not_exist_necessary_params":
+		return true
+	default:
+		return false
+	}
+}
+
+func isIdempotentReadPath(apiPath string) bool {
+	p := strings.TrimPrefix(strings.TrimSpace(apiPath), "/")
+	p = strings.TrimPrefix(p, "API/")
+	switch {
+	case strings.HasSuffix(p, "/Get"),
+		strings.HasSuffix(p, "/Range"),
+		strings.HasSuffix(p, "/Search"),
+		strings.HasSuffix(p, "/Check"),
+		strings.HasSuffix(p, "/Progress"),
+		strings.HasSuffix(p, "/GetId"),
+		strings.HasSuffix(p, "/GetByIndex"),
+		strings.HasSuffix(p, "/GetById"),
+		p == "Login/Heartbeat":
+		return true
+	default:
+		return false
+	}
+}
+
+func isTransientEOFErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "eof") || strings.Contains(msg, "connection reset by peer") || strings.Contains(msg, "broken pipe")
+}
 
 // Client manages an authenticated HTTP session with a Raysharp NVR or IP camera.
 type Client struct {
@@ -353,8 +484,54 @@ func (c *Client) extractSessionLocked(resp *http.Response, body []byte) error {
 	return nil
 }
 
+// DeviceType returns the device_type reported during login (e.g. "N10256-16HDD" or "IPC").
+func (c *Client) DeviceType() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.devType
+}
+
+// Username returns the configured username on the client.
+func (c *Client) Username() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.username
+}
+
+// Host returns the configured device host.
+func (c *Client) Host() string {
+	return c.host
+}
+
+// Port returns the configured HTTP port.
+func (c *Client) Port() int {
+	return c.port
+}
+
+// SetPassword updates the in-memory credential used for subsequent re-login or
+// secondary-authentication calls after a password change succeeds.
+func (c *Client) SetPassword(newPass string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.password = newPass
+}
+
+func (c *Client) currentPassword() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.password
+}
+
+func (c *Client) closeIdleConnections() {
+	if c == nil || c.httpClient == nil {
+		return
+	}
+	c.httpClient.CloseIdleConnections()
+}
+
 // Call invokes POST /API/<apiPath> with {"version":"1.0","data":reqData},
-// logging in automatically if needed and retrying once on session expiry.
+// logging in automatically if needed, retrying once on IPC keep-alive EOF for
+// idempotent read paths, and retrying once on session expiry.
 func (c *Client) Call(ctx context.Context, apiPath string, reqData any) (*APIEnvelope, error) {
 	apiPath = strings.TrimPrefix(strings.TrimSpace(apiPath), "/")
 	apiPath = strings.TrimPrefix(apiPath, "API/")
@@ -370,7 +547,7 @@ func (c *Client) Call(ctx context.Context, apiPath string, reqData any) (*APIEnv
 	csrf := c.csrfToken
 	c.mu.Unlock()
 
-	env, err := c.doCall(ctx, apiPath, reqData, cookie, csrf)
+	env, err := c.doCallWithRetry(ctx, apiPath, reqData, cookie, csrf)
 	if errors.Is(err, ErrSessionExpired) {
 		c.mu.Lock()
 		c.loggedIn = false
@@ -381,6 +558,18 @@ func (c *Client) Call(ctx context.Context, apiPath string, reqData any) (*APIEnv
 		if loginErr != nil {
 			return nil, loginErr
 		}
+		env, err = c.doCallWithRetry(ctx, apiPath, reqData, cookie, csrf)
+	}
+	return env, err
+}
+
+func (c *Client) doCallWithRetry(ctx context.Context, apiPath string, reqData any, cookie, csrf string) (*APIEnvelope, error) {
+	env, err := c.doCall(ctx, apiPath, reqData, cookie, csrf)
+	if err != nil && isTransientEOFErr(err) && isIdempotentReadPath(apiPath) && (ctx == nil || ctx.Err() == nil) {
+		// IPC firmware (e.g. VC31 / 6M019A) drops keep-alive sockets right after
+		// returning HTTP 404 (not_found), causing EOF on the next POST. Purge
+		// idle sockets and retry once on a fresh TCP connection.
+		c.closeIdleConnections()
 		env, err = c.doCall(ctx, apiPath, reqData, cookie, csrf)
 	}
 	return env, err
@@ -415,13 +604,22 @@ func (c *Client) doCall(ctx context.Context, apiPath string, reqData any, cookie
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		if isTransientEOFErr(err) {
+			c.closeIdleConnections()
+		}
 		return nil, fmt.Errorf("raysharp %s: %w", apiPath, err)
 	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return nil, fmt.Errorf("raysharp read %s: %w", apiPath, err)
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// Guard against IPC half-closed keep-alive sockets after 404/non-2xx responses.
+		c.closeIdleConnections()
+	}
+	if readErr != nil {
+		if isTransientEOFErr(readErr) {
+			c.closeIdleConnections()
+		}
+		return nil, fmt.Errorf("raysharp read %s: %w", apiPath, readErr)
 	}
 
 	var env APIEnvelope
@@ -429,22 +627,35 @@ func (c *Client) doCall(ctx context.Context, apiPath string, reqData any, cookie
 		_ = json.Unmarshal(body, &env)
 	}
 
-	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, ErrSessionExpired
-	}
-	if env.ErrorCode == "one_IE" || env.ErrorCode == "no_login" || env.ErrorCode == "expired" {
-		return nil, ErrSessionExpired
+	if resp.StatusCode == http.StatusUnauthorized || isSessionExpiredCode(env.ErrorCode) {
+		return nil, &APIError{
+			Path:       apiPath,
+			HTTPStatus: resp.StatusCode,
+			ErrorCode:  env.ErrorCode,
+			Reason:     env.Reason,
+		}
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if env.ErrorCode != "" || env.Reason != "" {
-			return &env, fmt.Errorf("raysharp %s HTTP %d: %s (%s)", apiPath, resp.StatusCode, env.ErrorCode, env.Reason)
+		reason := env.Reason
+		if reason == "" && env.ErrorCode == "" {
+			reason = strings.TrimSpace(string(body))
 		}
-		return &env, fmt.Errorf("raysharp %s HTTP %d: %s", apiPath, resp.StatusCode, strings.TrimSpace(string(body)))
+		return &env, &APIError{
+			Path:       apiPath,
+			HTTPStatus: resp.StatusCode,
+			ErrorCode:  env.ErrorCode,
+			Reason:     reason,
+		}
 	}
 
 	if strings.EqualFold(env.Result, "failed") {
-		return &env, fmt.Errorf("raysharp %s failed: %s (%s)", apiPath, env.ErrorCode, env.Reason)
+		return &env, &APIError{
+			Path:       apiPath,
+			HTTPStatus: resp.StatusCode,
+			ErrorCode:  env.ErrorCode,
+			Reason:     env.Reason,
+		}
 	}
 	// Some /API/AI/* endpoints omit top-level "result":"success" and put
 	// {"result":"failed","error_code":"..."} inside data.
@@ -455,7 +666,12 @@ func (c *Client) doCall(ctx context.Context, apiPath string, reqData any, cookie
 			Reason    string `json:"reason"`
 		}
 		if json.Unmarshal(env.Data, &inner) == nil && strings.EqualFold(inner.Result, "failed") {
-			return &env, fmt.Errorf("raysharp %s failed: %s (%s)", apiPath, inner.ErrorCode, inner.Reason)
+			return &env, &APIError{
+				Path:       apiPath,
+				HTTPStatus: resp.StatusCode,
+				ErrorCode:  inner.ErrorCode,
+				Reason:     inner.Reason,
+			}
 		}
 	}
 	return &env, nil
