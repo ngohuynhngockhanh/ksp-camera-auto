@@ -3,8 +3,10 @@ package raysharp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // SmartAbilityStatus summarizes one AI/Smart ability's state on a channel from
@@ -484,5 +486,137 @@ func parseAISnapItem(defaultType string, m map[string]any) CheckEventItem {
 		SnapshotB64:   snapB64,
 		BackgroundB64: bgB64,
 		Metadata:      meta,
+	}
+}
+
+const defaultEventPollInterval = 2 * time.Second
+
+// EnsureSession authenticates the client only if no active session cookie /
+// CSRF token is currently held, allowing long-lived callers (such as EventBus)
+// to reuse one Raysharp session across polls instead of re-logging in on every
+// tick.
+func (c *Client) EnsureSession(ctx context.Context) error {
+	if c == nil {
+		return errors.New("raysharp: nil client")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.loggedIn && (c.cookie != "" || c.csrfToken != "") {
+		return nil
+	}
+	return c.loginLocked(ctx)
+}
+
+// Heartbeat sends POST /API/Login/Heartbeat on the active authenticated session
+// to keep the device's CSRF session alive during quiet intervals.
+func (c *Client) Heartbeat(ctx context.Context) error {
+	if c == nil {
+		return errors.New("raysharp: nil client")
+	}
+	_, err := c.Call(ctx, "Login/Heartbeat", map[string]any{})
+	return err
+}
+
+// PollEventCheckLoop keeps a single authenticated Raysharp session and
+// EventCheckCursor alive across polling ticks (defaulting to 2s when
+// interval <= 0), emitting each CheckEventItem to emit until ctx is cancelled
+// or an unrecoverable error occurs.
+//
+// Unlike creating/closing a fresh Client on every tick, PollEventCheckLoop
+// logs in once via EnsureSession and only re-authenticates automatically when
+// the device returns HTTP 401 or a session-expired error code, transparently
+// resetting the ring cursor on readerID_invalid / position_invalid.
+func (c *Client) PollEventCheckLoop(ctx context.Context, interval time.Duration, emit func(CheckEventItem)) error {
+	if c == nil {
+		return errors.New("raysharp: nil client")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if interval <= 0 {
+		interval = defaultEventPollInterval
+	}
+
+	if err := c.EnsureSession(ctx); err != nil {
+		return err
+	}
+
+	var cursor EventCheckCursor
+
+	pollOnce := func() error {
+		items, err := c.PollEventCheck(ctx, &cursor)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// Ring cursor invalidated (e.g. after session rotation or ring wrap):
+			// reset cursor and re-sync immediately on the existing session.
+			if isRaysharpCursorInvalidErr(err) {
+				cursor = EventCheckCursor{}
+				items, err = c.PollEventCheck(ctx, &cursor)
+			} else if errors.Is(err, ErrSessionExpired) {
+				// Defensive fallback if Client.Call's single retry still hit expiry:
+				// force fresh login + cursor reset once.
+				cursor = EventCheckCursor{}
+				if lerr := c.Login(ctx); lerr != nil {
+					return lerr
+				}
+				items, err = c.PollEventCheck(ctx, &cursor)
+			}
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		if emit != nil {
+			for _, it := range items {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				emit(it)
+			}
+		}
+		return nil
+	}
+
+	if err := pollOnce(); err != nil {
+		return err
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if err := pollOnce(); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func isRaysharpCursorInvalidErr(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(apiErr.ErrorCode)) {
+	case "readerid_invalid", "position_invalid":
+		return true
+	default:
+		return false
 	}
 }

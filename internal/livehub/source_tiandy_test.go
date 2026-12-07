@@ -226,13 +226,13 @@ func TestNewTiandySourceStreamsFramesForwardsKeyFrameAndHubIntegration(t *testin
 	if err != nil {
 		t.Fatalf("NewTiandySource: %v", err)
 	}
-	if got := realChan.Load(); got != 1 {
-		t.Fatalf("expected wire realChan=1 (ch=0, sub=1), got %d", got)
-	}
 
 	f0, err := src.ReadFrame(ctx)
 	if err != nil {
 		t.Fatalf("ReadFrame video keyframe: %v", err)
+	}
+	if got := realChan.Load(); got != 1 {
+		t.Fatalf("expected wire realChan=1 (ch=0, sub=1), got %d", got)
 	}
 	if f0.Kind != dahua.FrameVideo || f0.Codec != dahua.CodecH264 || !f0.IsKeyframe {
 		t.Fatalf("unexpected video frame: kind=%v codec=%v key=%v", f0.Kind, f0.Codec, f0.IsKeyframe)

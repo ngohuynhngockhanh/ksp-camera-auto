@@ -465,6 +465,7 @@ type nvssLoginMeta struct {
 	chanNum     int
 	videoCodecs []dahua.CodecType
 	audioCodecs []dahua.CodecType
+	br          *bufio.Reader
 }
 
 func (m nvssLoginMeta) videoCodecFor(realChan int) dahua.CodecType {
@@ -584,6 +585,7 @@ func loginNVSS(
 		if meta.cmdID == "" {
 			meta.cmdID = "0"
 		}
+		meta.br = br1
 		return conn1, 1, meta, nil
 	}
 
@@ -648,6 +650,7 @@ func loginNVSS(
 	if meta.cmdID == "" {
 		meta.cmdID = "0"
 	}
+	meta.br = br2
 	return conn2, 1, meta, nil
 }
 
