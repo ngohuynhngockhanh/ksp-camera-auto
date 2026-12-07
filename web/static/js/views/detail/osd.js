@@ -66,6 +66,7 @@ let osdCoordMaxX = 704;
 let osdCoordMaxY = 576;
 let privacyState = null;
 let cleanupPrivacyDrag = null;
+let postSaveSnapTimer = null;
 let privacySnapGen = 0;
 let lastPrivacySnapTs = 0;
 let privacyBgPrefs = null;
@@ -144,6 +145,10 @@ function ensurePrivacyWrap() {
 }
 
 function detachPrivacyDrag() {
+  if (postSaveSnapTimer) {
+    clearTimeout(postSaveSnapTimer);
+    postSaveSnapTimer = null;
+  }
   if (cleanupPrivacyDrag) {
     cleanupPrivacyDrag();
     cleanupPrivacyDrag = null;
@@ -570,7 +575,7 @@ function renderPrivacyTableRowsHtml(state) {
     </tr>`).join('');
 }
 
-function renderPrivacyMask(tile, pm) {
+function renderPrivacyMask(tile, pm, opts = {}) {
   const wrap = ensurePrivacyWrap();
   if (!wrap) return;
   detachPrivacyDrag();
@@ -686,6 +691,17 @@ function renderPrivacyMask(tile, pm) {
 
   let activeSnapGen = 0;
 
+  const setMaskEnabled = nextEnabled => {
+    st.enabled = !!nextEnabled;
+    const chk = $('ce-pm-enable');
+    if (chk && chk.checked !== st.enabled) chk.checked = st.enabled;
+    stageEl?.classList.toggle('is-mask-disabled', !st.enabled);
+    if (statusBadgeEl) {
+      statusBadgeEl.textContent = st.enabled ? 'Đang BẬT' : 'Đang TẮT';
+      statusBadgeEl.className = 'badge' + (st.enabled ? ' ok' : '');
+    }
+  };
+
   const syncMetaControls = () => {
     if (countBadgeEl) {
       countBadgeEl.textContent = `${st.zones.length}/${st.maxZones} vùng · ${st.canvasW}×${st.canvasH}`;
@@ -767,13 +783,17 @@ function renderPrivacyMask(tile, pm) {
     if (bgHintEl) bgHintEl.textContent = 'Chưa tải được ảnh nền — vẫn có thể kéo thả và chỉnh vùng che bình thường';
   };
 
-  const loadPrivacySnapshot = (forceRefresh = false) => {
+  const loadPrivacySnapshot = (forceRefresh = false, snapOpts = {}) => {
+    if (postSaveSnapTimer) {
+      clearTimeout(postSaveSnapTimer);
+      postSaveSnapTimer = null;
+    }
     if (!bgImg || !stageEl || !stageEl.isConnected) return;
     activeSnapGen = ++privacySnapGen;
     stageEl.classList.add('is-bg-loading');
     stageEl.classList.remove('is-bg-error');
     if (bgHintEl) bgHintEl.textContent = '';
-    if (forceRefresh && refreshBtn) {
+    if (forceRefresh && !snapOpts.silent && refreshBtn) {
       setBusy(refreshBtn, true, 'Đang chụp...');
     }
     const ts = nextPrivacySnapTs();
@@ -816,6 +836,7 @@ function renderPrivacyMask(tile, pm) {
         const { minW, minH } = minZoneSize(st.canvasW, st.canvasH);
         if (cur.draft.w >= minW && cur.draft.h >= minH) {
           st.zones.push(normalizeZone(cur.draft, st.canvasW, st.canvasH));
+          if (!st.enabled) setMaskEnabled(true);
           syncZonesUI();
         }
       }
@@ -1026,12 +1047,7 @@ function renderPrivacyMask(tile, pm) {
 
   /* ---------- Controls & 2-Way Table Sync (Zero Snapshot Refetch) ---------- */
   $('ce-pm-enable')?.addEventListener('change', ev => {
-    st.enabled = ev.currentTarget.checked;
-    stageEl?.classList.toggle('is-mask-disabled', !st.enabled);
-    if (statusBadgeEl) {
-      statusBadgeEl.textContent = st.enabled ? 'Đang BẬT' : 'Đang TẮT';
-      statusBadgeEl.className = 'badge' + (st.enabled ? ' ok' : '');
-    }
+    setMaskEnabled(ev.currentTarget.checked);
   });
 
   tbodyEl?.addEventListener('input', ev => {
@@ -1078,6 +1094,7 @@ function renderPrivacyMask(tile, pm) {
   addBtn?.addEventListener('click', () => {
     if (st.zones.length >= st.maxZones) return;
     st.zones.push(pickSmartDefaultZone(st));
+    if (!st.enabled) setMaskEnabled(true);
     syncZonesUI();
   });
 
@@ -1100,7 +1117,16 @@ function renderPrivacyMask(tile, pm) {
 
   $('ce-pm-save')?.addEventListener('click', () => onSavePrivacyMask(tile));
 
-  loadPrivacySnapshot(false);
+  const deferForceSnapMs = Number(opts?.deferForceSnapMs) || 0;
+  if (deferForceSnapMs > 0) {
+    postSaveSnapTimer = setTimeout(() => {
+      postSaveSnapTimer = null;
+      if (!ctx || ctx.tile !== tile || !stageEl?.isConnected) return;
+      loadPrivacySnapshot(true, { silent: true });
+    }, deferForceSnapMs);
+  } else {
+    loadPrivacySnapshot(false);
+  }
 }
 
 async function onSavePrivacyMask(tile) {
@@ -1122,11 +1148,19 @@ async function onSavePrivacyMask(tile) {
       timeoutSeconds: store.timeoutSec(),
     });
     if (!ctx || ctx.tile !== tile) return;
-    if (res && res.privacyMask) {
-      renderPrivacyMask(tile, res.privacyMask);
+    const saved = res?.privacyMask || res?.mask || null;
+    if (saved) {
+      renderPrivacyMask(tile, saved, { deferForceSnapMs: 450 });
     }
-    setPmMsg(`Đã lưu che vùng riêng tư (${enabled ? 'BẬT' : 'TẮT'}, ${zones.length} vùng).`, 'ok');
-    showToast('Đã lưu che vùng riêng tư.', 'ok');
+    const effEnabled = saved ? !!saved.enabled : enabled;
+    const effCount = saved && Array.isArray(saved.zones) ? saved.zones.length : zones.length;
+    if (enabled && zones.length > 0 && saved && effCount === 0) {
+      setPmMsg('Camera không giữ lại vùng che riêng tư vừa lưu (đọc lại 0 vùng).', 'err');
+      showToast('Camera không áp dụng được vùng che riêng tư.', 'err');
+    } else {
+      setPmMsg(`Đã lưu che vùng riêng tư (${effEnabled ? 'BẬT' : 'TẮT'}, ${effCount} vùng).`, 'ok');
+      showToast('Đã lưu che vùng riêng tư.', 'ok');
+    }
     ctx.refreshPreview?.();
   } catch (e) {
     if (!ctx || ctx.tile !== tile) return;

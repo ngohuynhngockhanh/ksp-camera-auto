@@ -3435,3 +3435,106 @@ test('Tiandy sshSupported:false disables SSH checkbox with NVSS hint and omits s
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });
+
+test('Privacy Mask auto-enables on first zone draw/add when initially disabled and force-refreshes snapshot backdrop after save', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(`${msg.text()} (${msg.location()?.url || ''})`);
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  const pmPosts = [];
+  const snapReqs = [];
+  let serverPm = { enabled: false, maxZones: 4, canvasW: 704, canvasH: 576, zones: [] };
+
+  await mockApi(page, {
+    '/api/osd-config': {
+      channelName: 'Ban Bida 01',
+      showName: true,
+      nameX: 16,
+      nameY: 500,
+      showDateTime: true,
+      osdX: 16,
+      osdY: 16,
+      osdType: 0,
+      showWeek: true,
+      hour12: false,
+      osdAttrib: 4,
+      logoOverlay: { supported: false, enabled: false },
+      watermarkSupported: false,
+    },
+    '/api/privacy-mask': route => {
+      if (route.request().method() === 'POST') {
+        const body = JSON.parse(route.request().postData() || '{}');
+        pmPosts.push(body);
+        serverPm = {
+          enabled: !!body.enabled,
+          maxZones: 4,
+          canvasW: 704,
+          canvasH: 576,
+          zones: body.enabled ? (body.zones || []) : [],
+        };
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: true, privacyMask: serverPm }),
+        });
+      }
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify(serverPm) });
+    },
+  });
+
+  await page.route('**/api/snapshot**', route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.has('_t')) {
+      snapReqs.push({
+        t: url.searchParams.get('_t'),
+        r: url.searchParams.get('_r'),
+      });
+    }
+    return route.fulfill({ status: 200, contentType: 'image/png', body: PNG_16_9 });
+  });
+
+  await page.goto('/index.html#' + CAM + '/osd');
+  await page.waitForFunction(() => window.__kspReady === true);
+
+  const stage = page.getByTestId('hik-pm-preview');
+  const chkEnable = page.getByTestId('hik-pm-enable');
+  await expect(stage).toHaveClass(/has-bg/);
+  await expect(stage).toHaveClass(/is-mask-disabled/);
+  await expect(chkEnable).not.toBeChecked();
+  expect(snapReqs.length).toBe(1);
+
+  // 1. Clicking "+ Thêm vùng" when initially disabled auto-enables Privacy Mask!
+  await page.getByTestId('hik-pm-add').click();
+  await expect(page.getByTestId('hik-pm-box-0')).toBeVisible();
+  await expect(chkEnable).toBeChecked();
+  await expect(stage).not.toHaveClass(/is-mask-disabled/);
+  await expect(page.locator('#ce-pm-status-badge')).toHaveText('Đang BẬT');
+
+  // 2. Save posts enabled:true + 1 zone, then automatically fires a forced (_r) snapshot refresh (~450ms).
+  await page.getByTestId('detail-save-privacy-mask').click();
+  await expect.poll(() => pmPosts.length).toBe(1);
+  expect(pmPosts[0].enabled).toBe(true);
+  expect(pmPosts[0].zones.length).toBe(1);
+  await expect(page.locator('#ce-pm-msg')).toContainText('BẬT, 1 vùng');
+
+  await expect.poll(() => snapReqs.length, { timeout: 3000 }).toBeGreaterThanOrEqual(2);
+  expect(Number(snapReqs[snapReqs.length - 1].r)).toBeGreaterThan(0);
+
+  // 3. Explicit uncheck + save disables Privacy Mask cleanly.
+  await page.getByTestId('hik-pm-enable').uncheck();
+  await expect(page.getByTestId('hik-pm-preview')).toHaveClass(/is-mask-disabled/);
+  await page.getByTestId('detail-save-privacy-mask').click();
+  await expect.poll(() => pmPosts.length).toBe(2);
+  expect(pmPosts[1].enabled).toBe(false);
+  await expect(page.locator('#ce-pm-msg')).toContainText('TẮT, 0 vùng');
+
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
