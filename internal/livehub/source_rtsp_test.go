@@ -1256,6 +1256,145 @@ func TestParseSDPH265CommaSeparatedSpropParams(t *testing.T) {
 	}
 }
 
+func TestParseSDPH265StripsLeadingAnnexBStartCodes(t *testing.T) {
+	h265Key := mustDecodeB64(t, rtspTestH265KeyB64)
+	vps, sps, pps := fmp4.ExtractH265ParamSets(h265Key)
+	keyNALUs := fmp4.SplitAnnexB(h265Key)
+	irap := keyNALUs[len(keyNALUs)-1]
+
+	// Live Seetong TR38Y22/TR38Y51 LIVE555 SDP embeds 4-byte Annex-B start codes
+	// (00 00 00 01) inside base64 sprop-vps/sprop-sps/sprop-pps (some stacks use 3-byte 00 00 01).
+	with4B := func(n []byte) string {
+		return base64.StdEncoding.EncodeToString(append([]byte{0x00, 0x00, 0x00, 0x01}, n...))
+	}
+	with3B := func(n []byte) string {
+		return base64.StdEncoding.EncodeToString(append([]byte{0x00, 0x00, 0x01}, n...))
+	}
+	bareStartCode := base64.StdEncoding.EncodeToString([]byte{0x00, 0x00, 0x00, 0x01})
+
+	sdp := strings.Join([]string{
+		"v=0",
+		"m=video 0 RTP/AVP 96",
+		"a=rtpmap:96 H265/90000",
+		fmt.Sprintf("a=fmtp:96 sprop-vps=%s,%s; sprop-sps=%s; sprop-pps=%s",
+			bareStartCode, with4B(vps), with4B(sps), with3B(pps)),
+		"a=control:track1",
+		"",
+	}, "\r\n")
+
+	parsed := parseSDP([]byte(sdp))
+	if parsed.Video == nil {
+		t.Fatal("expected H.265 video track")
+	}
+	if !bytes.Equal(parsed.Video.VPS, vps) {
+		t.Fatalf("sprop-vps Annex-B not stripped: got %x want %x", parsed.Video.VPS, vps)
+	}
+	if !bytes.Equal(parsed.Video.SPS, sps) {
+		t.Fatalf("sprop-sps Annex-B not stripped: got %x want %x", parsed.Video.SPS, sps)
+	}
+	if !bytes.Equal(parsed.Video.PPS, pps) {
+		t.Fatalf("sprop-pps Annex-B not stripped: got %x want %x", parsed.Video.PPS, pps)
+	}
+
+	// Verify depacketizer prepends exactly ONE 00 00 00 01 start code (never doubled).
+	dep := newRTPVideoDepacketizer(dahua.CodecH265, 90000, 25, parsed.Video.VPS, parsed.Video.SPS, parsed.Video.PPS)
+	frames := dep.Feed(rtpPacket{Seq: 1, Timestamp: 90000, Payload: irap, Marker: true})
+	if len(frames) != 1 || !frames[0].IsKeyframe {
+		t.Fatalf("expected 1 H.265 keyframe, got %d", len(frames))
+	}
+	if bytes.Contains(frames[0].Payload, []byte{0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01}) {
+		t.Fatal("depacketized frame contains double-prepended 4-byte Annex-B start code")
+	}
+	if bytes.Contains(frames[0].Payload, []byte{0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01}) {
+		t.Fatal("depacketized frame contains double-prepended 3-byte Annex-B start code")
+	}
+	gv, gs, gp := fmp4.ExtractH265ParamSets(frames[0].Payload)
+	if !bytes.Equal(gv, vps) || !bytes.Equal(gs, sps) || !bytes.Equal(gp, pps) {
+		t.Fatalf("extracted H.265 param sets mismatch after Annex-B strip")
+	}
+
+	// Also verify H.264 sprop-parameter-sets strips optional leading Annex-B start codes.
+	h264Key := mustDecodeB64(t, rtspTestH264KeyB64)
+	sps4, pps4 := fmp4.ExtractH264ParamSets(h264Key)
+	sdp264 := strings.Join([]string{
+		"v=0",
+		"m=video 0 RTP/AVP 96",
+		"a=rtpmap:96 H264/90000",
+		fmt.Sprintf("a=fmtp:96 packetization-mode=1; sprop-parameter-sets=%s,%s", with4B(sps4), with3B(pps4)),
+		"a=control:track1",
+		"",
+	}, "\r\n")
+	parsed264 := parseSDP([]byte(sdp264))
+	if parsed264.Video == nil || !bytes.Equal(parsed264.Video.SPS, sps4) || !bytes.Equal(parsed264.Video.PPS, pps4) {
+		t.Fatalf("H.264 sprop-parameter-sets Annex-B strip mismatch: track=%+v", parsed264.Video)
+	}
+
+	// Verify Transport() reporter values on all newly implemented TransportReporter sources.
+	if got := (&RTSPSource{}).Transport(); got != "rtsp" {
+		t.Fatalf("RTSPSource.Transport() = %q, want rtsp", got)
+	}
+	if got := (&tiandySource{}).Transport(); got != "tiandy-3001" {
+		t.Fatalf("tiandySource.Transport() = %q, want tiandy-3001", got)
+	}
+	if got := (&xiongmaiSource{}).Transport(); got != "xm-34567" {
+		t.Fatalf("xiongmaiSource.Transport() = %q, want xm-34567", got)
+	}
+	if got := (&hik8000Source{}).Transport(); got != "hik8000" {
+		t.Fatalf("hik8000Source.Transport() = %q, want hik8000", got)
+	}
+}
+
+func TestStreamMetaTransportResolution(t *testing.T) {
+	h264Key := mustDecodeB64(t, rtspTestH264KeyB64)
+	sps, pps := fmp4.ExtractH264ParamSets(h264Key)
+
+	cases := []struct {
+		name string
+		src  StreamSource
+		want string
+	}{
+		{"dahua_dvrip", (*dahua.RealPlaySession)(nil), "dvrip"},
+		{"hik8000", &hik8000Source{}, "hik8000"},
+		{"tiandy", &tiandySource{}, "tiandy-3001"},
+		{"xiongmai", &xiongmaiSource{}, "xm-34567"},
+		{"seetong_tps", &seetongSource{transport: SeetongTransportTPS}, "seetong-tps-555"},
+		{"seetong_rtsp", &seetongSource{transport: SeetongTransportRTSP}, "seetong-rtsp"},
+		{"raysharp_fmp4", &raysharpSource{transport: RaysharpTransportFMP4}, "raysharp-fmp4"},
+		{"raysharp_rtsp", &raysharpSource{transport: RaysharpTransportRTSP}, "raysharp-rtsp"},
+		{"tvt_ws", &tvtSource{transport: TVTTransportWS}, "tvt-ws"},
+		{"tvt_rtsp_onvif", &tvtSource{transport: TVTTransportRTSPONVIF}, "tvt-rtsp+onvif"},
+		{"tplink_8800", &tplinkSource{transport: TPLinkTransportHTTP8800}, "tplink-http-8800"},
+		{"tplink_rtsp", &tplinkSource{transport: TPLinkTransportRTSP}, "tplink-rtsp"},
+		{"uniview", &univiewSource{}, "uniview-rtsp+lapi"},
+		{"onvif", &onvifSource{}, "onvif-rtsp+syncpt"},
+		{"rtsp", &RTSPSource{}, "rtsp"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ls := &liveStream{
+				key:    StreamKey{DeviceID: "cam", Channel: 0, Stream: 1},
+				source: tc.src,
+				muxer:  fmp4.NewMuxer(),
+			}
+			if err := ls.muxer.ConfigureVideoH264(sps, pps, 25); err != nil {
+				t.Fatalf("ConfigureVideoH264: %v", err)
+			}
+			metaPkt, _, _ := ls.buildConfigPackets()
+			if metaPkt == nil {
+				t.Fatal("buildConfigPackets returned nil metaPkt")
+			}
+			var meta StreamMeta
+			if err := json.Unmarshal(metaPkt.Payload, &meta); err != nil {
+				t.Fatalf("unmarshal StreamMeta: %v", err)
+			}
+			if meta.Transport != tc.want {
+				t.Fatalf("StreamMeta.Transport = %q, want %q (json=%s)", meta.Transport, tc.want, metaPkt.Payload)
+			}
+		})
+	}
+}
+
 func TestRTSPPlaybackAdaptiveScale453AndAudioAACOnly(t *testing.T) {
 	h265Key := mustDecodeB64(t, rtspTestH265KeyB64)
 	h265P := mustDecodeB64(t, rtspTestH265PB64)

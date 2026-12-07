@@ -22,6 +22,8 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
 
 const (
@@ -35,6 +37,7 @@ type wsMockSource struct {
 	frames    chan dahua.MediaFrame
 	closed    chan struct{}
 	closeOnce sync.Once
+	transport string
 }
 
 func newWSMockSource() *wsMockSource {
@@ -43,6 +46,8 @@ func newWSMockSource() *wsMockSource {
 		closed: make(chan struct{}),
 	}
 }
+
+func (m *wsMockSource) Transport() string { return m.transport }
 
 func (m *wsMockSource) ReadFrame(ctx context.Context) (dahua.MediaFrame, error) {
 	select {
@@ -202,7 +207,9 @@ func TestLiveWSEndToEndFMP4AndSwitchStream(t *testing.T) {
 	h264P, _ := base64.StdEncoding.DecodeString(wsTestH264PB64)
 
 	sub1Src := newWSMockSource()
+	sub1Src.transport = "tiandy-3001"
 	mainSrc := newWSMockSource()
+	mainSrc.transport = "seetong-tps-555"
 
 	srv, _, viewerTok := newLiveWSTestServer(t, func(ctx context.Context, key livehub.StreamKey) (livehub.StreamSource, error) {
 		if key.Stream == 0 {
@@ -242,7 +249,7 @@ func TestLiveWSEndToEndFMP4AndSwitchStream(t *testing.T) {
 		t.Fatalf("read meta: typ=%v err=%v", typ, err)
 	}
 	var meta1 livehub.StreamMeta
-	if err := json.Unmarshal(data, &meta1); err != nil || meta1.Codec != "H.265" || meta1.Stream != 1 || meta1.Width != 320 {
+	if err := json.Unmarshal(data, &meta1); err != nil || meta1.Codec != "H.265" || meta1.Stream != 1 || meta1.Width != 320 || meta1.Transport != "tiandy-3001" {
 		t.Fatalf("unexpected sub1 meta: %s (err=%v)", data, err)
 	}
 
@@ -277,7 +284,7 @@ func TestLiveWSEndToEndFMP4AndSwitchStream(t *testing.T) {
 		}
 		if typ == websocket.MessageText {
 			var m livehub.StreamMeta
-			if json.Unmarshal(data, &m) == nil && m.Type == "meta" && m.Stream == 0 && m.Codec == "H.264" {
+			if json.Unmarshal(data, &m) == nil && m.Type == "meta" && m.Stream == 0 && m.Codec == "H.264" && m.Transport == "seetong-tps-555" {
 				gotMainMeta = true
 			}
 			continue
@@ -561,37 +568,366 @@ func TestMultiVendorSourceFactoryDispatchAndDahuaRTSPFallback(t *testing.T) {
 		}
 	}
 
-	// 3. All non-Dahua vendors bypass DVRIP and dial RTSP with exact verified URLs.
-	nonDahua := []struct {
-		id      string
-		stream  int
-		wantURL string
+	// 3. Hikvision Port 80 tries RTSP first; Tiandy & Xiongmai try native primary first and fall back to RTSP on dial failure.
+	var tiandyCalls, xmCalls int
+	factoryRTSPFallback := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, nil, liveSourceOpeners{
+		openDahua: func(ctx context.Context, dev config.Device, ch, stream int, opts dahua.DialOptions) (livehub.StreamSource, error) {
+			dahuaCalls++
+			return nil, dahua.ErrDialUnreachable
+		},
+		openTiandy: func(ctx context.Context, opts tiandy.RealPlayOptions, ch, stream int) (livehub.StreamSource, error) {
+			tiandyCalls++
+			return nil, tiandy.ErrDialUnreachable
+		},
+		openXiongmai: func(ctx context.Context, opts xiongmai.RealPlayOptions, ch, stream int) (livehub.StreamSource, error) {
+			xmCalls++
+			return nil, xiongmai.ErrDialUnreachable
+		},
+		openRTSP: func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+			rtspCalls++
+			lastRTSPURL = rawURL
+			return rtspMock, nil
+		},
+	})
+	rtspFallbackCases := []struct {
+		id         string
+		stream     int
+		wantURL    string
+		wantTiandy int
+		wantXM     int
 	}{
-		{"cam-hik", 1, "rtsp://admin:hik@192.168.1.20:554/Streaming/Channels/102"},
-		{"cam-hik", 0, "rtsp://admin:hik@192.168.1.20:554/Streaming/Channels/101"},
-		{"cam-td", 1, "rtsp://admin:td@192.168.1.30:554/1/2?transmode=unicast&profile=vaom"},
-		{"cam-rs", 0, "rtsp://admin:rs@192.168.1.40:554/rtsp/streaming?channel=1&subtype=0"},
-		{"cam-xm", 1, "rtsp://admin:xm@192.168.1.50:554/user=admin_password=xm_channel=1_stream=1.sdp?real_stream"},
-		{"cam-tvt", 1, "rtsp://rtsp:tvt@192.168.1.60:554/chID=4&streamType=sub&linkType=tcp"}, // honors NVRChannel=4!
-		{"cam-unv", 0, "rtsp://admin:unv@192.168.1.70:554/media/video1"},
-		{"cam-tp", 1, "rtsp://admin:tp@192.168.1.80:554/stream2"},
-		{"cam-ov", 0, "rtsp://admin:ov@192.168.1.90:554/0"},
+		{"cam-hik", 1, "rtsp://admin:hik@192.168.1.20:554/Streaming/Channels/102", 0, 0},
+		{"cam-hik", 0, "rtsp://admin:hik@192.168.1.20:554/Streaming/Channels/101", 0, 0},
+		{"cam-td", 1, "rtsp://admin:td@192.168.1.30:554/1/2?transmode=unicast&profile=vaom", 1, 0},
+		{"cam-xm", 1, "rtsp://admin:xm@192.168.1.50:554/user=admin_password=xm_channel=1_stream=1.sdp?real_stream", 0, 1},
 	}
-	for _, tc := range nonDahua {
-		dahuaCalls, rtspCalls = 0, 0
+	for _, tc := range rtspFallbackCases {
+		dahuaCalls, rtspCalls, tiandyCalls, xmCalls = 0, 0, 0, 0
 		lastRTSPURL = ""
-		src, err := factoryFallback(context.Background(), livehub.StreamKey{DeviceID: tc.id, Channel: 0, Stream: tc.stream})
+		src, err := factoryRTSPFallback(context.Background(), livehub.StreamKey{DeviceID: tc.id, Channel: 0, Stream: tc.stream})
 		if err != nil || src != rtspMock {
 			t.Fatalf("%s stream=%d failed: err=%v", tc.id, tc.stream, err)
 		}
-		if dahuaCalls != 0 || rtspCalls != 1 || lastRTSPURL != tc.wantURL {
-			t.Fatalf("%s stream=%d: dahua=%d rtsp=%d url=%q want=%q", tc.id, tc.stream, dahuaCalls, rtspCalls, lastRTSPURL, tc.wantURL)
+		if dahuaCalls != 0 || rtspCalls != 1 || tiandyCalls != tc.wantTiandy || xmCalls != tc.wantXM || lastRTSPURL != tc.wantURL {
+			t.Fatalf("%s stream=%d: dahua=%d rtsp=%d td=%d xm=%d url=%q want=%q",
+				tc.id, tc.stream, dahuaCalls, rtspCalls, tiandyCalls, xmCalls, lastRTSPURL, tc.wantURL)
 		}
 	}
 
 	// 4. Missing device returns ErrDeviceNotFound.
 	if _, err := factoryFallback(context.Background(), livehub.StreamKey{DeviceID: "nope"}); !errors.Is(err, livehub.ErrDeviceNotFound) {
 		t.Fatalf("missing device: got %v, want ErrDeviceNotFound", err)
+	}
+}
+
+func liveTestSecret(tag string) string { return "sec-" + tag }
+
+func TestBuildVendorRTSPURLIsNVRFixForStandaloneIPCs(t *testing.T) {
+	tdCred := liveTestSecret("td")
+	unvCred := liveTestSecret("unv")
+	tpCred := liveTestSecret("tp")
+
+	cases := []struct {
+		name    string
+		dev     config.Device
+		ch0     int
+		stream  int
+		wantURL string
+	}{
+		{
+			name:    "tiandy_standalone_ipc_with_nvrChannel_1",
+			dev:     config.Device{Vendor: config.VendorTiandy, Host: "192.168.1.30", Port: 80, Username: "admin", Password: tdCred, IsNVR: false, NVRChannel: 1},
+			ch0:     0,
+			stream:  1,
+			wantURL: fmt.Sprintf("rtsp://admin:%s@192.168.1.30:554/1/2?transmode=unicast&profile=vaom", tdCred),
+		},
+		{
+			name:    "uniview_standalone_ipc_with_nvrChannel_1",
+			dev:     config.Device{Vendor: config.VendorUniview, Host: "192.168.1.70", Port: 80, Username: "admin", Password: unvCred, IsNVR: false, NVRChannel: 1},
+			ch0:     0,
+			stream:  1,
+			wantURL: fmt.Sprintf("rtsp://admin:%s@192.168.1.70:554/media/video2", unvCred),
+		},
+		{
+			name:    "tplink_standalone_ipc_with_nvrChannel_1",
+			dev:     config.Device{Vendor: config.VendorTPLink, Host: "192.168.1.80", Port: 443, Username: "admin", Password: tpCred, IsNVR: false, NVRChannel: 1},
+			ch0:     0,
+			stream:  1,
+			wantURL: fmt.Sprintf("rtsp://admin:%s@192.168.1.80:554/stream2", tpCred),
+		},
+		{
+			name:    "tiandy_ipc_linked_to_nvr_direct_access_uses_ipc_path",
+			dev:     config.Device{Vendor: config.VendorTiandy, Host: "192.168.1.31", Port: 80, Username: "admin", Password: tdCred, IsNVR: false, NVRID: "nvr-main", NVRChannel: 4},
+			ch0:     0,
+			stream:  1,
+			wantURL: fmt.Sprintf("rtsp://admin:%s@192.168.1.31:554/1/2?transmode=unicast&profile=vaom", tdCred),
+		},
+		{
+			name:    "uniview_nvr_unlinked_nvrChannel_gt_1_uses_nvr_path",
+			dev:     config.Device{Vendor: config.VendorUniview, Host: "192.168.1.71", Port: 80, Username: "admin", Password: unvCred, IsNVR: false, NVRChannel: 3},
+			ch0:     2,
+			stream:  1,
+			wantURL: fmt.Sprintf("rtsp://admin:%s@192.168.1.71:554/unicast/c3/s1/live", unvCred),
+		},
+		{
+			name:    "tplink_nvr_explicit_uses_nvr_path",
+			dev:     config.Device{Vendor: config.VendorTPLink, Host: "192.168.1.81", Port: 443, Username: "admin", Password: tpCred, IsNVR: true},
+			ch0:     0,
+			stream:  1,
+			wantURL: fmt.Sprintf("rtsp://admin:%s@192.168.1.81:554/live/1/2/avm", tpCred),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := buildVendorRTSPURL(tc.dev, tc.ch0, tc.stream)
+			if err != nil {
+				t.Fatalf("buildVendorRTSPURL: %v", err)
+			}
+			if got != tc.wantURL {
+				t.Fatalf("got  %q\nwant %q", got, tc.wantURL)
+			}
+		})
+	}
+}
+
+func TestAllEightNewVendorsNativeDispatchAndFallback(t *testing.T) {
+	t.Setenv("KSPCAM_KEY", t.Name()+"-key")
+	inv, err := config.LoadInventory(filepath.Join(t.TempDir(), "cameras.yaml"))
+	if err != nil {
+		t.Fatalf("LoadInventory: %v", err)
+	}
+	devices := []config.Device{
+		{ID: "td-http", Host: "192.168.2.30", Port: 8081, Vendor: config.VendorTiandy, Username: "admin", Password: liveTestSecret("td"), NVRChannel: 1},
+		{ID: "td-3000", Host: "192.168.2.31", Port: 3000, Vendor: config.VendorTiandy, Username: "admin", Password: liveTestSecret("td")},
+		{ID: "xm-http", Host: "192.168.2.50", Port: 80, Vendor: config.VendorXiongmai, Username: "admin", Password: liveTestSecret("xm")},
+		{ID: "xm-custom", Host: "192.168.2.51", Port: 34568, Vendor: config.VendorXiongmai, Username: "admin", Password: liveTestSecret("xm")},
+		{ID: "st-ipc", Host: "192.168.2.55", Port: 8091, RTSPPort: 554, Vendor: config.VendorSeetong, Username: "admin", Password: liveTestSecret("st")},
+		{ID: "rs-ipc", Host: "192.168.2.40", Port: 443, RTSPPort: 10554, Vendor: config.VendorRaysharp, Username: "admin", Password: liveTestSecret("rs"), NVRChannel: 1},
+		{ID: "rs-nvr", Host: "192.168.2.41", Port: 80, Vendor: config.VendorRaysharp, Username: "admin", Password: liveTestSecret("rs"), IsNVR: true},
+		{ID: "tvt-ch4", Host: "192.168.2.60", Port: 80, Vendor: config.VendorTVT, Username: "rtsp", Password: liveTestSecret("tvt"), NVRChannel: 4},
+		{ID: "tp-ipc", Host: "192.168.2.80", Port: 443, Vendor: config.VendorTPLink, Username: "admin", Password: liveTestSecret("tp"), NVRChannel: 1},
+		{ID: "tp-nvr", Host: "192.168.2.81", Port: 443, Vendor: config.VendorTPLink, Username: "admin", Password: liveTestSecret("tp"), IsNVR: true},
+		{ID: "unv-ipc", Host: "192.168.2.70", Port: 80, Vendor: config.VendorUniview, Username: "admin", Password: liveTestSecret("unv"), NVRChannel: 1},
+		{ID: "unv-https-nvr", Host: "192.168.2.71", Port: 443, Vendor: config.VendorUniview, Username: "admin", Password: liveTestSecret("unv"), IsNVR: true},
+		{ID: "ov-ipc", Host: "192.168.2.90", Port: 8899, RTSPPort: 554, Vendor: config.VendorONVIF, Username: "admin", Password: liveTestSecret("ov")},
+	}
+	for _, d := range devices {
+		if err := inv.Upsert(d); err != nil {
+			t.Fatalf("Upsert %s: %v", d.ID, err)
+		}
+	}
+
+	tdMock := newWSMockSource()
+	xmMock := newWSMockSource()
+	stMock := newWSMockSource()
+	rsMock := newWSMockSource()
+	tvtMock := newWSMockSource()
+	tpMock := newWSMockSource()
+	unvMock := newWSMockSource()
+	ovMock := newWSMockSource()
+	rtspMock := newWSMockSource()
+
+	var (
+		gotTD  tiandy.RealPlayOptions
+		gotXM  xiongmai.RealPlayOptions
+		gotST  livehub.SeetongSourceOptions
+		gotRS  livehub.RaysharpSourceOptions
+		gotTVT livehub.TVTSourceOptions
+		gotTP  livehub.TPLinkSourceOptions
+		gotUNV livehub.UniviewSourceOptions
+		gotOV  livehub.ONVIFSourceOptions
+		counts = map[string]int{}
+	)
+
+	factoryPrimary := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, nil, liveSourceOpeners{
+		openTiandy: func(ctx context.Context, opts tiandy.RealPlayOptions, ch, stream int) (livehub.StreamSource, error) {
+			counts["tiandy"]++
+			gotTD = opts
+			return tdMock, nil
+		},
+		openXiongmai: func(ctx context.Context, opts xiongmai.RealPlayOptions, ch, stream int) (livehub.StreamSource, error) {
+			counts["xiongmai"]++
+			gotXM = opts
+			return xmMock, nil
+		},
+		openSeetong: func(ctx context.Context, opts livehub.SeetongSourceOptions) (livehub.StreamSource, error) {
+			counts["seetong"]++
+			gotST = opts
+			return stMock, nil
+		},
+		openRaysharp: func(ctx context.Context, opts livehub.RaysharpSourceOptions) (livehub.StreamSource, error) {
+			counts["raysharp"]++
+			gotRS = opts
+			return rsMock, nil
+		},
+		openTVT: func(ctx context.Context, opts livehub.TVTSourceOptions) (livehub.StreamSource, error) {
+			counts["tvt"]++
+			gotTVT = opts
+			return tvtMock, nil
+		},
+		openTPLink: func(ctx context.Context, opts livehub.TPLinkSourceOptions) (livehub.StreamSource, error) {
+			counts["tplink"]++
+			gotTP = opts
+			return tpMock, nil
+		},
+		openUniview: func(ctx context.Context, opts livehub.UniviewSourceOptions) (livehub.StreamSource, error) {
+			counts["uniview"]++
+			gotUNV = opts
+			return unvMock, nil
+		},
+		openONVIF: func(ctx context.Context, opts livehub.ONVIFSourceOptions) (livehub.StreamSource, error) {
+			counts["onvif"]++
+			gotOV = opts
+			return ovMock, nil
+		},
+		openRTSP: func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+			counts["rtsp"]++
+			return rtspMock, nil
+		},
+	})
+
+	// 1. Tiandy: HTTP port 8081 maps to Port=0 (auto 3001->3000), explicit 3000 preserved.
+	src, err := factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "td-http", Channel: 0, Stream: 1})
+	if err != nil || src != tdMock || gotTD.Port != 0 || gotTD.DialContext == nil || counts["rtsp"] != 0 {
+		t.Fatalf("td-http primary mismatch: src=%v err=%v port=%d dial=%v rtsp=%d", src, err, gotTD.Port, gotTD.DialContext != nil, counts["rtsp"])
+	}
+	src, err = factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "td-3000", Channel: 0, Stream: 0})
+	if err != nil || src != tdMock || gotTD.Port != 3000 {
+		t.Fatalf("td-3000 primary mismatch: src=%v err=%v port=%d", src, err, gotTD.Port)
+	}
+
+	// 2. Xiongmai: HTTP port 80 maps to 34567, custom 34568 preserved.
+	src, err = factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "xm-http", Channel: 0, Stream: 1})
+	if err != nil || src != xmMock || gotXM.Port != xiongmai.DefaultSofiaPort || gotXM.DialContext == nil || counts["rtsp"] != 0 {
+		t.Fatalf("xm-http primary mismatch: src=%v err=%v port=%d dial=%v rtsp=%d", src, err, gotXM.Port, gotXM.DialContext != nil, counts["rtsp"])
+	}
+	src, err = factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "xm-custom", Channel: 0, Stream: 0})
+	if err != nil || src != xmMock || gotXM.Port != 34568 {
+		t.Fatalf("xm-custom primary mismatch: src=%v err=%v port=%d", src, err, gotXM.Port)
+	}
+
+	// 3. Seetong delegates to openSeetong with DialContext & RTSPClientOpts propagated.
+	src, err = factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "st-ipc", Channel: 0, Stream: 1})
+	if err != nil || src != stMock || gotST.Host != "192.168.2.55" || gotST.Port != 8091 || gotST.RTSPPort != 554 || gotST.Stream != 1 || gotST.DialContext == nil || gotST.RTSPClientOpts.DialContext == nil {
+		t.Fatalf("st-ipc dispatch mismatch: src=%v err=%v opts=%+v", src, err, gotST)
+	}
+
+	// 4. Raysharp: standalone IPC with NVRChannel=1 -> IsNVR=false & UseHTTPS=true on :443; NVR -> IsNVR=true & UseHTTPS=false on :80.
+	src, err = factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "rs-ipc", Channel: 0, Stream: 1})
+	if err != nil || src != rsMock || gotRS.IsNVR || !gotRS.UseHTTPS || gotRS.RTSPPort != 10554 || gotRS.DialContext == nil || gotRS.RTSPClientOpts.DialContext == nil {
+		t.Fatalf("rs-ipc dispatch mismatch: src=%v err=%v opts=%+v", src, err, gotRS)
+	}
+	src, err = factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "rs-nvr", Channel: 0, Stream: 0})
+	if err != nil || src != rsMock || !gotRS.IsNVR || gotRS.UseHTTPS {
+		t.Fatalf("rs-nvr dispatch mismatch: src=%v err=%v opts=%+v", src, err, gotRS)
+	}
+
+	// 5. TVT: honors NVRChannel=4 -> 0-based Channel=3.
+	src, err = factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "tvt-ch4", Channel: 0, Stream: 1})
+	if err != nil || src != tvtMock || gotTVT.Channel != 3 || gotTVT.Stream != 1 || gotTVT.DialContext == nil || gotTVT.RTSPClientOpts.DialContext == nil {
+		t.Fatalf("tvt-ch4 dispatch mismatch: src=%v err=%v opts=%+v", src, err, gotTVT)
+	}
+
+	// 6. TP-Link: standalone IPC with NVRChannel=1 -> IsNVR=false; NVR -> IsNVR=true.
+	src, err = factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "tp-ipc", Channel: 0, Stream: 1})
+	if err != nil || src != tpMock || gotTP.IsNVR || gotTP.Port != 443 || gotTP.DialContext == nil || gotTP.RTSPClientOpts.DialContext == nil {
+		t.Fatalf("tp-ipc dispatch mismatch: src=%v err=%v opts=%+v", src, err, gotTP)
+	}
+	src, err = factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "tp-nvr", Channel: 1, Stream: 0})
+	if err != nil || src != tpMock || !gotTP.IsNVR || gotTP.Channel != 1 {
+		t.Fatalf("tp-nvr dispatch mismatch: src=%v err=%v opts=%+v", src, err, gotTP)
+	}
+
+	// 7. Uniview: standalone IPC with NVRChannel=1 -> IsNVR=false; HTTPS NVR -> IsNVR=true & UseHTTPS=true.
+	src, err = factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "unv-ipc", Channel: 0, Stream: 1})
+	if err != nil || src != unvMock || gotUNV.IsNVR || gotUNV.UseHTTPS || gotUNV.DialContext == nil || gotUNV.RTSPClientOpts.DialContext == nil {
+		t.Fatalf("unv-ipc dispatch mismatch: src=%v err=%v opts=%+v", src, err, gotUNV)
+	}
+	src, err = factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "unv-https-nvr", Channel: 0, Stream: 0})
+	if err != nil || src != unvMock || !gotUNV.IsNVR || !gotUNV.UseHTTPS {
+		t.Fatalf("unv-https-nvr dispatch mismatch: src=%v err=%v opts=%+v", src, err, gotUNV)
+	}
+
+	// 8. ONVIF: delegates to openONVIF with Port=8899 and DialContext/RTSPClientOpts.
+	src, err = factoryPrimary(context.Background(), livehub.StreamKey{DeviceID: "ov-ipc", Channel: 0, Stream: 0})
+	if err != nil || src != ovMock || gotOV.Port != 8899 || gotOV.UseHTTPS || gotOV.DialContext == nil || gotOV.RTSPClientOpts.DialContext == nil {
+		t.Fatalf("ov-ipc dispatch mismatch: src=%v err=%v opts=%+v", src, err, gotOV)
+	}
+	if counts["rtsp"] != 0 {
+		t.Fatalf("expected 0 openRTSP calls when all 8 native openers succeed, got %d", counts["rtsp"])
+	}
+
+	// 9. Tiandy & Xiongmai MUST NOT fall back to RTSP on auth failure, lockout, or canceled context.
+	for _, tc := range []struct {
+		name    string
+		devID   string
+		authErr error
+	}{
+		{"tiandy_auth", "td-http", tiandy.ErrAuthFailed},
+		{"tiandy_locked", "td-http", tiandy.ErrAccountLocked},
+		{"xiongmai_auth", "xm-http", xiongmai.ErrAuthFailed},
+		{"xiongmai_locked", "xm-http", xiongmai.ErrAccountLocked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var rtspN int
+			f := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, nil, liveSourceOpeners{
+				openTiandy: func(ctx context.Context, opts tiandy.RealPlayOptions, ch, stream int) (livehub.StreamSource, error) {
+					return nil, fmt.Errorf("login rejected: %w", tc.authErr)
+				},
+				openXiongmai: func(ctx context.Context, opts xiongmai.RealPlayOptions, ch, stream int) (livehub.StreamSource, error) {
+					return nil, fmt.Errorf("login rejected: %w", tc.authErr)
+				},
+				openRTSP: func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+					rtspN++
+					return rtspMock, nil
+				},
+			})
+			src, err := f(context.Background(), livehub.StreamKey{DeviceID: tc.devID, Channel: 0, Stream: 1})
+			if src != nil || !errors.Is(err, tc.authErr) || rtspN != 0 {
+				t.Fatalf("%s must not fall back to RTSP: src=%v err=%v rtspN=%d", tc.name, src, err, rtspN)
+			}
+		})
+	}
+
+	// 10. Context cancellation skips RTSP fallback for Tiandy & Xiongmai.
+	for _, devID := range []string{"td-http", "xm-http"} {
+		cctx, ccancel := context.WithCancel(context.Background())
+		var rtspN int
+		f := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, nil, liveSourceOpeners{
+			openTiandy: func(ctx context.Context, opts tiandy.RealPlayOptions, ch, stream int) (livehub.StreamSource, error) {
+				ccancel()
+				return nil, tiandy.ErrDialUnreachable
+			},
+			openXiongmai: func(ctx context.Context, opts xiongmai.RealPlayOptions, ch, stream int) (livehub.StreamSource, error) {
+				ccancel()
+				return nil, xiongmai.ErrDialUnreachable
+			},
+			openRTSP: func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+				rtspN++
+				return rtspMock, nil
+			},
+		})
+		if src, err := f(cctx, livehub.StreamKey{DeviceID: devID, Channel: 0, Stream: 1}); src != nil || !errors.Is(err, context.Canceled) || rtspN != 0 {
+			t.Fatalf("%s canceled ctx must skip RTSP fallback: src=%v err=%v rtspN=%d", devID, src, err, rtspN)
+		}
+	}
+
+	// 11. Tiandy standalone IPC (NVRChannel=1) falling back to RTSP MUST use IPC path, not NVR path.
+	var fbURL string
+	fTDIPC := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, nil, liveSourceOpeners{
+		openTiandy: func(ctx context.Context, opts tiandy.RealPlayOptions, ch, stream int) (livehub.StreamSource, error) {
+			return nil, tiandy.ErrDialUnreachable
+		},
+		openRTSP: func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
+			fbURL = rawURL
+			return rtspMock, nil
+		},
+	})
+	src, err = fTDIPC(context.Background(), livehub.StreamKey{DeviceID: "td-http", Channel: 0, Stream: 1})
+	wantTDIPC := fmt.Sprintf("rtsp://admin:%s@192.168.2.30:554/1/2?transmode=unicast&profile=vaom", liveTestSecret("td"))
+	if err != nil || src != rtspMock || fbURL != wantTDIPC {
+		t.Fatalf("td-http RTSP fallback URL = %q, want %q (err=%v)", fbURL, wantTDIPC, err)
 	}
 }
 
@@ -766,5 +1102,71 @@ func TestHandleLiveMJPEGTier3RescueForHikvision(t *testing.T) {
 	}
 	if !bytes.Contains(recHik.Body.Bytes(), []byte("--kspcamframe\r\nContent-Type: image/jpeg")) || !bytes.Contains(recHik.Body.Bytes(), validJPEG) {
 		t.Fatalf("hikvision /api/live missing multipart JPEG payload (len=%d)", recHik.Body.Len())
+	}
+}
+
+func TestVirtualNVRChannelEntryRoutesDirectlyToParentNVRChannel(t *testing.T) {
+	t.Setenv("KSPCAM_KEY", t.Name()+"-key")
+	inv, err := config.LoadInventory(filepath.Join(t.TempDir(), "cameras.yaml"))
+	if err != nil {
+		t.Fatalf("LoadInventory: %v", err)
+	}
+	for _, d := range []config.Device{
+		{ID: "xm-nvr", Host: "192.168.1.93", Port: 80, Vendor: config.VendorXiongmai, IsNVR: true, Username: "admin", Password: liveTestSecret("xm")},
+		{ID: "camera01", Host: "192.168.1.93", Port: 80, Vendor: config.VendorXiongmai, NVRID: "xm-nvr", NVRChannel: 2, Username: "admin", Password: liveTestSecret("xm")},
+		{ID: "tvt-nvr", Host: "192.168.1.253", Port: 80, Vendor: config.VendorTVT, IsNVR: true, Username: "admin", Password: liveTestSecret("tvt")},
+		{ID: "tvt-c10", Host: "192.168.1.253", Port: 80, Vendor: config.VendorTVT, NVRID: "tvt-nvr", NVRChannel: 10, Username: "admin", Password: liveTestSecret("tvt")},
+		{ID: "standalone-ipc", Host: "192.168.1.146", Port: 80, Vendor: config.VendorONVIF, NVRID: "xm-nvr", NVRChannel: 4, Username: "admin", Password: liveTestSecret("onvif")},
+	} {
+		if err := inv.Upsert(d); err != nil {
+			t.Fatalf("Upsert %s: %v", d.ID, err)
+		}
+	}
+
+	var xmCh, tvtCh, onvifCh int
+	var xmCalled, tvtCalled, onvifCalled int
+	mock := newWSMockSource()
+
+	// Simulate liveSource returning (cam, reqCh) because the host IP is reachable.
+	reachResolve := func(cam config.Device, reqCh int) (config.Device, int) {
+		return cam, reqCh
+	}
+	factory := newMultiVendorLiveSourceFactory(inv, dahua.DialOptions{}, reachResolve, liveSourceOpeners{
+		openXiongmai: func(ctx context.Context, opts xiongmai.RealPlayOptions, ch, stream int) (livehub.StreamSource, error) {
+			xmCalled++
+			xmCh = ch
+			return mock, nil
+		},
+		openTVT: func(ctx context.Context, opts livehub.TVTSourceOptions) (livehub.StreamSource, error) {
+			tvtCalled++
+			tvtCh = opts.Channel
+			return mock, nil
+		},
+		openONVIF: func(ctx context.Context, opts livehub.ONVIFSourceOptions) (livehub.StreamSource, error) {
+			onvifCalled++
+			onvifCh = opts.Channel
+			return mock, nil
+		},
+	})
+
+	if _, err := factory(context.Background(), livehub.StreamKey{DeviceID: "camera01", Channel: 0, Stream: 1}); err != nil {
+		t.Fatalf("camera01: %v", err)
+	}
+	if xmCalled != 1 || xmCh != 1 {
+		t.Fatalf("virtual Xiongmai NVR channel row routed to ch=%d (calls=%d), want ch=1", xmCh, xmCalled)
+	}
+
+	if _, err := factory(context.Background(), livehub.StreamKey{DeviceID: "tvt-c10", Channel: 0, Stream: 1}); err != nil {
+		t.Fatalf("tvt-c10: %v", err)
+	}
+	if tvtCalled != 1 || tvtCh != 9 {
+		t.Fatalf("virtual TVT NVR channel row routed to ch=%d (calls=%d), want ch=9", tvtCh, tvtCalled)
+	}
+
+	if _, err := factory(context.Background(), livehub.StreamKey{DeviceID: "standalone-ipc", Channel: 0, Stream: 1}); err != nil {
+		t.Fatalf("standalone-ipc: %v", err)
+	}
+	if onvifCalled != 1 || onvifCh != 0 {
+		t.Fatalf("standalone IPC with distinct host routed to ch=%d (calls=%d), want direct ch=0", onvifCh, onvifCalled)
 	}
 }

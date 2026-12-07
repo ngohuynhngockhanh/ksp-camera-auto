@@ -57,6 +57,12 @@ type StreamSource interface {
 	Close() error
 }
 
+// TransportReporter is optionally implemented by StreamSource implementations
+// to report their active underlying transport protocol in StreamMeta telemetry.
+type TransportReporter interface {
+	Transport() string
+}
+
 // SourceFactory opens a new upstream StreamSource for the given StreamKey.
 type SourceFactory func(ctx context.Context, key StreamKey) (StreamSource, error)
 
@@ -103,6 +109,7 @@ type StreamMeta struct {
 	Channels    int    `json:"channels,omitempty"`
 	Stream      int    `json:"stream"`
 	Channel     int    `json:"channel"`
+	Transport   string `json:"transport,omitempty"`
 }
 
 // RawConfig is the JSON payload carried inside binary tag 0x10 for WebCodecs VideoDecoder configuration.

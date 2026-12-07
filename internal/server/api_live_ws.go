@@ -39,13 +39,23 @@ const (
 	defaultLiveRTSPPort         = 554
 	dahuaDVRIPPrimaryMaxTimeout = 5 * time.Second
 	hikPrimaryMaxTimeout        = 5 * time.Second
+	tiandyPrimaryMaxTimeout     = 5 * time.Second
+	xiongmaiPrimaryMaxTimeout   = 5 * time.Second
 )
 
 type liveSourceOpeners struct {
-	openDahua   func(ctx context.Context, dev config.Device, ch, stream int, opts dahua.DialOptions) (livehub.StreamSource, error)
-	openHik8000 func(ctx context.Context, opts hik8000.Options, ch, stream int) (livehub.StreamSource, error)
-	openRTSP    func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error)
-	proxyConfig func() proxy.Config
+	openDahua    func(ctx context.Context, dev config.Device, ch, stream int, opts dahua.DialOptions) (livehub.StreamSource, error)
+	openHik8000  func(ctx context.Context, opts hik8000.Options, ch, stream int) (livehub.StreamSource, error)
+	openTiandy   func(ctx context.Context, opts tiandy.RealPlayOptions, ch, stream int) (livehub.StreamSource, error)
+	openXiongmai func(ctx context.Context, opts xiongmai.RealPlayOptions, ch, stream int) (livehub.StreamSource, error)
+	openSeetong  func(ctx context.Context, opts livehub.SeetongSourceOptions) (livehub.StreamSource, error)
+	openRaysharp func(ctx context.Context, opts livehub.RaysharpSourceOptions) (livehub.StreamSource, error)
+	openTVT      func(ctx context.Context, opts livehub.TVTSourceOptions) (livehub.StreamSource, error)
+	openTPLink   func(ctx context.Context, opts livehub.TPLinkSourceOptions) (livehub.StreamSource, error)
+	openUniview  func(ctx context.Context, opts livehub.UniviewSourceOptions) (livehub.StreamSource, error)
+	openONVIF    func(ctx context.Context, opts livehub.ONVIFSourceOptions) (livehub.StreamSource, error)
+	openRTSP     func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error)
+	proxyConfig  func() proxy.Config
 }
 
 func primaryAttemptContext(ctx context.Context, maxTimeout time.Duration) (context.Context, context.CancelFunc) {
@@ -74,9 +84,17 @@ func hik8000LiveOptions(dev config.Device) hik8000.Options {
 	}
 }
 
-// buildVendorRTSPURL builds the verified RTSP live URL for all 6 supported camera
+func isLiveDeviceNVR(dev config.Device, channel0 int) bool {
+	ch1 := channel0 + 1
+	if ch1 < 1 {
+		ch1 = 1
+	}
+	return dev.IsNVR || (dev.NVRID == "" && dev.NVRChannel > 1) || ch1 > 1
+}
+
+// buildVendorRTSPURL builds the verified RTSP live URL for all 10 supported camera
 // vendors using 0-based channel0 and 0-based stream (0=Main/HD, 1=Sub1/SD, 2=Sub2).
-// Matches the exact canonical paths used by internal/{dahua,hik,tiandy,raysharp,xiongmai,tvt}
+// Matches the exact canonical paths used by internal/{dahua,hik,tiandy,raysharp,xiongmai,tvt,seetong,uniview,tplink,onvif}
 // and internal/shinobi/sync.go.
 func buildVendorRTSPURL(dev config.Device, channel0, stream int) (string, error) {
 	host := strings.TrimSpace(dev.Host)
@@ -91,7 +109,7 @@ func buildVendorRTSPURL(dev config.Device, channel0, stream int) (string, error)
 		stream = 0
 	}
 
-	isNVR := dev.IsNVR || dev.NVRChannel > 0 || ch1 > 1
+	isNVR := isLiveDeviceNVR(dev, channel0)
 
 	var pathAndQuery string
 	switch dev.Vendor {
@@ -211,6 +229,30 @@ func newMultiVendorLiveSourceFactory(
 	if openers.openHik8000 == nil {
 		openers.openHik8000 = livehub.NewHik8000Source
 	}
+	if openers.openTiandy == nil {
+		openers.openTiandy = livehub.NewTiandySource
+	}
+	if openers.openXiongmai == nil {
+		openers.openXiongmai = livehub.NewXiongmaiSource
+	}
+	if openers.openSeetong == nil {
+		openers.openSeetong = livehub.NewSeetongSource
+	}
+	if openers.openRaysharp == nil {
+		openers.openRaysharp = livehub.NewRaysharpSource
+	}
+	if openers.openTVT == nil {
+		openers.openTVT = livehub.NewTVTSource
+	}
+	if openers.openTPLink == nil {
+		openers.openTPLink = livehub.NewTPLinkSource
+	}
+	if openers.openUniview == nil {
+		openers.openUniview = livehub.NewUniviewSource
+	}
+	if openers.openONVIF == nil {
+		openers.openONVIF = livehub.NewONVIFSource
+	}
 	if openers.openRTSP == nil {
 		openers.openRTSP = func(ctx context.Context, rawURL string, opts livehub.RTSPOptions) (livehub.StreamSource, error) {
 			return livehub.NewRTSPSource(ctx, rawURL, opts)
@@ -239,6 +281,8 @@ func newMultiVendorLiveSourceFactory(
 			Password:    dev.Password,
 			DialContext: rd.DialContext,
 		}
+		isNVR := isLiveDeviceNVR(dev, ch)
+		useHTTPS := dev.Port == 443 || dev.Port == 8443
 		switch dev.Vendor {
 		case config.VendorDahua:
 			// Primary: pure-Go Dahua DVRIP RealPlay (37777 / 8888 fallback).
@@ -327,13 +371,179 @@ func newMultiVendorLiveSourceFactory(
 			}
 			return nil, fmt.Errorf("hikvision live failed (rtsp: %v; hik8000: %w)", rtspErr, hikErr)
 
-		case config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT, config.VendorSeetong,
-			config.VendorUniview, config.VendorTPLink, config.VendorONVIF:
-			rtspURL, err := resolveVendorLiveRTSPURL(ctx, dev, ch, stream)
-			if err != nil {
-				return nil, err
+		case config.VendorTiandy:
+			// Primary: pure-Go Tiandy NVSS binary RealPlay over TCP 3001 -> 3000.
+			// Use Port=0 unless explicitly configured to 3000/3001 so HTTP :80/:8081
+			// configs automatically probe native TCP 3001 -> 3000.
+			tdPort := 0
+			if dev.Port == tiandy.DefaultSDKPort || dev.Port == tiandy.FallbackSDKPort {
+				tdPort = dev.Port
 			}
-			return openers.openRTSP(ctx, rtspURL, rtspOpts)
+			tdOpts := tiandy.RealPlayOptions{
+				Host:        dev.Host,
+				Port:        tdPort,
+				Username:    dev.Username,
+				Password:    dev.Password,
+				DialContext: rd.DialContext,
+			}
+			pCtx, pCancel := primaryAttemptContext(ctx, tiandyPrimaryMaxTimeout)
+			src, tdErr := openers.openTiandy(pCtx, tdOpts, ch, stream)
+			if pCancel != nil {
+				pCancel()
+			}
+			if tdErr == nil {
+				return src, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if errors.Is(tdErr, tiandy.ErrAuthFailed) || errors.Is(tdErr, tiandy.ErrAccountLocked) {
+				return nil, tdErr
+			}
+
+			// Automatic fallback: Tiandy TCP-interleaved RTSP on port 554.
+			rtspURL, urlErr := buildVendorRTSPURL(dev, ch, stream)
+			if urlErr != nil {
+				return nil, tdErr
+			}
+			rtspSrc, rtspErr := openers.openRTSP(ctx, rtspURL, rtspOpts)
+			if rtspErr == nil {
+				log.Printf("live-ws %s (%s): Tiandy NVSS RealPlay failed, using RTSP fallback", dev.ID, dev.Host)
+				return rtspSrc, nil
+			}
+			return nil, fmt.Errorf("tiandy live failed (nvss: %v; rtsp: %w)", tdErr, rtspErr)
+
+		case config.VendorXiongmai:
+			// Primary: pure-Go Xiongmai Sofia binary TCP :34567 RealPlay.
+			// Map HTTP/RTSP ports automatically to Sofia :34567 while preserving custom Sofia ports.
+			xmPort := dev.Port
+			if xmPort <= 0 || xmPort == 80 || xmPort == 443 || xmPort == 8080 || xmPort == defaultLiveRTSPPort {
+				xmPort = xiongmai.DefaultSofiaPort
+			}
+			xmOpts := xiongmai.RealPlayOptions{
+				Host:        dev.Host,
+				Port:        xmPort,
+				Username:    dev.Username,
+				Password:    dev.Password,
+				DialContext: rd.DialContext,
+			}
+			pCtx, pCancel := primaryAttemptContext(ctx, xiongmaiPrimaryMaxTimeout)
+			src, xmErr := openers.openXiongmai(pCtx, xmOpts, ch, stream)
+			if pCancel != nil {
+				pCancel()
+			}
+			if xmErr == nil {
+				return src, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if errors.Is(xmErr, xiongmai.ErrAuthFailed) || errors.Is(xmErr, xiongmai.ErrAccountLocked) {
+				return nil, xmErr
+			}
+
+			// Automatic fallback: Xiongmai TCP-interleaved RTSP on port 554.
+			rtspURL, urlErr := buildVendorRTSPURL(dev, ch, stream)
+			if urlErr != nil {
+				return nil, xmErr
+			}
+			rtspSrc, rtspErr := openers.openRTSP(ctx, rtspURL, rtspOpts)
+			if rtspErr == nil {
+				log.Printf("live-ws %s (%s): Xiongmai Sofia RealPlay failed, using RTSP fallback", dev.ID, dev.Host)
+				return rtspSrc, nil
+			}
+			return nil, fmt.Errorf("xiongmai live failed (sofia: %v; rtsp: %w)", xmErr, rtspErr)
+
+		case config.VendorSeetong:
+			// Native TPS TCP :555 primary -> automatic RTSP fallback + :8091 CTRL 1032 MakeKeyFrame.
+			return openers.openSeetong(ctx, livehub.SeetongSourceOptions{
+				Host:           dev.Host,
+				Port:           dev.Port,
+				RTSPPort:       dev.RTSPPort,
+				User:           dev.Username,
+				Password:       dev.Password,
+				Channel:        ch,
+				Stream:         stream,
+				DialContext:    rd.DialContext,
+				RTSPClientOpts: rtspOpts,
+			})
+
+		case config.VendorRaysharp:
+			// Native HTTP chunked /live.mp4 primary -> automatic RTSP fallback.
+			return openers.openRaysharp(ctx, livehub.RaysharpSourceOptions{
+				Host:           dev.Host,
+				Port:           dev.Port,
+				UseHTTPS:       useHTTPS,
+				RTSPPort:       dev.RTSPPort,
+				User:           dev.Username,
+				Password:       dev.Password,
+				Channel:        ch,
+				Stream:         stream,
+				IsNVR:          isNVR,
+				DialContext:    rd.DialContext,
+				RTSPClientOpts: rtspOpts,
+			})
+
+		case config.VendorTVT:
+			// Native NVMS-9000 WebSocket primary -> automatic RTSP + ONVIF SetSynchronizationPoint fallback.
+			return openers.openTVT(ctx, livehub.TVTSourceOptions{
+				Host:           dev.Host,
+				Port:           dev.Port,
+				UseHTTPS:       useHTTPS,
+				RTSPPort:       dev.RTSPPort,
+				User:           dev.Username,
+				Password:       dev.Password,
+				Channel:        ch,
+				Stream:         stream,
+				DialContext:    rd.DialContext,
+				RTSPClientOpts: rtspOpts,
+			})
+
+		case config.VendorTPLink:
+			// Native TCP :8800 multipart MPEG-TS primary -> automatic RTSP + ONVIF SyncPoint fallback.
+			return openers.openTPLink(ctx, livehub.TPLinkSourceOptions{
+				Host:           dev.Host,
+				Port:           dev.Port,
+				RTSPPort:       dev.RTSPPort,
+				User:           dev.Username,
+				Password:       dev.Password,
+				Channel:        ch,
+				Stream:         stream,
+				IsNVR:          isNVR,
+				DialContext:    rd.DialContext,
+				RTSPClientOpts: rtspOpts,
+			})
+
+		case config.VendorUniview:
+			// LAPI LiveStream URI probe + TCP-interleaved RTSP + LAPI ForceIFrame.
+			return openers.openUniview(ctx, livehub.UniviewSourceOptions{
+				Host:           dev.Host,
+				Port:           dev.Port,
+				UseHTTPS:       useHTTPS,
+				RTSPPort:       dev.RTSPPort,
+				User:           dev.Username,
+				Password:       dev.Password,
+				Channel:        ch,
+				Stream:         stream,
+				IsNVR:          isNVR,
+				DialContext:    rd.DialContext,
+				RTSPClientOpts: rtspOpts,
+			})
+
+		case config.VendorONVIF:
+			// ONVIF GetStreamUri (preserving dual-protocol ports like :80) + RTSP + SetSynchronizationPoint.
+			return openers.openONVIF(ctx, livehub.ONVIFSourceOptions{
+				Host:           dev.Host,
+				Port:           dev.Port,
+				UseHTTPS:       useHTTPS,
+				RTSPPort:       dev.RTSPPort,
+				User:           dev.Username,
+				Password:       dev.Password,
+				Channel:        ch,
+				Stream:         stream,
+				DialContext:    rd.DialContext,
+				RTSPClientOpts: rtspOpts,
+			})
 
 		default:
 			return nil, fmt.Errorf("%w: %s", livehub.ErrUnsupportedVendor, dev.Vendor)
@@ -350,7 +560,19 @@ func newMultiVendorLiveSourceFactory(
 		}
 
 		dev, ch := origDev, key.Channel
-		if resolve != nil {
+		// Virtual NVR channel entries share the linked NVR's own host IP (e.g.
+		// Xiongmai/TVT per-channel rows with host == nvr.Host and nvrChannel > 0).
+		// Route directly to the parent NVR on NVRChannel-1 instead of probing
+		// the NVR IP as a standalone channel 0 device.
+		if origDev.NVRID != "" && origDev.NVRID != origDev.ID && origDev.NVRChannel > 0 {
+			if nvr, ok := inv.Get(origDev.NVRID); ok && strings.EqualFold(strings.TrimSpace(origDev.Host), strings.TrimSpace(nvr.Host)) {
+				dev = nvr
+				if ch == 0 {
+					ch = origDev.NVRChannel - 1
+				}
+			}
+		}
+		if dev.ID == origDev.ID && resolve != nil {
 			dev, ch = resolve(origDev, key.Channel)
 		}
 		if dev.ID == origDev.ID && dev.NVRID == "" && ch == 0 && dev.NVRChannel > 1 {

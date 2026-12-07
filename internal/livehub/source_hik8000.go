@@ -8,8 +8,11 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 )
 
-// Compile-time check that *hik8000Source satisfies StreamSource.
-var _ StreamSource = (*hik8000Source)(nil)
+// Compile-time checks that *hik8000Source satisfies StreamSource and TransportReporter.
+var (
+	_ StreamSource      = (*hik8000Source)(nil)
+	_ TransportReporter = (*hik8000Source)(nil)
+)
 
 type hik8000Source struct {
 	client    *hik8000.Client
@@ -46,6 +49,14 @@ func NewHik8000Source(ctx context.Context, opts hik8000.Options, channel, stream
 		client: cli,
 		sess:   sess,
 	}, nil
+}
+
+// Transport identifies the active Hikvision Port 8000/8443 RealPlay transport.
+func (s *hik8000Source) Transport() string {
+	if s == nil {
+		return ""
+	}
+	return "hik8000"
 }
 
 func (s *hik8000Source) ReadFrame(ctx context.Context) (dahua.MediaFrame, error) {

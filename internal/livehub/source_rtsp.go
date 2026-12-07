@@ -62,6 +62,12 @@ type RTSPOptions struct {
 	PlayNoPlainFallback bool      // when true, do not auto-fallback to plain 1.0 inside NewRTSPSource after accelerated PLAY rejection
 }
 
+// Compile-time checks that *RTSPSource satisfies StreamSource and TransportReporter.
+var (
+	_ StreamSource      = (*RTSPSource)(nil)
+	_ TransportReporter = (*RTSPSource)(nil)
+)
+
 // RTSPSource is a zero-dependency pure-Go TCP-interleaved RTSP/1.0 StreamSource
 // supporting H.264, H.265/HEVC, AAC-hbr, G.711A (PCMA), and G.711U (PCMU).
 type RTSPSource struct {
@@ -856,6 +862,14 @@ func (s *RTSPSource) ReadFrame(ctx context.Context) (dahua.MediaFrame, error) {
 	}
 }
 
+// Transport identifies the pure-Go TCP-interleaved RTSP streaming transport.
+func (s *RTSPSource) Transport() string {
+	if s == nil {
+		return ""
+	}
+	return "rtsp"
+}
+
 // MakeKeyFrame is a harmless no-op for RTSP sources (RTSP/1.0 has no universal
 // out-of-band IDR request command).
 func (s *RTSPSource) MakeKeyFrame() error { return nil }
@@ -1488,7 +1502,11 @@ func buildSDPVideoTrack(sec *sdpMediaSection) *sdpTrack {
 				if sprop := params["sprop-parameter-sets"]; sprop != "" {
 					for _, b64 := range strings.Split(sprop, ",") {
 						nalu, err := decodeSDPBase64(b64)
-						if err != nil || len(nalu) == 0 {
+						if err != nil {
+							continue
+						}
+						nalu = stripLeadingAnnexBStartCode(nalu)
+						if len(nalu) == 0 {
 							continue
 						}
 						switch nalu[0] & 0x1F {
@@ -1654,9 +1672,24 @@ func parseFMTPParams(fmtp string) map[string]string {
 	return out
 }
 
+func stripLeadingAnnexBStartCode(b []byte) []byte {
+	if len(b) >= 4 && b[0] == 0x00 && b[1] == 0x00 && b[2] == 0x00 && b[3] == 0x01 {
+		return b[4:]
+	}
+	if len(b) >= 3 && b[0] == 0x00 && b[1] == 0x00 && b[2] == 0x01 {
+		return b[3:]
+	}
+	return b
+}
+
 func decodeFirstSDPNALU(val string, minLen int) []byte {
 	for _, part := range strings.Split(val, ",") {
-		if b, err := decodeSDPBase64(part); err == nil && len(b) >= minLen {
+		b, err := decodeSDPBase64(part)
+		if err != nil {
+			continue
+		}
+		b = stripLeadingAnnexBStartCode(b)
+		if len(b) >= minLen {
 			return b
 		}
 	}

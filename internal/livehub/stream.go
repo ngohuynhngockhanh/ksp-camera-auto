@@ -594,6 +594,13 @@ func (s *liveStream) buildConfigPackets() (metaPkt, initFMP4Pkt, rawCfgPkt *Pack
 		audioCodec = s.audioKind.String()
 	}
 
+	var transport string
+	if tr, ok := s.source.(TransportReporter); ok {
+		transport = tr.Transport()
+	} else if _, ok := s.source.(*dahua.RealPlaySession); ok {
+		transport = "dvrip"
+	}
+
 	meta := StreamMeta{
 		Type:        "meta",
 		Codec:       ti.VideoCodec.String(),
@@ -607,6 +614,7 @@ func (s *liveStream) buildConfigPackets() (metaPkt, initFMP4Pkt, rawCfgPkt *Pack
 		Channels:    ch,
 		Stream:      s.key.Stream,
 		Channel:     s.key.Channel,
+		Transport:   transport,
 	}
 	metaJSON, _ := json.Marshal(meta)
 	metaPkt = &Packet{IsText: true, IsControl: true, Payload: metaJSON}
