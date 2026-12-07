@@ -3,7 +3,11 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,7 +18,13 @@ import (
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/eventbus"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/raysharp"
+)
+
+const (
+	maxEventsIngestBodyBytes int64 = 4 << 20 // 4 MiB max request body for AI event ingest
+	maxEventsIngestBatch           = 500
 )
 
 func (s *Server) openAICamera(ctx context.Context, id string, timeoutSec int) (camera.Camera, camera.AIConfig, error) {
@@ -473,4 +483,178 @@ func (s *Server) handleRaysharpWebhook(w http.ResponseWriter, r *http.Request) {
 		"ok":       true,
 		"ingested": len(emitted),
 	})
+}
+
+func generateIngestEventID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return "ev_" + hex.EncodeToString(b[:])
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("ingest|%d", time.Now().UTC().UnixNano())))
+	return "ev_" + hex.EncodeToString(sum[:8])
+}
+
+// handleEventsIngest accepts vendor-agnostic normalized AI/alarm events from
+// local or authenticated AI sidecars (e.g. inut-ai-edge) via POST
+// /api/events/ingest and publishes them straight onto the Event Bus (SSE,
+// REST /api/events/list, MQTT, and inut-bida-hub).
+//
+// Accepts either a single eventbus.Event JSON object or a batch envelope
+// {"events": [ ... ]}.
+func (s *Server) handleEventsIngest(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
+	if status, msg := s.authorizeEventsIngest(r); status != 0 {
+		writeErr(w, status, msg)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.events == nil {
+		writeErr(w, http.StatusServiceUnavailable, "event bus unavailable")
+		return
+	}
+
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, "failed to read request body: "+err.Error())
+		return
+	}
+
+	trimmed := bytes.TrimSpace(rawBody)
+	if len(trimmed) == 0 {
+		writeErr(w, http.StatusBadRequest, "empty request body")
+		return
+	}
+
+	var probe map[string]json.RawMessage
+	probeDec := json.NewDecoder(bytes.NewReader(trimmed))
+	if err := probeDec.Decode(&probe); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if probe == nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON: expected JSON object")
+		return
+	}
+	var trailing any
+	if err := probeDec.Decode(&trailing); err != io.EOF {
+		writeErr(w, http.StatusBadRequest, "invalid JSON: unexpected trailing data")
+		return
+	}
+
+	var events []eventbus.Event
+	_, isBatch := probe["events"]
+	if isBatch {
+		var batch struct {
+			Events []eventbus.Event `json:"events"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&batch); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid JSON batch: "+err.Error())
+			return
+		}
+		if len(batch.Events) == 0 {
+			writeErr(w, http.StatusBadRequest, "events must not be empty")
+			return
+		}
+		if len(batch.Events) > maxEventsIngestBatch {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("too many events in batch (max %d)", maxEventsIngestBatch))
+			return
+		}
+		events = batch.Events
+	} else {
+		var ev eventbus.Event
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&ev); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid JSON event: "+err.Error())
+			return
+		}
+		events = []eventbus.Event{ev}
+	}
+
+	now := time.Now().UTC()
+	defaultTS := now.Format(time.RFC3339)
+
+	for i := range events {
+		ev := &events[i]
+		ev.ID = strings.TrimSpace(ev.ID)
+		ev.BoxID = strings.TrimSpace(ev.BoxID)
+		ev.DeviceID = strings.TrimSpace(ev.DeviceID)
+		ev.DeviceName = strings.TrimSpace(ev.DeviceName)
+		ev.Vendor = strings.TrimSpace(ev.Vendor)
+		ev.Host = strings.TrimSpace(ev.Host)
+		ev.ChannelKey = strings.TrimSpace(ev.ChannelKey)
+		ev.ChannelName = strings.TrimSpace(ev.ChannelName)
+		ev.EventType = strings.TrimSpace(ev.EventType)
+		ev.RawSubType = strings.TrimSpace(ev.RawSubType)
+		ev.Source = strings.TrimSpace(ev.Source)
+		ev.Timestamp = strings.TrimSpace(ev.Timestamp)
+
+		prefix := ""
+		if isBatch {
+			prefix = fmt.Sprintf("events[%d]: ", i)
+		}
+		if ev.DeviceID == "" {
+			writeErr(w, http.StatusBadRequest, prefix+"device_id is required")
+			return
+		}
+		if ev.EventType == "" {
+			writeErr(w, http.StatusBadRequest, prefix+"event_type is required")
+			return
+		}
+		if ev.Channel < 0 {
+			writeErr(w, http.StatusBadRequest, prefix+"channel must be >= 0")
+			return
+		}
+
+		if ev.Source == "" {
+			ev.Source = "inut-ai-edge"
+		}
+		if ev.Vendor == "" {
+			ev.Vendor = "ai-edge"
+		}
+		if ev.Timestamp == "" {
+			ev.Timestamp = defaultTS
+		}
+		if ev.ID == "" {
+			ev.ID = generateIngestEventID()
+		}
+		if s.inv != nil {
+			if d, ok := s.inv.Get(ev.DeviceID); ok {
+				if ev.DeviceName == "" && d.Name != "" {
+					ev.DeviceName = d.Name
+				}
+				if ev.Host == "" && d.Host != "" {
+					ev.Host = d.Host
+				}
+			}
+		}
+	}
+
+	ids := make([]string, 0, len(events))
+	for _, ev := range events {
+		if s.events.Publish(ev) {
+			ids = append(ids, ev.ID)
+		}
+	}
+
+	resp := map[string]any{
+		"ok":       true,
+		"accepted": len(ids),
+		"ids":      ids,
+	}
+	if dup := len(events) - len(ids); dup > 0 {
+		resp["deduplicated"] = dup
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

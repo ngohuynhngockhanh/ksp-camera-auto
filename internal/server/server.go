@@ -299,6 +299,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/events/list", api(s.handleEventsList))
 	s.mux.Handle("/api/events/stream", api(s.handleEventsStream))
 	s.mux.Handle("/api/events/poll", api(s.handleEventsPollNow))
+	s.mux.Handle("/api/events/ingest", limitBody(maxEventsIngestBodyBytes, http.HandlerFunc(s.handleEventsIngest)))
 	s.mux.Handle("/api/events/webhook/raysharp", limitBody(8<<20, http.HandlerFunc(s.handleRaysharpWebhook)))
 	s.mux.Handle("/api/scheduler/jobs", api(s.handleSchedulerJobs))
 	s.mux.Handle("/api/scheduler/jobs/update", api(s.handleSchedulerJobUpdate))

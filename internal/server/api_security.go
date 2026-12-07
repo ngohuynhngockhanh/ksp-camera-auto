@@ -167,6 +167,50 @@ func (s *Server) authorizeSystemMetrics(r *http.Request) bool {
 	return isTrustedInternalIP(clientIP(r))
 }
 
+// hasForwardedProxyHeaders reports whether the request carries any reverse
+// proxy client-forwarding header (X-Forwarded-For, X-Real-IP, or Forwarded).
+func hasForwardedProxyHeaders(r *http.Request) bool {
+	return strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
+		strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" ||
+		strings.TrimSpace(r.Header.Get("Forwarded")) != ""
+}
+
+// authorizeEventsIngest gates POST /api/events/ingest for internal/sidecar AI
+// producers (e.g. inut-ai-edge). It returns (0, "") when authorized, or an
+// HTTP status code (401/403) and message when denied fail-closed.
+//
+// Authorization order:
+//  1. Explicit API key credentials (X-Kspcam-Key, Authorization: Bearer,
+//     X-Hub-Key, or ?key=) must match bridge.api_key, shinobi.api_key, or
+//     mcp.api_key; invalid supplied keys fail closed with 401.
+//  2. Authenticated admin session (cookie, BasicAuth, or validated local
+//     Yamux staff SSO); read-only viewer sessions fail closed with 403.
+//  3. When bridge.api_key is unset, direct loopback callers (127.0.0.1 / ::1
+//     with a loopback Host header and no proxy forwarding headers) are allowed.
+//     All other callers (WAN, unauthenticated LAN, or FRPC-proxied WAN) fail
+//     closed with 401.
+func (s *Server) authorizeEventsIngest(r *http.Request) (int, string) {
+	if extractBridgeKey(r) != "" || strings.TrimSpace(r.Header.Get("X-Hub-Key")) != "" {
+		if s.hasValidAPIKeyHeader(r) {
+			return 0, ""
+		}
+		return http.StatusUnauthorized, "unauthorized: invalid API key"
+	}
+	if role := s.sessionRole(r); role != "" {
+		if role == "admin" {
+			return 0, ""
+		}
+		return http.StatusForbidden, "forbidden: admin session or API key required"
+	}
+	if strings.TrimSpace(s.cfg.Bridge.APIKey) != "" {
+		return http.StatusUnauthorized, "unauthorized: X-Kspcam-Key required"
+	}
+	if isLoopbackRequest(r) && isLoopbackHostHeader(r.Host) && !hasForwardedProxyHeaders(r) {
+		return 0, ""
+	}
+	return http.StatusUnauthorized, "unauthorized: direct loopback or X-Kspcam-Key required"
+}
+
 // authorizeRaysharpWebhook allows inbound camera/NVR alarm webhooks from local
 // LAN/loopback/VPN IPs, configured inventory camera hosts, or authenticated
 // callers, while blocking unauthenticated public WAN webhook spoofing.
