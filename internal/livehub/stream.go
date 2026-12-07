@@ -16,10 +16,11 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/fmp4"
 )
 
-const maxGOPPackets = 48
+const maxGOPPackets = 64
 
 type gopEntry struct {
 	isKeyframe bool
+	isVideo    bool
 	fmp4Pkt    *Packet // nil for G.711 sidecar or non-fMP4 entries
 	rawPkt     *Packet
 	sidecarPkt *Packet // G.711A/U sent to both modes
@@ -74,6 +75,7 @@ type liveStream struct {
 	rawConfigPkt *Packet
 	gop          []gopEntry
 	gopBytes     int
+	gopTruncated bool
 
 	// Rolling throughput telemetry (guarded by mu)
 	statWindowStart time.Time
@@ -148,34 +150,34 @@ func (s *liveStream) attachViewer(v *viewer) bool {
 
 	s.viewers[v.id] = v
 
-	// Replay cached metadata + init/config + latest GOP (starting cleanly at IDR).
+	// Replay cached metadata + init/config + latest unbroken GOP (starting cleanly at IDR).
 	if s.metaPkt != nil {
-		s.deliverLocked(v, *s.metaPkt)
+		s.deliverLocked(v, *s.metaPkt, false)
 	}
 	if v.mode == ModeRaw {
 		if s.rawConfigPkt != nil {
-			s.deliverLocked(v, *s.rawConfigPkt)
+			s.deliverLocked(v, *s.rawConfigPkt, false)
 		}
 	} else {
 		if s.initFMP4Pkt != nil {
-			s.deliverLocked(v, *s.initFMP4Pkt)
+			s.deliverLocked(v, *s.initFMP4Pkt, false)
 		}
 	}
 
-	if len(s.gop) > 0 {
+	if len(s.gop) > 0 && !s.gopTruncated && len(s.gop)+8 <= cap(v.ch) {
 		for _, entry := range s.gop {
 			if entry.sidecarPkt != nil {
-				s.deliverLocked(v, *entry.sidecarPkt)
+				s.deliverLocked(v, *entry.sidecarPkt, false)
 				continue
 			}
 			if v.mode == ModeRaw && entry.rawPkt != nil {
-				s.deliverLocked(v, *entry.rawPkt)
+				s.deliverLocked(v, *entry.rawPkt, entry.isVideo)
 			} else if v.mode == ModeFMP4 && entry.fmp4Pkt != nil {
-				s.deliverLocked(v, *entry.fmp4Pkt)
+				s.deliverLocked(v, *entry.fmp4Pkt, entry.isVideo)
 			}
 		}
 	} else {
-		// No GOP cached yet; wait for first IDR keyframe before delivering delta frames.
+		// No complete unbroken GOP cached (or GOP exceeded buffer); wait for next IDR keyframe.
 		v.awaitingKey = true
 	}
 
@@ -295,7 +297,7 @@ func (s *liveStream) handleUpstreamError(err error) {
 		s.fatalErr = err
 	}
 	for _, v := range s.viewers {
-		s.deliverLocked(v, errPkt)
+		s.deliverLocked(v, errPkt, false)
 	}
 	s.mu.Unlock()
 
@@ -319,8 +321,9 @@ func (s *liveStream) handleVideoFrame(frame dahua.MediaFrame) {
 	switch codec {
 	case dahua.CodecH264:
 		if sps, pps := fmp4.ExtractH264ParamSets(frame.Payload); len(sps) > 0 && len(pps) > 0 {
-			if !s.muxer.Ready() || !bytes.Equal(s.sps, sps) || !bytes.Equal(s.pps, pps) {
-				if err := s.muxer.ConfigureVideoH264(sps, pps, frame.FPS); err == nil {
+			if !s.muxer.Ready() || !fmp4.SameH264SPSDecoderConfig(s.sps, sps) || !bytes.Equal(s.pps, pps) {
+				spss, ppss := fmp4.ExtractAllH264ParamSets(frame.Payload)
+				if err := s.muxer.ConfigureVideoH264Multi(spss, ppss, frame.FPS); err == nil {
 					s.sps = sps
 					s.pps = pps
 					s.vps = nil
@@ -330,8 +333,9 @@ func (s *liveStream) handleVideoFrame(frame dahua.MediaFrame) {
 		}
 	case dahua.CodecH265:
 		if vps, sps, pps := fmp4.ExtractH265ParamSets(frame.Payload); len(vps) > 0 && len(sps) > 0 && len(pps) > 0 {
-			if !s.muxer.Ready() || !bytes.Equal(s.vps, vps) || !bytes.Equal(s.sps, sps) || !bytes.Equal(s.pps, pps) {
-				if err := s.muxer.ConfigureVideoH265(vps, sps, pps, frame.FPS); err == nil {
+			if !s.muxer.Ready() || !bytes.Equal(s.vps, vps) || !fmp4.SameH265SPSDecoderConfig(s.sps, sps) || !bytes.Equal(s.pps, pps) {
+				vpss, spss, ppss := fmp4.ExtractAllH265ParamSets(frame.Payload)
+				if err := s.muxer.ConfigureVideoH265Multi(vpss, spss, ppss, frame.FPS); err == nil {
 					s.vps = vps
 					s.sps = sps
 					s.pps = pps
@@ -395,30 +399,41 @@ func (s *liveStream) handleVideoFrame(frame dahua.MediaFrame) {
 	}
 
 	// Update GOP cache starting at latest IDR keyframe (strictly bounded <= MaxGOPBytes).
+	// If a long GOP (e.g. 200-frame 8s HD GOP) exceeds bounds, mark gopTruncated and
+	// clear the partial prefix so late joiners wait cleanly for a fresh IDR rather
+	// than receiving a torn half-GOP with missing mid-GOP P-frames.
 	entryBytes := len(fmp4Pkt.Payload) + len(rawPkt.Payload)
 	if isKey {
 		s.gop = s.gop[:0]
 		s.gopBytes = 0
+		s.gopTruncated = false
 	}
-	if (isKey || len(s.gop) > 0) && len(s.gop) < maxGOPPackets && s.gopBytes+entryBytes <= s.hub.cfg.MaxGOPBytes {
-		fp := fmp4Pkt
-		rp := rawPkt
-		s.gop = append(s.gop, gopEntry{
-			isKeyframe: isKey,
-			fmp4Pkt:    &fp,
-			rawPkt:     &rp,
-			byteLen:    entryBytes,
-		})
-		s.gopBytes += entryBytes
+	if isKey || (len(s.gop) > 0 && !s.gopTruncated) {
+		if len(s.gop) < maxGOPPackets && s.gopBytes+entryBytes <= s.hub.cfg.MaxGOPBytes {
+			fp := fmp4Pkt
+			rp := rawPkt
+			s.gop = append(s.gop, gopEntry{
+				isKeyframe: isKey,
+				isVideo:    true,
+				fmp4Pkt:    &fp,
+				rawPkt:     &rp,
+				byteLen:    entryBytes,
+			})
+			s.gopBytes += entryBytes
+		} else {
+			s.gop = s.gop[:0]
+			s.gopBytes = 0
+			s.gopTruncated = true
+		}
 	}
 
 	s.recordStatsLocked(true, len(sample))
 
 	for _, v := range s.viewers {
 		if v.mode == ModeRaw {
-			s.deliverLocked(v, rawPkt)
+			s.deliverLocked(v, rawPkt, true)
 		} else {
-			s.deliverLocked(v, fmp4Pkt)
+			s.deliverLocked(v, fmp4Pkt, true)
 		}
 	}
 }
@@ -464,13 +479,13 @@ func (s *liveStream) handleAudioFrame(frame dahua.MediaFrame) {
 			s.metaPkt = newMeta
 			s.rawConfigPkt = newRawCfg
 			for _, v := range s.viewers {
-				s.deliverLocked(v, *newMeta)
+				s.deliverLocked(v, *newMeta, false)
 			}
 		}
 		_ = newInit
 		s.recordStatsLocked(false, len(frame.Payload))
 		for _, v := range s.viewers {
-			s.deliverLocked(v, pkt)
+			s.deliverLocked(v, pkt, false)
 		}
 
 	case dahua.CodecAAC:
@@ -540,11 +555,13 @@ func (s *liveStream) handleAudioFrame(frame dahua.MediaFrame) {
 			s.broadcastConfigLocked(newMeta, newInit, newRawCfg)
 			// Replay cached video IDR/GOP after upgraded 2-track init segment so
 			// MSE viewers restarting SourceBuffer immediately decode from IDR.
-			for _, entry := range s.gop {
-				if entry.fmp4Pkt != nil {
-					for _, v := range s.viewers {
-						if v.mode == ModeFMP4 {
-							s.deliverLocked(v, *entry.fmp4Pkt)
+			if !s.gopTruncated {
+				for _, entry := range s.gop {
+					if entry.fmp4Pkt != nil {
+						for _, v := range s.viewers {
+							if v.mode == ModeFMP4 {
+								s.deliverLocked(v, *entry.fmp4Pkt, entry.isVideo)
+							}
 						}
 					}
 				}
@@ -552,7 +569,7 @@ func (s *liveStream) handleAudioFrame(frame dahua.MediaFrame) {
 		}
 
 		entryBytes := len(fmp4Pkt.Payload) + len(rawPkt.Payload)
-		if len(s.gop) > 0 && len(s.gop) < maxGOPPackets && s.gopBytes+entryBytes <= s.hub.cfg.MaxGOPBytes {
+		if len(s.gop) > 0 && !s.gopTruncated && len(s.gop) < maxGOPPackets && s.gopBytes+entryBytes <= s.hub.cfg.MaxGOPBytes {
 			fp := fmp4Pkt
 			rp := rawPkt
 			s.gop = append(s.gop, gopEntry{
@@ -566,9 +583,9 @@ func (s *liveStream) handleAudioFrame(frame dahua.MediaFrame) {
 		s.recordStatsLocked(false, len(rawAAC))
 		for _, v := range s.viewers {
 			if v.mode == ModeRaw {
-				s.deliverLocked(v, rawPkt)
+				s.deliverLocked(v, rawPkt, false)
 			} else {
-				s.deliverLocked(v, fmp4Pkt)
+				s.deliverLocked(v, fmp4Pkt, false)
 			}
 		}
 	}
@@ -638,24 +655,24 @@ func (s *liveStream) buildConfigPackets() (metaPkt, initFMP4Pkt, rawCfgPkt *Pack
 func (s *liveStream) broadcastConfigLocked(metaPkt, initFMP4Pkt, rawCfgPkt *Packet) {
 	for _, v := range s.viewers {
 		if metaPkt != nil {
-			s.deliverLocked(v, *metaPkt)
+			s.deliverLocked(v, *metaPkt, false)
 		}
 		if v.mode == ModeRaw {
 			if rawCfgPkt != nil {
-				s.deliverLocked(v, *rawCfgPkt)
+				s.deliverLocked(v, *rawCfgPkt, false)
 			}
 		} else if initFMP4Pkt != nil {
-			s.deliverLocked(v, *initFMP4Pkt)
+			s.deliverLocked(v, *initFMP4Pkt, false)
 		}
 	}
 }
 
-func (s *liveStream) deliverLocked(v *viewer, pkt Packet) {
+func (s *liveStream) deliverLocked(v *viewer, pkt Packet, isVideo bool) {
 	if v.closed {
 		return
 	}
 	if !pkt.IsControl && v.awaitingKey {
-		if !pkt.IsKeyframe {
+		if !isVideo || !pkt.IsKeyframe {
 			v.dropped.Add(1)
 			return
 		}
@@ -665,10 +682,34 @@ func (s *liveStream) deliverLocked(v *viewer, pkt Packet) {
 	select {
 	case v.ch <- pkt:
 	default:
+		if pkt.IsControl {
+			// Control packets (meta / init / fatal error) must not be silently lost
+			// behind stale media frames: evict one queued item and retry once.
+			select {
+			case evicted := <-v.ch:
+				if !evicted.IsControl {
+					v.dropped.Add(1)
+					if len(evicted.Payload) > 0 && evicted.Payload[0] != TagG711A && evicted.Payload[0] != TagG711U && evicted.Payload[0] != TagRawAAC {
+						v.awaitingKey = true
+					}
+				}
+			default:
+			}
+			select {
+			case v.ch <- pkt:
+				return
+			default:
+			}
+		}
 		// Viewer queue full: never stall upstream or other viewers.
+		// Dropping a sidecar/audio packet must NEVER trigger awaitingKey and drop
+		// subsequent video frames for an entire 2-8s GOP!
 		v.dropped.Add(1)
-		if !pkt.IsControl {
-			v.awaitingKey = true
+		if !pkt.IsControl && isVideo {
+			if !v.awaitingKey {
+				v.awaitingKey = true
+				s.scheduleKeyFrameLocked()
+			}
 		}
 	}
 }

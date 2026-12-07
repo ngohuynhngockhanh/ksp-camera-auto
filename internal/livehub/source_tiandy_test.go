@@ -7,6 +7,7 @@ import (
 	"crypto/md5"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"io"
 	"net"
 	"strconv"
@@ -300,4 +301,249 @@ func TestNewTiandySourceStreamsFramesForwardsKeyFrameAndHubIntegration(t *testin
 			t.Fatalf("timed out waiting for Hub packets (init=%v chunk=%v g711a=%v)", sawInit, sawChunk, sawG711A)
 		}
 	}
+}
+
+func TestTiandyMidStreamSPSVUIToggleSuppressesDuplicateInit(t *testing.T) {
+	mustHex := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			t.Fatalf("hex: %v", err)
+		}
+		return b
+	}
+	sc := []byte{0x00, 0x00, 0x00, 0x01}
+	vps := mustHex("40010c01ffff01600000030000030000030000030096ac09")
+	sps25 := mustHex("42010101600000030000030000030000030096a00582009058dae49326b96700800001f4800030e084")
+	sps24 := mustHex("42010101600000030000030000030000030096a00582009058dae49326b96700800001f480002eec04")
+	pps := mustHex("4401e076b02640")
+	idr := []byte{0x26, 0x01, 0xAF, 0x11, 0x22, 0x33, 0x44}
+	pSlice := []byte{0x02, 0x01, 0xD0, 0x00, 0x55, 0x66}
+
+	// Different resolution 640x360 TC-C14XN param sets MUST trigger a genuine reconfigure.
+	vpsAlt := mustHex("40010c01ffff016000000300b0000003000003003fac0c000003000800000300a2a8")
+	spsAlt := mustHex("420101016000000300b0000003000003003fa005020169636bb932fcd4040404100000030020000003028a10")
+	ppsAlt := mustHex("4401c0f2b03b34")
+
+	joinAnnexB := func(nalus ...[]byte) []byte {
+		var out []byte
+		for _, n := range nalus {
+			out = append(out, sc...)
+			out = append(out, n...)
+		}
+		return out
+	}
+
+	idr25 := joinAnnexB(vps, sps25, pps, idr)
+	pFrame := joinAnnexB(pSlice)
+	idr24 := joinAnnexB(vps, sps24, pps, idr)
+	idrAlt := joinAnnexB(vpsAlt, spsAlt, ppsAlt, idr)
+
+	src := newMockSource()
+	hub := New(func(ctx context.Context, key StreamKey) (StreamSource, error) {
+		return src, nil
+	}, Config{IdleGrace: 50 * time.Millisecond})
+	defer hub.Close()
+
+	key := StreamKey{DeviceID: "tiandy-vui", Channel: 0, Stream: 1}
+	subMSE, err := hub.Subscribe(context.Background(), key, ModeFMP4)
+	if err != nil {
+		t.Fatalf("subscribe fmp4: %v", err)
+	}
+	defer subMSE.Close()
+	subRaw, err := hub.Subscribe(context.Background(), key, ModeRaw)
+	if err != nil {
+		t.Fatalf("subscribe raw: %v", err)
+	}
+	defer subRaw.Close()
+
+	// 1. IDR(25fps VUI) + P + IDR(24fps VUI toggle) + P -> MUST emit ONLY 1 init / 1 raw config!
+	src.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 0, Payload: idr25}
+	src.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: false, TimestampMs: 40, Payload: pFrame}
+	src.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 80, Payload: idr24}
+	src.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: false, TimestampMs: 120, Payload: pFrame}
+
+	initsMSE := 0
+	chunksMSE := 0
+	for chunksMSE < 4 {
+		p := waitPacket(t, subMSE.Packets())
+		if p.IsText {
+			continue
+		}
+		switch p.Payload[0] {
+		case TagFMP4Init:
+			initsMSE++
+		case TagFMP4Chunk:
+			chunksMSE++
+		}
+	}
+	if initsMSE != 1 {
+		t.Fatalf("expected exactly 1 fMP4 init across VUI-only SPS toggle, got %d", initsMSE)
+	}
+
+	rawCfgs := 0
+	rawFrames := 0
+	for rawFrames < 4 {
+		p := waitPacket(t, subRaw.Packets())
+		if p.IsText {
+			continue
+		}
+		switch p.Payload[0] {
+		case TagRawConfig:
+			rawCfgs++
+		case TagRawVideoKey, TagRawVideoDelta:
+			rawFrames++
+		}
+	}
+	if rawCfgs != 1 {
+		t.Fatalf("expected exactly 1 raw config across VUI-only SPS toggle, got %d", rawCfgs)
+	}
+
+	// 2. Genuine resolution/SPS change (704x576 -> 640x360) MUST emit a fresh 0x01 init!
+	src.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, TimestampMs: 160, Payload: idrAlt}
+	gotNewInit := false
+	for !gotNewInit {
+		p := waitPacket(t, subMSE.Packets())
+		if !p.IsText && p.Payload[0] == TagFMP4Init {
+			gotNewInit = true
+		}
+	}
+}
+
+func TestTiandyAudioDropDoesNotNukeVideoAndTruncatedGOPWaitsForIDR(t *testing.T) {
+	h265Key := mustDecodeB64(t, testH265KeyB64)
+	h265P := mustDecodeB64(t, testH265PB64)
+	g711 := bytes.Repeat([]byte{0xD5}, 320)
+
+	// Part 1: Dropping G.711A audio packets on a full viewer queue must NOT trigger awaitingKey on video.
+	src1 := newMockSource()
+	hub1 := New(func(ctx context.Context, key StreamKey) (StreamSource, error) {
+		return src1, nil
+	}, Config{ViewerQueueSize: 4, IdleGrace: 50 * time.Millisecond})
+	defer hub1.Close()
+
+	key1 := StreamKey{DeviceID: "tiandy-audio-drop", Channel: 0, Stream: 1}
+	sub1, err := hub1.Subscribe(context.Background(), key1, ModeFMP4)
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer sub1.Close()
+
+	// Send IDR + drain initial meta/init/IDR so viewer is active and not awaitingKey.
+	src1.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, FPS: 25, TimestampMs: 0, Payload: h265Key}
+	for {
+		p := waitPacket(t, sub1.Packets())
+		if !p.IsText && p.Payload[0] == TagFMP4Chunk && p.IsKeyframe {
+			break
+		}
+	}
+	// Send 1st G.711A and drain meta+audio so audio meta is already established.
+	src1.frames <- dahua.MediaFrame{Kind: dahua.FrameAudio, Codec: dahua.CodecG711A, SampleRate: 8000, Channels: 1, TimestampMs: 0, Payload: g711}
+	for {
+		p := waitPacket(t, sub1.Packets())
+		if !p.IsText && p.Payload[0] == TagG711A {
+			break
+		}
+	}
+
+	// Overflow the 4-slot queue strictly with G.711A audio frames while reader is paused.
+	for i := 1; i <= 10; i++ {
+		src1.frames <- dahua.MediaFrame{Kind: dahua.FrameAudio, Codec: dahua.CodecG711A, SampleRate: 8000, Channels: 1, TimestampMs: int64(i * 40), Payload: g711}
+	}
+	// Wait until pumpLoop has processed all 10 audio frames and recorded drops.
+	dl := time.Now().Add(time.Second)
+	for sub1.Stats().Dropped == 0 && time.Now().Before(dl) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if sub1.Stats().Dropped == 0 {
+		t.Fatal("expected G.711A overflow drops on 4-slot queue")
+	}
+	// Drain queued audio packets, then send a video P-frame: it MUST be delivered (NOT dropped by awaitingKey!).
+	for len(sub1.Packets()) > 0 {
+		<-sub1.Packets()
+	}
+	src1.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: false, FPS: 25, TimestampMs: 440, Payload: h265P}
+	gotP := false
+	waitEnd := time.Now().Add(time.Second)
+	for !gotP && time.Now().Before(waitEnd) {
+		p := waitPacket(t, sub1.Packets())
+		if !p.IsText && p.Payload[0] == TagFMP4Chunk && !p.IsKeyframe {
+			gotP = true
+		}
+	}
+	if !gotP {
+		t.Fatal("video P-frame was dropped after G.711A audio overflow")
+	}
+
+	// Part 2: Long HD GOP (> maxGOPPackets) must mark gopTruncated so late joiner awaits next IDR cleanly.
+	src2 := newMockSource()
+	hub2 := New(func(ctx context.Context, key StreamKey) (StreamSource, error) {
+		return src2, nil
+	}, Config{IdleGrace: 50 * time.Millisecond, ViewerQueueSize: 128})
+	defer hub2.Close()
+
+	key2 := StreamKey{DeviceID: "tiandy-long-gop", Channel: 0, Stream: 0}
+	subFirst, err := hub2.Subscribe(context.Background(), key2, ModeFMP4)
+	if err != nil {
+		t.Fatalf("subFirst: %v", err)
+	}
+	defer subFirst.Close()
+
+	// Drain subFirst continuously in background while pushing IDR + 70 P-frames (> maxGOPPackets=64).
+	var firstChunks atomic.Int32
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		for p := range subFirst.Packets() {
+			if !p.IsText && p.Payload[0] == TagFMP4Chunk {
+				firstChunks.Add(1)
+			}
+		}
+	}()
+
+	src2.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, FPS: 25, TimestampMs: 0, Payload: h265Key}
+	for i := 1; i <= 70; i++ {
+		src2.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: false, FPS: 25, TimestampMs: int64(i * 40), Payload: h265P}
+	}
+	dl2 := time.Now().Add(2 * time.Second)
+	for firstChunks.Load() < 71 && time.Now().Before(dl2) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := firstChunks.Load(); got < 71 {
+		t.Fatalf("first viewer received %d chunks, want 71", got)
+	}
+
+	// Late joiner attaches mid-GOP (after frame 70): must receive meta + init, skip torn P-frames, and start on fresh IDR!
+	subLate, err := hub2.Subscribe(context.Background(), key2, ModeFMP4)
+	if err != nil {
+		t.Fatalf("subLate: %v", err)
+	}
+	defer subLate.Close()
+
+	src2.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: false, FPS: 25, TimestampMs: 2840, Payload: h265P}
+	src2.frames <- dahua.MediaFrame{Kind: dahua.FrameVideo, Codec: dahua.CodecH265, IsKeyframe: true, FPS: 25, TimestampMs: 2880, Payload: h265Key}
+
+	pMeta := waitPacket(t, subLate.Packets())
+	if !pMeta.IsText {
+		t.Fatalf("late joiner expected meta text first, got binary 0x%02x", pMeta.Payload[0])
+	}
+	pInit := waitPacket(t, subLate.Packets())
+	if pInit.IsText || pInit.Payload[0] != TagFMP4Init {
+		t.Fatalf("late joiner expected 0x01 init second, got text=%v tag=0x%02x", pInit.IsText, pInit.Payload[0])
+	}
+	pFirstChunk := waitPacket(t, subLate.Packets())
+	if pFirstChunk.IsText || pFirstChunk.Payload[0] != TagFMP4Chunk || !pFirstChunk.IsKeyframe {
+		t.Fatalf("late joiner must start on fresh IDR keyframe (no torn GOP P-frames!), got text=%v tag=0x%02x key=%v",
+			pFirstChunk.IsText, pFirstChunk.Payload[0], pFirstChunk.IsKeyframe)
+	}
+	// Verify this is the fresh IDR (seq=73, not stale seq=1 from truncated GOP!).
+	// mfhd seq sits inside moof right after [tag:1][moofHdr:8][mfhdHdr:8][ver+flags:4] => offset 21..25.
+	if len(pFirstChunk.Payload) >= 25 {
+		seq := binary.BigEndian.Uint32(pFirstChunk.Payload[21:25])
+		if seq < 70 {
+			t.Fatalf("late joiner received stale truncated GOP seq=%d instead of fresh IDR (>=70)", seq)
+		}
+	}
+
+	subFirst.Close()
+	<-drainDone
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -535,5 +536,157 @@ func TestMuxerFFProbeValidation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSameH265SPSDecoderConfigAndParseFPS(t *testing.T) {
+	mustHex := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			t.Fatalf("hex decode: %v", err)
+		}
+		return b
+	}
+	// Live-captured Tiandy TC-C130N (V26.2) 704x576 HEVC SPS toggling ONLY
+	// VUI vui_time_scale mid-stream between 25025/1001 (25fps) and 24024/1001 (24fps).
+	sps25 := mustHex("42010101600000030000030000030000030096a00582009058dae49326b96700800001f4800030e084")
+	sps24 := mustHex("42010101600000030000030000030000030096a00582009058dae49326b96700800001f480002eec04")
+	// Live-captured Tiandy TC-C14XN (V26.1) 640x360 HEVC SPS (20fps: nu=2, ts=40).
+	vps20 := mustHex("40010c01ffff016000000300b0000003000003003fac0c000003000800000300a2a8")
+	sps20 := mustHex("420101016000000300b0000003000003003fa005020169636bb932fcd4040404100000030020000003028a10")
+	pps20 := mustHex("4401c0f2b03b34")
+
+	if !SameH265SPSDecoderConfig(sps25, sps24) {
+		t.Fatal("expected SameH265SPSDecoderConfig(sps25, sps24) == true for VUI time_scale-only toggle")
+	}
+	if SameH265SPSDecoderConfig(sps25, sps20) {
+		t.Fatal("expected SameH265SPSDecoderConfig(sps25, sps20) == false for different resolution/profile")
+	}
+	mut := append([]byte(nil), sps25...)
+	mut[18] ^= 0x01 // mutate level/profile byte before VUI
+	if SameH265SPSDecoderConfig(sps25, mut) {
+		t.Fatal("expected SameH265SPSDecoderConfig == false when decoder-config bytes differ")
+	}
+
+	if got := ParseH265SPSFPS(sps25); got != 25 {
+		t.Fatalf("ParseH265SPSFPS(sps25) = %d, want 25", got)
+	}
+	if got := ParseH265SPSFPS(sps24); got != 24 {
+		t.Fatalf("ParseH265SPSFPS(sps24) = %d, want 24", got)
+	}
+	if got := ParseH265SPSFPS(sps20); got != 20 {
+		t.Fatalf("ParseH265SPSFPS(sps20) = %d, want 20", got)
+	}
+
+	// ConfigureVideoH265 with fps=0 must seed FPS from SPS VUI (20fps, not hardcoded 25fps).
+	m := NewMuxer()
+	if err := m.ConfigureVideoH265(vps20, sps20, pps20, 0); err != nil {
+		t.Fatalf("ConfigureVideoH265: %v", err)
+	}
+	if got := m.TrackInfo().FPS; got != 20 {
+		t.Fatalf("TrackInfo().FPS = %d, want 20 from VUI timing_info", got)
+	}
+}
+
+func TestVideoSegmentContiguousNoGapsOrOverlapsUnderJitter(t *testing.T) {
+	h265Key := mustB64(t, testH265KeyB64)
+	h265P := mustB64(t, testH265PExact)
+	vps, sps, pps := ExtractH265ParamSets(h265Key)
+
+	m := NewMuxer()
+	if err := m.ConfigureVideoH265(vps, sps, pps, 25); err != nil {
+		t.Fatalf("ConfigureVideoH265: %v", err)
+	}
+	initSeg, err := m.InitSegment()
+	if err != nil {
+		t.Fatalf("InitSegment: %v", err)
+	}
+
+	// Reproduce exact live Tiandy 24.92fps cadence (periodic +41ms ticks every 17 frames),
+	// an 80ms burst jitter, a backwards/duplicate timestamp glitch, and a genuine >500ms pause.
+	var (
+		stream   = append([]byte(nil), initSeg...)
+		tsMs     int64
+		prevEnd  uint64
+		hasPrev  bool
+		lastTsMs int64
+	)
+	for i := 0; i < 120; i++ {
+		if i > 0 {
+			switch {
+			case i == 35:
+				tsMs += 80 // 80ms jitter burst
+			case i == 60:
+				// duplicate timestamp (+0ms)
+			case i == 75:
+				tsMs -= 15 // brief backwards clock glitch
+			case i == 100:
+				tsMs += 800 // genuine >500ms stream pause (allowed to snap forward)
+			case i%17 == 0:
+				tsMs += 41 // Tiandy 24.92fps +1ms jitter tick
+			default:
+				tsMs += 40
+			}
+		}
+		var durMs int64
+		if i > 0 {
+			if d := tsMs - lastTsMs; d >= 10 && d <= 500 {
+				durMs = d
+			}
+		}
+		lastTsMs = tsMs
+
+		payload := h265P
+		isKey := false
+		if i%2 == 0 {
+			// Alternate IDR (POC=0) + P (POC=1) matching testH265KeyB64/testH265PExact
+			// so real ffmpeg HEVC decode validates all 120 jittered frames with 0 errors.
+			payload = h265Key
+			isKey = true
+		}
+		seg, _, _, err := m.VideoSegment(payload, tsMs, durMs, isKey)
+		if err != nil {
+			t.Fatalf("frame %d VideoSegment: %v", i, err)
+		}
+		stream = append(stream, seg...)
+
+		boxes := parseBoxes(t, seg)
+		tfdt := findBox(boxes, "tfdt")
+		trun := findBox(boxes, "trun")
+		if tfdt == nil || trun == nil {
+			t.Fatalf("frame %d missing tfdt/trun", i)
+		}
+		curDT := binary.BigEndian.Uint64(tfdt.Payload[4:12])
+		curDur := binary.BigEndian.Uint32(trun.Payload[12:16])
+		if curDur == 0 {
+			t.Fatalf("frame %d zero sample duration", i)
+		}
+		if hasPrev {
+			if curDT < prevEnd {
+				t.Fatalf("frame %d NEGATIVE OVERLAP: tfdt=%d < prevEnd=%d", i, curDT, prevEnd)
+			}
+			if i != 100 && curDT != prevEnd {
+				t.Fatalf("frame %d GAP: tfdt=%d != prevEnd=%d (diff=%d)", i, curDT, prevEnd, curDT-prevEnd)
+			}
+			if i == 100 && curDT <= prevEnd {
+				t.Fatalf("frame %d expected forward snap on 800ms pause: tfdt=%d prevEnd=%d", i, curDT, prevEnd)
+			}
+		}
+		prevEnd = curDT + uint64(curDur)
+		hasPrev = true
+	}
+
+	// Verify ffmpeg decodes the full jittered fMP4 with ZERO stderr warnings/errors.
+	if ffmpegPath, err := exec.LookPath("ffmpeg"); err == nil {
+		mp4Path := filepath.Join(t.TempDir(), "jitter_contiguous.mp4")
+		if err := os.WriteFile(mp4Path, stream, 0o600); err != nil {
+			t.Fatalf("write mp4: %v", err)
+		}
+		cmd := exec.Command(ffmpegPath, "-v", "error", "-i", mp4Path, "-f", "null", "-")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil || stderr.Len() > 0 {
+			t.Fatalf("ffmpeg decode failed: err=%v stderr=%s", err, stderr.String())
+		}
 	}
 }

@@ -73,16 +73,27 @@ type Muxer struct {
 	vpss        [][]byte
 	spss        [][]byte
 	ppss        [][]byte
-	seqNum      uint32
-	baseSet     bool
-	basePTSMs   int64
-	videoInit   bool
-	lastVideoDT uint64
-	audioInit   bool
-	nextAudioDT uint64
-	gopVideoDT  uint64
-	gopAudioDT  uint64
+	seqNum         uint32
+	baseSet        bool
+	basePTSMs      int64
+	videoInit      bool
+	videoBasePTSMs int64
+	videoFrames    uint64
+	lastVideoDT    uint64
+	nextVideoDT    uint64
+	lastVideoMs    int64
+	nomVideoDur    uint32
+	audioInit      bool
+	nextAudioDT    uint64
+	gopVideoDT     uint64
+	gopAudioDT     uint64
 }
+
+const (
+	minVideoDurTicks      uint32 = 900   // 10 ms @ 90 kHz
+	maxVideoDurTicks      uint32 = 45000 // 500 ms @ 90 kHz
+	maxVideoClockJumpTick uint64 = 45000 // 500 ms forward snap threshold
+)
 
 // NewMuxer creates an unconfigured per-frame fMP4 muxer.
 func NewMuxer() *Muxer {
@@ -101,9 +112,6 @@ func (m *Muxer) ConfigureVideoH264Multi(spss, ppss [][]byte, fps int) error {
 	if err != nil {
 		return err
 	}
-	if fps <= 0 {
-		fps = 25
-	}
 	m.vpss = nil
 	m.spss = nil
 	m.ppss = nil
@@ -116,6 +124,12 @@ func (m *Muxer) ConfigureVideoH264Multi(spss, ppss [][]byte, fps int) error {
 		if len(p) > 0 {
 			m.ppss, _ = appendUniqueNALU(m.ppss, p, 64)
 		}
+	}
+	if fps <= 0 && len(m.spss) > 0 {
+		fps = ParseH264SPSFPS(m.spss[0])
+	}
+	if fps <= 0 {
+		fps = 25
 	}
 	m.info.VideoCodec = VideoH264
 	m.info.Width = spsInfo.Width
@@ -145,9 +159,6 @@ func (m *Muxer) ConfigureVideoH265Multi(vpss, spss, ppss [][]byte, fps int) erro
 	if err != nil {
 		return err
 	}
-	if fps <= 0 {
-		fps = 25
-	}
 	m.vpss = nil
 	m.spss = nil
 	m.ppss = nil
@@ -165,6 +176,12 @@ func (m *Muxer) ConfigureVideoH265Multi(vpss, spss, ppss [][]byte, fps int) erro
 		if len(p) >= 2 {
 			m.ppss, _ = appendUniqueNALU(m.ppss, p, 64)
 		}
+	}
+	if fps <= 0 && len(m.spss) > 0 {
+		fps = ParseH265SPSFPS(m.spss[0])
+	}
+	if fps <= 0 {
+		fps = 25
 	}
 	m.info.VideoCodec = VideoH265
 	m.info.Width = spsInfo.Width
@@ -368,36 +385,87 @@ func (m *Muxer) VideoSegment(annexB []byte, ptsMs int64, durationMs int64, isKey
 	keyframe = isKeyframe || detectedKey
 
 	defaultDur := m.defaultVideoDurationTicks()
-	durTicks := defaultDur
-	if durationMs > 0 {
-		durTicks = uint32(durationMs * 90)
-	}
-
 	if !m.baseSet {
 		m.baseSet = true
 		m.basePTSMs = ptsMs
 	}
 
-	var dts uint64
-	relMs := ptsMs - m.basePTSMs
+	var (
+		dts      uint64
+		durTicks uint32
+	)
 	if !m.videoInit {
 		m.videoInit = true
-		if relMs > 0 {
+		m.videoBasePTSMs = m.basePTSMs
+		if relMs := ptsMs - m.videoBasePTSMs; relMs > 0 {
 			dts = uint64(relMs) * 90
 		}
+		durTicks = defaultDur
+		if durationMs >= 10 && durationMs <= 500 {
+			durTicks = uint32(durationMs * 90)
+		}
+		if durTicks < minVideoDurTicks {
+			durTicks = defaultDur
+		}
+		m.nomVideoDur = durTicks
 	} else {
-		if relMs > 0 {
+		// Track smoothed nominal frame duration from healthy inter-frame intervals.
+		stepMs := durationMs
+		if stepMs <= 0 && ptsMs > m.lastVideoMs {
+			stepMs = ptsMs - m.lastVideoMs
+		}
+		if stepMs >= 10 && stepMs <= 500 {
+			stepTicks := uint32(stepMs * 90)
+			if m.videoFrames == 1 && (stepTicks+450 < m.nomVideoDur || stepTicks > m.nomVideoDur+450) {
+				m.nomVideoDur = stepTicks
+			} else {
+				m.nomVideoDur = (7*m.nomVideoDur + stepTicks + 4) / 8
+			}
+		}
+		if m.nomVideoDur < minVideoDurTicks {
+			m.nomVideoDur = defaultDur
+		}
+
+		// Keep tfdt strictly contiguous with the previous sample's end
+		// (nextVideoDT = prev_dts + prev_dur) so MSE SourceBuffers never see
+		// inter-frame gaps or negative overlaps from 1ms camera clock jitter.
+		// Gently discipline durTicks via a bounded PLL toward camera wallclock,
+		// snapping forward only on genuine stream pauses (>500ms).
+		dts = m.nextVideoDT
+		durTicks = m.nomVideoDur
+		if ptsMs <= m.lastVideoMs {
+			// Duplicate or backwards clock glitch: advance monotonically by
+			// nomVideoDur and re-anchor videoBasePTSMs so subsequent frames
+			// do not compress below nominal frame cadence.
+			m.videoBasePTSMs = ptsMs - int64(dts/90)
+		} else if relMs := ptsMs - m.videoBasePTSMs; relMs > 0 {
 			cand := uint64(relMs) * 90
-			if cand > m.lastVideoDT {
+			if cand > m.nextVideoDT+maxVideoClockJumpTick {
 				dts = cand
 			} else {
-				dts = m.lastVideoDT + uint64(defaultDur)
+				drift := int64(cand) - int64(m.nextVideoDT)
+				adj := int64(m.nomVideoDur) + drift
+				minAdj := (int64(m.nomVideoDur) * 3) / 4
+				if minAdj < int64(minVideoDurTicks) {
+					minAdj = int64(minVideoDurTicks)
+				}
+				maxAdj := int64(m.nomVideoDur) * 2
+				if maxAdj > int64(maxVideoDurTicks) {
+					maxAdj = int64(maxVideoDurTicks)
+				}
+				if adj < minAdj {
+					adj = minAdj
+				} else if adj > maxAdj {
+					adj = maxAdj
+				}
+				durTicks = uint32(adj)
 			}
-		} else {
-			dts = m.lastVideoDT + uint64(defaultDur)
 		}
 	}
 	m.lastVideoDT = dts
+	m.nextVideoDT = dts + uint64(durTicks)
+	m.lastVideoMs = ptsMs
+	m.videoFrames++
 
 	m.seqNum++
 	fmp4Chunk = BuildMediaSegment(m.seqNum, VideoTrackID, dts, durTicks, sample, keyframe)

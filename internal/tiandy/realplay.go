@@ -877,6 +877,7 @@ type NVSSDemuxer struct {
 	tsInit      bool
 	lastTS32    uint32
 	unwrappedMs int64
+	lastStepMs  int64
 
 	resyncBytes atomic.Uint64
 }
@@ -1081,13 +1082,23 @@ func (d *NVSSDemuxer) unwrapTimestampMs(ts32 uint32) int64 {
 		d.tsInit = true
 		d.lastTS32 = ts32
 		d.unwrappedMs = int64(ts32)
+		d.lastStepMs = 40
 		return d.unwrappedMs
 	}
 	delta := int32(ts32 - d.lastTS32)
-	if delta >= -5000 && delta <= 60000 {
+	if delta > 0 && delta <= 60000 {
 		d.unwrappedMs += int64(delta)
-	} else if delta > 0 {
-		d.unwrappedMs += 40
+		if delta >= 10 && delta <= 500 {
+			d.lastStepMs = int64(delta)
+		}
+	} else {
+		// Never allow backwards clock jumps (e.g. NTP sync) or duplicate 0ms
+		// deltas to stall or reverse the unwrapped timestamp timeline.
+		step := d.lastStepMs
+		if step <= 0 {
+			step = 40
+		}
+		d.unwrappedMs += step
 	}
 	d.lastTS32 = ts32
 	return d.unwrappedMs
@@ -1145,7 +1156,7 @@ func (d *NVSSDemuxer) classifyAnnexB(payload []byte) (codec dahua.CodecType, has
 				hasHEVCSPS = true
 			case 34:
 				hasHEVCPPS = true
-			case 19, 20:
+			case 16, 17, 18, 19, 20, 21:
 				hasHEVCIDR = true
 			case 39:
 				// Tiandy prepends HEVC Prefix SEI (0x4E 0x01 ... "TDST") on both I and P frames.

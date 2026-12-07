@@ -651,3 +651,41 @@ func TestOpenRealPlayContextCancelAndConcurrentClose(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestNVSSDemuxerBackwardsTimestampAndIRAPKeyframes(t *testing.T) {
+	d := NewNVSSDemuxer(0, dahua.CodecH265, dahua.CodecG711A)
+
+	hevcCRA := []byte{0x00, 0x00, 0x00, 0x01, 0x2A, 0x01, 0xAF, 0x11} // HEVC CRA_NUT (type 21)
+	hevcP := []byte{0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0xD0, 0x22}
+
+	// Sequence at 20fps (50ms): 1000, 1050, 1050 (dup), 500 (-550ms NTP step back), 200000 (huge jump), 200050.
+	// Note frameType=1 on CRA frame proves classifyAnnexB detects HEVC CRA_NUT (type 21) as IsKeyframe!
+	stream := bytes.Join([][]byte{
+		buildTestSFrame(1, 1, 1000, hevcCRA, nil, 1, nil),
+		buildTestSFrame(1, 2, 1050, hevcP, nil, 1, nil),
+		buildTestSFrame(1, 3, 1050, hevcP, nil, 1, nil),
+		buildTestSFrame(1, 4, 500, hevcP, nil, 1, nil),
+		buildTestSFrame(1, 5, 200000, hevcP, nil, 1, nil),
+		buildTestSFrame(1, 6, 200050, hevcP, nil, 1, nil),
+	}, nil)
+
+	frames := d.Feed(stream)
+	if len(frames) != 6 {
+		t.Fatalf("got %d frames, want 6", len(frames))
+	}
+	if !frames[0].IsKeyframe {
+		t.Fatal("expected HEVC CRA_NUT (type 21) to be classified as IsKeyframe=true")
+	}
+	if frames[1].IsKeyframe {
+		t.Fatal("expected HEVC TRAIL_R (type 1) to be classified as IsKeyframe=false")
+	}
+	// Verify strict monotonic increasing timestamps with 50ms fallback step on dup/backwards/jump.
+	wantTS := []int64{1000, 1050, 1100, 1150, 1200, 1250}
+	for i, want := range wantTS {
+		if frames[i].TimestampMs != want {
+			t.Fatalf("frame[%d].TimestampMs = %d, want %d (all=%v)",
+				i, frames[i].TimestampMs, want,
+				[]int64{frames[0].TimestampMs, frames[1].TimestampMs, frames[2].TimestampMs, frames[3].TimestampMs, frames[4].TimestampMs, frames[5].TimestampMs})
+		}
+	}
+}
