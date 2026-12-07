@@ -19,6 +19,8 @@ import (
 type hikStorageChannelsServer struct {
 	storageBody    string
 	inputProxyBody string
+	formatPutPath  string
+	formatPolls    int
 }
 
 func (s *hikStorageChannelsServer) handler() http.HandlerFunc {
@@ -30,6 +32,14 @@ func (s *hikStorageChannelsServer) handler() http.HandlerFunc {
 		case r.URL.Path == "/ISAPI/ContentMgmt/InputProxy/channels" && r.Method == http.MethodGet:
 			w.Header().Set("Content-Type", "application/xml")
 			fmt.Fprint(w, s.inputProxyBody)
+		case strings.HasPrefix(r.URL.Path, "/ISAPI/ContentMgmt/Storage/hdd/") && strings.HasSuffix(r.URL.Path, "/format") && r.Method == http.MethodPut:
+			s.formatPutPath = r.URL.Path
+			w.Header().Set("Content-Type", "application/xml")
+			fmt.Fprint(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+		case strings.HasPrefix(r.URL.Path, "/ISAPI/ContentMgmt/Storage/hdd/") && strings.HasSuffix(r.URL.Path, "/formatStatus") && r.Method == http.MethodGet:
+			s.formatPolls++
+			w.Header().Set("Content-Type", "application/xml")
+			fmt.Fprint(w, `<formatStatus><formatting>false</formatting><percent>100</percent></formatStatus>`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -134,5 +144,26 @@ func TestGetStorageInfoNoHDDsReturnsEmptySlice(t *testing.T) {
 	}
 	if dahua.HasUsableStorage(devs) {
 		t.Fatalf("HasUsableStorage = true, want false for no HDDs")
+	}
+}
+
+func TestFormatStorageResolvesNameToID(t *testing.T) {
+	fake := &hikStorageChannelsServer{storageBody: `<?xml version="1.0"?>
+<Storage><hddList>
+<hdd><id>1</id><hddName>hdd1</hddName><hddType>SATA</hddType><status>ok</status><capacity>3815447</capacity><freeSpace>1000000</freeSpace><property>RW</property></hdd>
+<hdd><id>2</id><hddName>hdd2</hddName><hddType>SATA</hddType><status>unformatted</status><capacity>0</capacity><freeSpace>0</freeSpace><property>RW</property></hdd>
+</hddList></Storage>`}
+	srv := httptest.NewServer(fake.handler())
+	defer srv.Close()
+	c := newHikStorageTestClient(t, srv)
+
+	if err := c.FormatStorage(context.Background(), "hdd2"); err != nil {
+		t.Fatalf("FormatStorage(hdd2): %v", err)
+	}
+	if fake.formatPutPath != "/ISAPI/ContentMgmt/Storage/hdd/2/format" || fake.formatPolls != 1 {
+		t.Fatalf("formatPutPath=%q polls=%d, want hdd/2/format and 1", fake.formatPutPath, fake.formatPolls)
+	}
+	if err := c.FormatStorage(context.Background(), "hdd99"); err == nil {
+		t.Fatalf("expected error for unknown disk hdd99")
 	}
 }

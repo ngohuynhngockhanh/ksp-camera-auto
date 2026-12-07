@@ -1,10 +1,13 @@
 package isapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"fmt"
 	"net/http"
+	"strings"
+	"time"
 )
 
 // HDD is one physical storage device (hard disk / SD-in-a-bay) reported by
@@ -77,4 +80,101 @@ func (c *Client) GetStorage(ctx context.Context) ([]HDD, error) {
 		})
 	}
 	return out, nil
+}
+
+// FormatStatus mirrors /ISAPI/ContentMgmt/Storage/hdd/<hddID>/formatStatus.
+type FormatStatus struct {
+	Formatting bool
+	Percent    int
+}
+
+type formatStatusDoc struct {
+	Formatting bool `xml:"formatting"`
+	Percent    int  `xml:"percent"`
+}
+
+const defaultISAPIFormatTimeout = 3 * time.Minute
+
+// formatPollInterval controls the delay between formatStatus polls (overridable in tests).
+var formatPollInterval = time.Second
+
+func validateHDDID(hddID string) (string, error) {
+	id := strings.TrimSpace(hddID)
+	if id == "" || strings.ContainsAny(id, "/\\?#% \t\r\n") || strings.Contains(id, "..") {
+		return "", fmt.Errorf("isapi: invalid hdd id %q", hddID)
+	}
+	return id, nil
+}
+
+// GetFormatStatus fetches GET /ISAPI/ContentMgmt/Storage/hdd/<hddID>/formatStatus.
+func (c *Client) GetFormatStatus(ctx context.Context, hddID string) (FormatStatus, error) {
+	id, err := validateHDDID(hddID)
+	if err != nil {
+		return FormatStatus{}, err
+	}
+	path := fmt.Sprintf("/ISAPI/ContentMgmt/Storage/hdd/%s/formatStatus", id)
+	body, err := c.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return FormatStatus{}, err
+	}
+	var doc formatStatusDoc
+	if err := xml.Unmarshal(body, &doc); err != nil {
+		return FormatStatus{}, fmt.Errorf("isapi: decode formatStatus: %w (body: %s)", err, truncate(body, 200))
+	}
+	return FormatStatus{
+		Formatting: doc.Formatting,
+		Percent:    doc.Percent,
+	}, nil
+}
+
+// FormatHDD triggers PUT /ISAPI/ContentMgmt/Storage/hdd/<hddID>/format and
+// polls GET /ISAPI/ContentMgmt/Storage/hdd/<hddID>/formatStatus until
+// formatting == false or percent >= 100, respecting ctx cancellation/deadline.
+func (c *Client) FormatHDD(ctx context.Context, hddID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultISAPIFormatTimeout)
+		defer cancel()
+	}
+	id, err := validateHDDID(hddID)
+	if err != nil {
+		return err
+	}
+	path := fmt.Sprintf("/ISAPI/ContentMgmt/Storage/hdd/%s/format", id)
+	body, err := c.do(ctx, http.MethodPut, path, nil)
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := checkResponseStatus(body); err != nil {
+			return fmt.Errorf("isapi: format hdd %s: %w", id, err)
+		}
+	}
+
+	pollInterval := formatPollInterval
+	if pollInterval <= 0 {
+		pollInterval = time.Second
+	}
+	for {
+		st, err := c.GetFormatStatus(ctx, id)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		if !st.Formatting || st.Percent >= 100 {
+			return nil
+		}
+		timer := time.NewTimer(pollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }

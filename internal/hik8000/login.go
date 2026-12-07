@@ -63,9 +63,10 @@ type DeviceInfo struct {
 	Support4             uint8
 	Support5             uint8
 	Support6             uint8
-	Support7             uint8 // Wire 0x50: bit 0x80 = AES-128-ECB message encryption
-	SupportExt0          uint8 // Wire 0x5C: bit 0x01 = millisecond-granularity tick checksum
-	SupportStreamEncrypt uint8 // Wire 0x56
+	Support7             uint8    // Wire 0x50: bit 0x80 = AES-128-ECB message encryption
+	SupportExt0          uint8    // Wire 0x5C: bit 0x01 = millisecond-granularity tick checksum
+	SupportExt           [32]byte // Wire 0x5C..0x7B: Core_GetDevSupportFromArr(0..31); [8]&0x80 = FormatDisk_V50
+	SupportStreamEncrypt uint8    // Wire 0x56
 	MaxSegmentLenKB      uint16
 	DevVersion           uint32 // From Step 2 reply header dwFlags
 	RawReply             []byte // Raw login success payload (device info only, zero credentials)
@@ -504,7 +505,8 @@ func parseDeviceInfo(payload []byte, devVer uint32) (DeviceInfo, error) {
 			info.MaxSegmentLenKB = 256
 		}
 		info.SupportStreamEncrypt = buf[0x56]
-		info.SupportExt0 = buf[0x5C]
+		copy(info.SupportExt[:], buf[0x5C:0x7C])
+		info.SupportExt0 = info.SupportExt[0]
 	} else {
 		info.AudioChanNum = 1
 		info.MaxSegmentLenKB = 256

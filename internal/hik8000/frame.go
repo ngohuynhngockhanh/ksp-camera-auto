@@ -70,6 +70,9 @@ const (
 	CmdGetHDCfg uint32 = 0x00111050
 	CmdSetHDCfg uint32 = 0x00111051
 
+	CmdFormatDisk    uint32 = 0x00030C00 // NET_DVR_FormatDisk (4B BE32 diskNo)
+	CmdFormatDiskV50 uint32 = 0x00030C01 // NET_DVR_FormatDisk_V50 (48B INTER_FORMAT_HDD)
+
 	CmdGetNetCfgV30 uint32 = 0x00110000
 	CmdSetNetCfgV30 uint32 = 0x00110001
 	CmdGetNetCfgV50 uint32 = 0x00110002

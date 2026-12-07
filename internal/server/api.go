@@ -2214,7 +2214,11 @@ func (s *Server) handleStorageFormat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "name (thiết bị lưu trữ) là bắt buộc")
 		return
 	}
-	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, req.ID, req.TimeoutSeconds)
+	timeoutSec := req.TimeoutSeconds
+	if timeoutSec < 120 {
+		timeoutSec = 120
+	}
+	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, req.ID, timeoutSec)
 	if !ok {
 		return
 	}
@@ -2230,7 +2234,11 @@ func (s *Server) handleStorageFormat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": "đã gửi lệnh format. Thẻ đang được định dạng, đọc lại sau ít giây."})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"name": req.Name,
+		"note": "đã gửi lệnh format. Thẻ đang được định dạng, đọc lại sau ít giây.",
+	})
 }
 
 func (s *Server) handleDeviceTime(w http.ResponseWriter, r *http.Request) {

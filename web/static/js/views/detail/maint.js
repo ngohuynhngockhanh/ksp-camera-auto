@@ -51,18 +51,28 @@ export async function rebootDevice(c) {
   }
 }
 
-async function formatStorage(c, name) {
+async function formatStorage(c, name, btn) {
   const label = c.name || c.host;
   const ok = await showConfirm('Format bộ nhớ',
     `Format "${name}" trên thiết bị "${label}"? Toàn bộ dữ liệu ghi hình sẽ bị XOÁ SẠCH. Chỉ làm khi trạng thái báo cần format/lỗi.`,
     { danger: true, okLabel: 'Format (xoá sạch)' });
   if (!ok) return;
+  const origText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = `Đang format ${name}...`;
+  }
   try {
-    const res = await api.post('api/storage', { id: c.id, name, timeoutSeconds: store.timeoutSec() });
+    const res = await api.post('api/storage', { id: c.id, name, timeoutSeconds: Math.max(120, store.timeoutSec()) });
     showToast((res && res.note) || 'Đã gửi lệnh format.', 'ok');
     setTimeout(() => { if (ctx && ctx.cam()?.id === c.id) load(c); }, 4000);
   } catch (e) {
     showToast('Lỗi format: ' + e.message, 'err');
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
   }
 }
 
@@ -246,16 +256,14 @@ export async function load(cam) {
         const health = !err && writable
           ? '<span style="color:var(--success)">HEALTHY · đọc/ghi tốt</span>'
           : '<span style="color:var(--danger)">CẦN KIỂM TRA / FORMAT</span>';
-        const formatRow = cam.vendor === 'hikvision'
-          ? '<p class="muted">Format bộ nhớ qua API chưa hỗ trợ cho Hikvision/EZVIZ.</p>'
-          : `<div class="row"><button class="btn btn-danger" type="button" data-fmt="${escapeHtml(d.name)}">Format ${escapeHtml(d.name)} (xoá sạch dữ liệu)</button></div>`;
+        const formatRow = `<div class="row"><button class="btn btn-danger" type="button" data-fmt="${escapeHtml(d.name)}">Format ${escapeHtml(d.name)} (xoá sạch dữ liệu)</button></div>`;
         return `<p>Thiết bị <b>${escapeHtml(d.name)}</b> · trạng thái: ${escapeHtml(d.state || '?')} · ${health}<br>
           Tổng dung lượng: <b>${formatDiskCapacity(total)}</b> · đã dùng: ${formatBytes(used)} · ${details.length} vùng lưu trữ.<br>
           <span class="muted">Ổ “500 GB” của nhà sản xuất tương đương khoảng 466 GiB; firmware đầu ghi này chia thành nhiều vùng nên phải cộng toàn bộ, không chỉ vùng đầu.</span></p>
           ${formatRow}`;
       }).join('');
       box.querySelectorAll('button[data-fmt]').forEach(b =>
-        b.addEventListener('click', () => formatStorage(cam, b.getAttribute('data-fmt'))));
+        b.addEventListener('click', () => formatStorage(cam, b.getAttribute('data-fmt'), b)));
     }
   } catch (e) {
     if (!ctx || ctx.cam()?.id !== cam.id) return;

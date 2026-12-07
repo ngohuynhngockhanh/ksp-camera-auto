@@ -22,6 +22,12 @@ type fakeContentMgmtServer struct {
 	mu             sync.Mutex
 	storageBody    string
 	inputProxyBody string
+	formatPutBody  string
+	formatPutCode  int
+	formatPutCalls int
+	formatPutPath  string
+	formatStatuses []string
+	formatPollIdx  int
 }
 
 func newFakeContentMgmtServer(user, pass string) *fakeContentMgmtServer {
@@ -44,6 +50,30 @@ func (s *fakeContentMgmtServer) handler() http.HandlerFunc {
 		case r.URL.Path == "/ISAPI/ContentMgmt/InputProxy/channels" && r.Method == http.MethodGet:
 			w.Header().Set("Content-Type", "application/xml")
 			fmt.Fprint(w, s.inputProxyBody)
+		case strings.HasPrefix(r.URL.Path, "/ISAPI/ContentMgmt/Storage/hdd/") && strings.HasSuffix(r.URL.Path, "/format") && r.Method == http.MethodPut:
+			s.formatPutCalls++
+			s.formatPutPath = r.URL.Path
+			w.Header().Set("Content-Type", "application/xml")
+			if s.formatPutCode != 0 && s.formatPutCode != http.StatusOK {
+				w.WriteHeader(s.formatPutCode)
+			}
+			body := s.formatPutBody
+			if body == "" {
+				body = `<?xml version="1.0" encoding="UTF-8"?><ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`
+			}
+			fmt.Fprint(w, body)
+		case strings.HasPrefix(r.URL.Path, "/ISAPI/ContentMgmt/Storage/hdd/") && strings.HasSuffix(r.URL.Path, "/formatStatus") && r.Method == http.MethodGet:
+			w.Header().Set("Content-Type", "application/xml")
+			if len(s.formatStatuses) == 0 {
+				fmt.Fprint(w, `<formatStatus><formatting>false</formatting><percent>100</percent></formatStatus>`)
+				return
+			}
+			idx := s.formatPollIdx
+			if idx >= len(s.formatStatuses) {
+				idx = len(s.formatStatuses) - 1
+			}
+			s.formatPollIdx++
+			fmt.Fprint(w, s.formatStatuses[idx])
 		default:
 			http.NotFound(w, r)
 		}
@@ -153,5 +183,58 @@ func TestGetStorageEmptyHddList(t *testing.T) {
 	}
 	if len(hdds) != 0 {
 		t.Fatalf("got %d HDDs, want 0", len(hdds))
+	}
+}
+
+func TestFormatHDDAndPollStatus(t *testing.T) {
+	origPoll := formatPollInterval
+	formatPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { formatPollInterval = origPoll })
+
+	fake := newFakeContentMgmtServer("admin", "duyanh68A")
+	fake.formatStatuses = []string{
+		`<?xml version="1.0" encoding="UTF-8"?><formatStatus><formatting>true</formatting><percent>25</percent></formatStatus>`,
+		`<?xml version="1.0" encoding="UTF-8"?><formatStatus><formatting>true</formatting><percent>75</percent></formatStatus>`,
+		`<?xml version="1.0" encoding="UTF-8"?><formatStatus><formatting>false</formatting><percent>100</percent></formatStatus>`,
+	}
+	srv := httptest.NewServer(fake.handler())
+	defer srv.Close()
+	c := newContentMgmtTestClient(t, srv, "admin", "duyanh68A")
+
+	if err := c.FormatHDD(context.Background(), "1"); err != nil {
+		t.Fatalf("FormatHDD: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.formatPutCalls != 1 || fake.formatPutPath != "/ISAPI/ContentMgmt/Storage/hdd/1/format" {
+		t.Fatalf("PUT calls=%d path=%q", fake.formatPutCalls, fake.formatPutPath)
+	}
+	if fake.formatPollIdx != 3 {
+		t.Fatalf("poll count = %d, want 3", fake.formatPollIdx)
+	}
+}
+
+func TestFormatHDDInvalidIDAndCancel(t *testing.T) {
+	origPoll := formatPollInterval
+	formatPollInterval = 15 * time.Millisecond
+	t.Cleanup(func() { formatPollInterval = origPoll })
+
+	fake := newFakeContentMgmtServer("admin", "duyanh68A")
+	fake.formatStatuses = []string{
+		`<formatStatus><formatting>true</formatting><percent>10</percent></formatStatus>`,
+	}
+	srv := httptest.NewServer(fake.handler())
+	defer srv.Close()
+	c := newContentMgmtTestClient(t, srv, "admin", "duyanh68A")
+
+	if err := c.FormatHDD(context.Background(), "../bad"); err == nil {
+		t.Fatalf("expected invalid hdd id error")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := c.FormatHDD(ctx, "1")
+	if err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Fatalf("FormatHDD timeout err = %v, want context deadline exceeded", err)
 	}
 }

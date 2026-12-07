@@ -2,7 +2,10 @@ package hik
 
 import (
 	"context"
+	"fmt"
 	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 )
@@ -85,3 +88,38 @@ func partitionType(property string) string {
 // against every firmware's exact vocabulary, so it's deliberately permissive
 // (case-insensitive substring) rather than an exact-match list.
 var needFormatStatus = regexp.MustCompile(`(?i)unformat|uninitial`)
+
+// FormatStorage resolves name against GET /ISAPI/ContentMgmt/Storage to find
+// the exact numeric HDD ID, then formats it via PUT .../hdd/<id>/format and
+// polls .../formatStatus until completion.
+func (c *Client) FormatStorage(ctx context.Context, name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return fmt.Errorf("hik: storage disk name is required")
+	}
+	hdds, err := c.isapi.GetStorage(ctx)
+	if err != nil {
+		return err
+	}
+	if len(hdds) == 0 {
+		return fmt.Errorf("hik: no storage disks found on device")
+	}
+	var avail []string
+	for _, h := range hdds {
+		idStr := strconv.Itoa(h.ID)
+		display := h.Name
+		if display == "" {
+			display = "hdd" + idStr
+		}
+		avail = append(avail, fmt.Sprintf("%s(id=%s)", display, idStr))
+		if strings.EqualFold(trimmed, h.Name) ||
+			trimmed == idStr ||
+			strings.EqualFold(trimmed, "hdd"+idStr) ||
+			strings.EqualFold(trimmed, "hdd-"+idStr) ||
+			strings.EqualFold(trimmed, "sd-"+idStr) ||
+			strings.EqualFold(trimmed, "sd"+idStr) {
+			return c.isapi.FormatHDD(ctx, idStr)
+		}
+	}
+	return fmt.Errorf("hik: storage disk %q not found (available: %s)", name, strings.Join(avail, ", "))
+}

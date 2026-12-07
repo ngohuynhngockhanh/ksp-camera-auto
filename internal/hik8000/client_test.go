@@ -39,6 +39,7 @@ type mockHikConfig struct {
 	support4       byte
 	support7       byte
 	supportExt0    byte
+	supportExt8    byte
 	userIndexSeed  uint32
 	encryptReply   bool
 	useTLS         bool
@@ -356,7 +357,7 @@ func (s *mockHikServer) handleLogin(conn net.Conn, peek [16]byte, totalLen uint3
 	s.mac = mac
 	s.mu.Unlock()
 
-	devInfo := make([]byte, 0x64)
+	devInfo := make([]byte, 0x7C)
 	binary.BigEndian.PutUint32(devInfo[0x00:0x04], uid)
 	copy(devInfo[0x04:0x34], s.cfg.serial)
 	devInfo[0x34] = 0 // use wDevType @ 0x42
@@ -370,6 +371,7 @@ func (s *mockHikServer) handleLogin(conn net.Conn, peek [16]byte, totalLen uint3
 	binary.BigEndian.PutUint16(devInfo[0x54:0x56], 512)
 	devInfo[0x56] = 1
 	devInfo[0x5C] = s.cfg.supportExt0
+	devInfo[0x64] = s.cfg.supportExt8
 
 	_ = writeMockResp(conn, s.cfg.userIndexSeed, 1, s.cfg.devVersion, nil, devInfo)
 }

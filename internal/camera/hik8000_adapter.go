@@ -807,6 +807,109 @@ func (h *hikCamera) binaryGetStorageInfo(ctx context.Context) ([]dahua.StorageDe
 	return out, nil
 }
 
+// parseDiskNumberFromName parses a disk number suffix from names like "SD-0",
+// "HDD-1", "hdd1", or raw "0". Returns (0, false) if no valid uint32 is found.
+func parseDiskNumberFromName(name string) (uint32, bool) {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return 0, false
+	}
+	if n, err := strconv.ParseUint(s, 10, 32); err == nil {
+		return uint32(n), true
+	}
+	lower := strings.ToLower(s)
+	for _, pfx := range []string{"sd-", "hdd-", "sd", "hdd"} {
+		if strings.HasPrefix(lower, pfx) {
+			rest := strings.TrimSpace(s[len(pfx):])
+			if rest != "" {
+				if n, err := strconv.ParseUint(rest, 10, 32); err == nil {
+					return uint32(n), true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+// resolveBinaryDiskNo maps a storage name (e.g. "SD-0", "HDD-1", "0") to the
+// exact HDInfo.HDNo returned by CmdGetHDCfg (0x00111050) without off-by-one drift.
+func resolveBinaryDiskNo(name string, hdCfg *hik8000.HDCfg, isEZVIZ bool) (uint32, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return 0, fmt.Errorf("hik8000: storage disk name is required")
+	}
+	if hdCfg == nil || len(hdCfg.Disks) == 0 {
+		if n, ok := parseDiskNumberFromName(trimmed); ok {
+			return n, nil
+		}
+		return 0, fmt.Errorf("hik8000: invalid storage disk name %q", name)
+	}
+
+	var avail []string
+	// Pass 1: exact match against GetStorageInfo display names (and alternate prefix / raw HDNo).
+	for _, d := range hdCfg.Disks {
+		if d.CapacityMB == 0 && d.Status == 14 {
+			continue
+		}
+		prefix := "HDD"
+		if d.Type == 5 || (isEZVIZ && d.Type == 0) {
+			prefix = "SD"
+		}
+		display := fmt.Sprintf("%s-%d", prefix, d.HDNo)
+		avail = append(avail, display)
+		if strings.EqualFold(trimmed, display) ||
+			strings.EqualFold(trimmed, fmt.Sprintf("SD-%d", d.HDNo)) ||
+			strings.EqualFold(trimmed, fmt.Sprintf("HDD-%d", d.HDNo)) ||
+			trimmed == strconv.FormatUint(uint64(d.HDNo), 10) {
+			return d.HDNo, nil
+		}
+	}
+
+	// Pass 2: numeric suffix match against an actual present HDNo in GetHDCfg.
+	if n, ok := parseDiskNumberFromName(trimmed); ok {
+		for _, d := range hdCfg.Disks {
+			if d.CapacityMB == 0 && d.Status == 14 {
+				continue
+			}
+			if d.HDNo == n {
+				return d.HDNo, nil
+			}
+		}
+	}
+
+	if len(avail) == 0 {
+		return 0, fmt.Errorf("hik8000: no storage disks found on device (%w)", hik8000.ErrNoDisk)
+	}
+	return 0, fmt.Errorf("hik8000: storage disk %q not found (available: %s)", name, strings.Join(avail, ", "))
+}
+
+// binaryFormatStorage resolves name against live GetHDCfg (0x00111050) to keep
+// the exact HDInfo.HDNo and runs NET_DVR_FormatDisk(_V50) over Port 8000/8443.
+func (h *hikCamera) binaryFormatStorage(ctx context.Context, name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return fmt.Errorf("hik8000: storage disk name is required")
+	}
+	var diskNo uint32
+	hdCfg, err := h.sdk.GetHDCfg(ctx)
+	if err == nil {
+		_, isEZVIZ := h.binaryDevMeta(ctx)
+		diskNo, err = resolveBinaryDiskNo(trimmed, hdCfg, isEZVIZ)
+		if err != nil {
+			return err
+		}
+	} else if errors.Is(err, hik8000.ErrUnsupported) {
+		n, ok := parseDiskNumberFromName(trimmed)
+		if !ok {
+			return fmt.Errorf("hik8000: invalid storage disk name %q", name)
+		}
+		diskNo = n
+	} else {
+		return err
+	}
+	return h.sdk.FormatDisk(ctx, diskNo, nil)
+}
+
 // binaryRecordingLayout matches hik/dahua deviceTimeLayout so the review UI's
 // shared timeline renders binary-mode recordings unchanged.
 const binaryRecordingLayout = "2006-01-02 15:04:05"
@@ -867,6 +970,9 @@ func (h *hikCamera) binaryFindRecordings(ctx context.Context, channel int, start
 	}
 	out := make([]dahua.Recording, 0, len(files))
 	for _, f := range files {
+		if f.Start.Year() < 2000 || f.End.Year() < 2000 {
+			continue
+		}
 		rec := dahua.Recording{
 			Channel:     channel,
 			StartTime:   f.Start.Format(binaryRecordingLayout),

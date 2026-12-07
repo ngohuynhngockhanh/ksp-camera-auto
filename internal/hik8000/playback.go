@@ -426,7 +426,13 @@ func parseFileBatch(body []byte, stride int, loc *time.Location, limit int, out 
 			end = len(data)
 		}
 		copy(entry, data[off:end])
-		out = append(out, parseFileInfo(entry, stride, loc))
+		rf := parseFileInfo(entry, stride, loc)
+		// Drop corrupt pre-2000 SD-card recording stubs (e.g. 1970-01-01 00:00:26
+		// with bogus 57-year duration observed on EZVIZ cameras).
+		if rf.Start.Year() < 2000 || rf.End.Year() < 2000 {
+			continue
+		}
+		out = append(out, rf)
 	}
 	return out
 }

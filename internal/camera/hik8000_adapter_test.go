@@ -66,9 +66,10 @@ type fakeHik8000Server struct {
 	effect      hik8000.VideoEffect
 	devTime     hik8000.DeviceTime
 	ntpBuf      [0x50]byte
-	ptzLog      []string
-	rebootCount int
-	logoutCount int
+	ptzLog       []string
+	formatDisks  []uint32
+	rebootCount  int
+	logoutCount  int
 }
 
 func startFakeHik8000Server(t *testing.T, stdXML bool, serial, model string) *fakeHik8000Server {
@@ -491,6 +492,31 @@ func (s *fakeHik8000Server) handleConn(conn net.Conn) {
 		s.rebootCount++
 		s.mu.Unlock()
 		writeFakeResp(conn, 0, 1, 0, nil)
+
+	case hik8000.CmdFormatDisk:
+		if len(payload) < 4 {
+			writeFakeResp(conn, 0, 14, 0, nil)
+			return
+		}
+		diskNo := binary.BigEndian.Uint32(payload[0:4])
+		s.mu.Lock()
+		s.formatDisks = append(s.formatDisks, diskNo)
+		s.mu.Unlock()
+		writeFakeResp(conn, 0, 1, 0, nil)
+		writeChunk := func(status uint32, body []byte) {
+			hdr := make([]byte, 8+len(body))
+			binary.BigEndian.PutUint32(hdr[0:4], uint32(8+len(body)))
+			binary.BigEndian.PutUint32(hdr[4:8], status)
+			copy(hdr[8:], body)
+			_, _ = conn.Write(hdr)
+		}
+		var prog [8]byte
+		binary.BigEndian.PutUint32(prog[0:4], diskNo)
+		binary.BigEndian.PutUint32(prog[4:8], 50)
+		writeChunk(hik8000.ChunkFormatInProgress, prog[:])
+		binary.BigEndian.PutUint32(prog[4:8], 100)
+		writeChunk(hik8000.ChunkFormatInProgress, prog[:])
+		writeChunk(hik8000.ChunkFormatSuccess, nil)
 
 	case hik8000.CmdGetNetCfgV30:
 		s.mu.Lock()
@@ -1481,5 +1507,197 @@ func TestHik8000EZVIZPlaybackErrorsSurface(t *testing.T) {
 	srv.FindV30Status = 12 // NET_DVR_NODISK -> empty list, no error
 	if list, err := rec.FindRecordings(ctx, 0, start, start.Add(time.Hour)); err != nil || len(list) != 0 {
 		t.Fatalf("no-disk FindRecordings = (%v, %v), want empty", list, err)
+	}
+}
+
+func TestResolveBinaryDiskNoExactHDNo(t *testing.T) {
+	hdCfg := &hik8000.HDCfg{
+		HDCount: 3,
+		Disks: []hik8000.HDInfo{
+			{HDNo: 0, CapacityMB: 60906, Status: 0, Type: 5},
+			{HDNo: 1, CapacityMB: 476940, Status: 0, Type: 0},
+			{HDNo: 2, CapacityMB: 0, Status: 14, Type: 0}, // non-existent local slot
+		},
+	}
+
+	cases := []struct {
+		name    string
+		isEZVIZ bool
+		want    uint32
+		wantErr bool
+	}{
+		{name: "SD-0", isEZVIZ: true, want: 0},
+		{name: "sd-0", isEZVIZ: true, want: 0},
+		{name: "0", isEZVIZ: true, want: 0},
+		{name: "HDD-1", isEZVIZ: false, want: 1},
+		{name: "SD-1", isEZVIZ: true, want: 1},
+		{name: "HDD-2", isEZVIZ: false, wantErr: true}, // status 14 absent
+		{name: "SD-9", isEZVIZ: true, wantErr: true},
+		{name: "", isEZVIZ: true, wantErr: true},
+	}
+	for _, tc := range cases {
+		got, err := resolveBinaryDiskNo(tc.name, hdCfg, tc.isEZVIZ)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("resolveBinaryDiskNo(%q) = %d, want error", tc.name, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("resolveBinaryDiskNo(%q) = (%d, %v), want (%d, nil)", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+func TestHikCameraFormatStorageBinaryAndISAPI(t *testing.T) {
+	t.Run("BinaryPort8000_EZVIZ_SD0", func(t *testing.T) {
+		sdkSrv := startFakeHik8000Server(t, false, "CS-TY1-R101-1G2WF0120240101AAWR999999999", "CS-TY1-R101-1G2WF")
+		withHik8000FallbackPort(t, sdkSrv.port, sdkSrv.port)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cam, err := Open(ctx, config.Device{
+			Host:     "127.0.0.1",
+			Port:     8000,
+			Vendor:   config.VendorHikvision,
+			Username: sdkSrv.username,
+			Password: sdkSrv.password,
+		}, 5*time.Second)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer cam.Close()
+
+		sm := cam.(StorageManager)
+		devs, err := sm.GetStorageInfo(ctx)
+		if err != nil || len(devs) != 1 || devs[0].Name != "SD-0" {
+			t.Fatalf("GetStorageInfo = (%+v, %v), want SD-0", devs, err)
+		}
+		if err := sm.FormatStorage(ctx, "SD-0"); err != nil {
+			t.Fatalf("FormatStorage(SD-0): %v", err)
+		}
+		if err := sm.FormatStorage(ctx, "SD-9"); err == nil {
+			t.Fatalf("FormatStorage(SD-9) succeeded, want not-found error")
+		}
+
+		sdkSrv.mu.Lock()
+		gotDisks := append([]uint32(nil), sdkSrv.formatDisks...)
+		sdkSrv.mu.Unlock()
+		if len(gotDisks) != 1 || gotDisks[0] != 0 {
+			t.Fatalf("formatted diskNos = %v, want [0] (exact HDNo)", gotDisks)
+		}
+	})
+
+	t.Run("HTTP_ISAPI_FormatHDD", func(t *testing.T) {
+		var (
+			mu      sync.Mutex
+			putPath string
+			polls   int
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/xml")
+			switch {
+			case r.URL.Path == "/ISAPI/System/deviceInfo" && r.Method == http.MethodGet:
+				_, _ = w.Write([]byte(`<DeviceInfo><deviceName>DS-NVR</deviceName><model>DS-7632</model><serialNumber>DS-7632-001</serialNumber></DeviceInfo>`))
+			case r.URL.Path == "/ISAPI/ContentMgmt/Storage" && r.Method == http.MethodGet:
+				_, _ = w.Write([]byte(`<Storage><hddList><hdd><id>1</id><hddName>hdd1</hddName><hddType>SATA</hddType><status>unformatted</status><capacity>100000</capacity><freeSpace>0</freeSpace><property>RW</property></hdd></hddList></Storage>`))
+			case r.URL.Path == "/ISAPI/ContentMgmt/Storage/hdd/1/format" && r.Method == http.MethodPut:
+				mu.Lock()
+				putPath = r.URL.Path
+				mu.Unlock()
+				_, _ = w.Write([]byte(`<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`))
+			case r.URL.Path == "/ISAPI/ContentMgmt/Storage/hdd/1/formatStatus" && r.Method == http.MethodGet:
+				mu.Lock()
+				polls++
+				mu.Unlock()
+				_, _ = w.Write([]byte(`<formatStatus><formatting>false</formatting><percent>100</percent></formatStatus>`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		host, portStr, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+		port, _ := strconv.Atoi(portStr)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cam, err := Open(ctx, config.Device{
+			Host:     host,
+			Port:     port,
+			Vendor:   config.VendorHikvision,
+			Username: "admin",
+			Password: "secret",
+		}, 5*time.Second)
+		if err != nil {
+			t.Fatalf("Open HTTP ISAPI: %v", err)
+		}
+		defer cam.Close()
+
+		sm := cam.(StorageManager)
+		if err := sm.FormatStorage(ctx, "hdd1"); err != nil {
+			t.Fatalf("FormatStorage(hdd1): %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if putPath != "/ISAPI/ContentMgmt/Storage/hdd/1/format" || polls != 1 {
+			t.Fatalf("putPath=%q polls=%d, want /ISAPI/ContentMgmt/Storage/hdd/1/format & 1", putPath, polls)
+		}
+	})
+}
+
+func TestHik8000EZVIZFindRecordingsFiltersPre2000Stub(t *testing.T) {
+	loc := time.Local
+	makeEntry := func(name string, start, end time.Time, size uint32) []byte {
+		e := make([]byte, 0x50)
+		copy(e[0x00:0x20], name)
+		binary.BigEndian.PutUint32(e[0x20:0x24], hik8000.PseudoUnixFromWallClock(start))
+		binary.BigEndian.PutUint32(e[0x24:0x28], hik8000.PseudoUnixFromWallClock(end))
+		binary.BigEndian.PutUint32(e[0x28:0x2C], size)
+		return e
+	}
+	batch := make([]byte, 4)
+	binary.BigEndian.PutUint32(batch[0:4], 2)
+	batch = append(batch, makeEntry("ch0001_0000000000100",
+		time.Date(1970, 1, 1, 0, 0, 26, 0, loc),
+		time.Date(2026, 12, 6, 0, 0, 5, 0, loc), 276995)...)
+	batch = append(batch, makeEntry("ch0001_0000000000213",
+		time.Date(2026, 12, 6, 8, 0, 0, 0, loc),
+		time.Date(2026, 12, 6, 8, 15, 0, 0, loc), 8388608)...)
+
+	srv, err := hik8000test.NewServer()
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	srv.Username = "admin"
+	srv.Password = "secret"
+	srv.FindScript = []hik8000test.Chunk{
+		{Status: hik8000test.ChunkFileData, Body: batch},
+		{Status: hik8000test.ChunkSearchFinished},
+	}
+	withHik8000FallbackPort(t, srv.Port(), srv.Port())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cam, err := Open(ctx, config.Device{
+		Host:     "127.0.0.1",
+		Port:     8000,
+		Vendor:   config.VendorHikvision,
+		Username: srv.Username,
+		Password: srv.Password,
+	}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer cam.Close()
+
+	day := time.Date(2026, 12, 6, 0, 0, 0, 0, loc)
+	list, err := cam.(Recorder).FindRecordings(ctx, 0, day, day.Add(24*time.Hour))
+	if err != nil {
+		t.Fatalf("FindRecordings: %v", err)
+	}
+	if len(list) != 1 || list[0].StartTime != "2026-12-06 08:00:00" {
+		t.Fatalf("FindRecordings = %+v, want single 2026-12-06 08:00:00 recording", list)
 	}
 }

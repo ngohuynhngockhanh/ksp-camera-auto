@@ -249,11 +249,10 @@ type Rebooter interface {
 
 // StorageManager is implemented by cameras that expose on-device storage
 // (SD card / NVR HDD bay) info and formatting. Both dahuaCamera (DVRIP
-// storage.getDeviceAllInfo) and hikCamera (ISAPI /ContentMgmt/Storage)
-// implement it; callers type-assert. Formatting erases all recordings, so
-// the UI must require explicit confirmation before calling Format — note
-// hikCamera.FormatStorage always returns an error (unimplemented for Hik,
-// see its doc comment), so only the read side works there today.
+// storage.getDeviceAllInfo) and hikCamera (ISAPI /ContentMgmt/Storage and
+// pure-Go Port 8000/8443 GetHDCfg + FormatDisk) implement it; callers
+// type-assert. Formatting erases all recordings, so the UI must require
+// explicit confirmation before calling Format.
 type StorageManager interface {
 	GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, error)
 	FormatStorage(ctx context.Context, name string) error
@@ -1306,19 +1305,27 @@ func (h *hikCamera) GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, 
 	return h.client.GetStorageInfo(ctx)
 }
 
-// errHikFormatUnsupported is returned by FormatStorage: Hikvision's ISAPI
-// storage-format operation (its exact resource/body, and the destructive
-// blast radius of getting it wrong) was not part of this milestone's live
-// verification, so this deliberately refuses rather than guessing at a
-// data-erasing call. hikCamera still satisfies camera.StorageManager (the
-// read side, GetStorageInfo, is fully implemented); only the "format"
-// button is unavailable for Hik devices in the UI.
-var errHikFormatUnsupported = errors.New("hik: storage format not supported over ISAPI")
-
-// FormatStorage is intentionally unimplemented for Hikvision — see
-// errHikFormatUnsupported.
+// FormatStorage formats a storage disk / SD card on Hikvision or EZVIZ.
+// Over binary-mode Port 8000/8443 (e.g. EZVIZ without STDXMLConfig), it calls
+// NET_DVR_FormatDisk(_V50) directly. Over ISAPI (HTTP :80 or Port 8000
+// STDXMLConfig), it tries PUT /ISAPI/ContentMgmt/Storage/hdd/<id>/format +
+// formatStatus polling first and falls back to binary FormatDisk when a Port
+// 8000 session is active.
 func (h *hikCamera) FormatStorage(ctx context.Context, name string) error {
-	return errHikFormatUnsupported
+	if h.sdk != nil {
+		if h.useBinary(ctx) {
+			return h.binaryFormatStorage(ctx, name)
+		}
+		err := h.client.FormatStorage(ctx, name)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if binErr := h.binaryFormatStorage(ctx, name); binErr == nil {
+			return nil
+		}
+		return err
+	}
+	return h.client.FormatStorage(ctx, name)
 }
 
 // GetRemoteDevices lists the camera connected to each NVR channel via ISAPI
