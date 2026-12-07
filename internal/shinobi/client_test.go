@@ -469,15 +469,26 @@ func TestBuildMonitorConfigAndDeviceToMid(t *testing.T) {
 		t.Errorf("unexpected custom camera04_hik mid: got %s, want camera04_hik", mid)
 	}
 
-	// 3. Tiandy
-	dTiandy := config.Device{
-		ID:     "192.168.1.30:554",
+	// 3. Tiandy (IPC vs NVR)
+	dTiandyIPC := config.Device{
+		ID:     "192.168.1.30:80",
 		Host:   "192.168.1.30",
 		Vendor: config.VendorTiandy,
 	}
-	cfgTiandy := client.BuildMonitorConfig(dTiandy)
-	if cfgTiandy.Details.AutoHost != "rtsp://192.168.1.30:554/cam/realmonitor?channel=1&subtype=0" {
-		t.Errorf("unexpected Tiandy AutoHost: %s", cfgTiandy.Details.AutoHost)
+	cfgTiandyIPC := client.BuildMonitorConfig(dTiandyIPC)
+	if cfgTiandyIPC.Details.AutoHost != "rtsp://192.168.1.30:554/1/1?transmode=unicast&profile=vaom" {
+		t.Errorf("unexpected Tiandy IPC AutoHost: %s", cfgTiandyIPC.Details.AutoHost)
+	}
+	dTiandyNVR := config.Device{
+		ID:         "192.168.1.31:80-c2",
+		Host:       "192.168.1.31",
+		Vendor:     config.VendorTiandy,
+		IsNVR:      true,
+		NVRChannel: 2,
+	}
+	cfgTiandyNVR := client.BuildMonitorConfig(dTiandyNVR)
+	if cfgTiandyNVR.Details.AutoHost != "rtsp://192.168.1.31:554/cam/realmonitor?channel=2&subtype=0" {
+		t.Errorf("unexpected Tiandy NVR AutoHost: %s", cfgTiandyNVR.Details.AutoHost)
 	}
 }
 

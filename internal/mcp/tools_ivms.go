@@ -521,7 +521,10 @@ func registerIVMSTools(r *Registry, cfg *config.Config, inv *config.Inventory) {
 			switch dev.Vendor {
 			case config.VendorDahua:
 				maxPreset = 300
-			case config.VendorSeetong, config.VendorTVT, config.VendorXiongmai:
+			case config.VendorTiandy:
+				maxPreset = 256
+			case config.VendorSeetong, config.VendorTVT, config.VendorXiongmai,
+				config.VendorRaysharp, config.VendorUniview, config.VendorTPLink, config.VendorONVIF:
 				maxPreset = 255
 			}
 		}

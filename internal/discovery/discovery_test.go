@@ -160,7 +160,10 @@ func TestONVIFPortForVendor(t *testing.T) {
 	}{
 		{vendor: "dahua", want: 37777},
 		{vendor: "hikvision", want: 0},
-		{vendor: "tiandy", want: 0},
+		{vendor: "tiandy", want: 80},
+		{vendor: "uniview", want: 80},
+		{vendor: "tplink", want: 443},
+		{vendor: "onvif", want: 80},
 		{vendor: "", want: 0},
 	}
 	for _, tt := range tests {
@@ -222,11 +225,16 @@ func TestVendorForPort(t *testing.T) {
 		port int
 		want string
 	}{
+		{port: 3001, want: "tiandy"},
 		{port: 8000, want: "hikvision"},
+		{port: 8091, want: "seetong"},
+		{port: 34567, want: "xiongmai"},
 		{port: 37777, want: "dahua"},
 		{port: 37778, want: "dahua"},
 		{port: 8888, want: "dahua"},
 		{port: 80, want: ""},
+		{port: 443, want: ""},
+		{port: 2020, want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(strconv.Itoa(tt.port), func(t *testing.T) {

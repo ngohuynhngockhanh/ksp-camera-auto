@@ -95,7 +95,7 @@ func toTVTStreamInfo(info tvt.StreamInfo) StreamInfo {
 }
 
 func (t *tvtCamera) resolveChannel(channel int) int {
-	if channel == 0 && t.device.NVRChannel > 0 {
+	if channel == 0 && t.device.NVRChannel > 0 && t.device.NVRID == "" {
 		return t.device.NVRChannel - 1
 	}
 	return channel
@@ -131,7 +131,7 @@ func (t *tvtCamera) GetSerialNumber(ctx context.Context) (string, error) {
 }
 
 func (t *tvtCamera) Probe(ctx context.Context) ([]StreamInfo, error) {
-	if t.device.NVRChannel > 0 && !t.device.IsNVR {
+	if t.device.NVRChannel > 0 && !t.device.IsNVR && t.device.NVRID == "" {
 		ch := t.device.NVRChannel - 1
 		var out []StreamInfo
 		for _, s := range []int{StreamMain, StreamSub1} {
@@ -273,7 +273,7 @@ func (t *tvtCamera) Apply(ctx context.Context, profile Profile, emit func(StepRe
 	}
 
 	channels := profile.channelsList()
-	if len(channels) == 1 && channels[0] == 0 && t.device.NVRChannel > 0 && !t.device.IsNVR {
+	if len(channels) == 1 && channels[0] == 0 && t.device.NVRChannel > 0 && !t.device.IsNVR && t.device.NVRID == "" {
 		channels = []int{t.device.NVRChannel - 1}
 	}
 

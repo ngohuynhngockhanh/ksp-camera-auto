@@ -21,8 +21,11 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/onvif"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tplink"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/uniview"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
 
@@ -1630,6 +1633,60 @@ func (b *nvrBridge) buildIngestLanes(tgt resolvedBridgeTarget, start, end time.T
 					rtspPort = tvt.DefaultRTSPPort
 				}
 				u := tvt.BuildRTSPPlaybackURL(d.Host, rtspPort, d.Username, d.Password, tgt.Channel, start, end, loc)
+				return b.openPlainRTSPLane(ctx, d, u, durSec)
+			},
+		}}
+
+	case config.VendorUniview:
+		return []ingestLane{{
+			name: "uniview-rtsp",
+			open: func(ctx context.Context) (clipFrameReader, error) {
+				rtspPort := b.resolveConfiguredRTSPPort(ctx, d)
+				if rtspPort <= 0 {
+					rtspPort = uniview.DefaultRTSPPort
+				}
+				lapiCh := tgt.Channel
+				if d.IsNVR || d.NVRChannel > 0 || tgt.Channel > 0 {
+					lapiCh = tgt.Channel + 1
+				}
+				u := uniview.BuildRTSPPlaybackURL(d.Host, rtspPort, d.Username, d.Password, lapiCh, start, end)
+				return b.openPlainRTSPLane(ctx, d, u, durSec)
+			},
+		}}
+
+	case config.VendorTPLink:
+		return []ingestLane{{
+			name: "tplink-rtsp",
+			open: func(ctx context.Context) (clipFrameReader, error) {
+				rtspPort := b.resolveConfiguredRTSPPort(ctx, d)
+				if rtspPort <= 0 {
+					rtspPort = tplink.DefaultRTSPPort
+				}
+				u := tplink.BuildRTSPPlaybackURL(d.Host, rtspPort, d.Username, d.Password, tgt.Channel, 0, start, end)
+				return b.openPlainRTSPLane(ctx, d, u, durSec)
+			},
+		}}
+
+	case config.VendorONVIF:
+		return []ingestLane{{
+			name: "onvif-rtsp",
+			open: func(ctx context.Context) (clipFrameReader, error) {
+				port := d.Port
+				if port <= 0 {
+					port = onvif.DefaultPort
+				}
+				cl := onvif.New(d.Host, port, d.Username, d.Password, 15*time.Second)
+				if d.RTSPPort > 0 && d.RTSPPort <= 65535 {
+					cl.SetRTSPPort(d.RTSPPort)
+				}
+				if b.s != nil {
+					cl.SetDialContext(b.s.dialContextForDevice(d, 15*time.Second))
+				}
+				defer cl.Close()
+				u, err := cl.GetAuthenticatedReplayUri(ctx, tgt.Channel)
+				if err != nil {
+					return nil, err
+				}
 				return b.openPlainRTSPLane(ctx, d, u, durSec)
 			},
 		}}

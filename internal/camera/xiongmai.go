@@ -62,7 +62,7 @@ func toXiongmaiStreamInfo(info xiongmai.StreamInfo) StreamInfo {
 }
 
 func (x *xiongmaiCamera) resolveChannel(channel int) int {
-	if channel == 0 && x.device.NVRChannel > 0 {
+	if channel == 0 && x.device.NVRChannel > 0 && x.device.NVRID == "" {
 		return x.device.NVRChannel - 1
 	}
 	return channel
@@ -110,7 +110,7 @@ func (x *xiongmaiCamera) GetSerialNumber(ctx context.Context) (string, error) {
 }
 
 func (x *xiongmaiCamera) Probe(ctx context.Context) ([]StreamInfo, error) {
-	if x.device.NVRChannel > 0 && !x.device.IsNVR {
+	if x.device.NVRChannel > 0 && !x.device.IsNVR && x.device.NVRID == "" {
 		ch := x.device.NVRChannel - 1
 		var out []StreamInfo
 		for _, s := range []int{StreamMain, StreamSub1} {

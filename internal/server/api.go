@@ -33,7 +33,9 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/seetong"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tplink"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/uniview"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
 
@@ -128,6 +130,7 @@ type deviceView struct {
 	Proxy               string        `json:"proxy,omitempty"`
 	HasProxyAuth        bool          `json:"hasProxyAuth,omitempty"`
 	SerialNumber        string        `json:"serialNumber,omitempty"`
+	Model               string        `json:"model,omitempty"`
 	NVRID               string        `json:"nvrId,omitempty"`
 	NVRChannel          int           `json:"nvrChannel,omitempty"`
 	NVRName             string        `json:"nvrName,omitempty"`
@@ -151,6 +154,7 @@ func toView(d config.Device) deviceView {
 		Proxy:               proxy.RedactURL(d.Proxy),
 		HasProxyAuth:        proxy.HasPassword(d.Proxy),
 		SerialNumber:        d.SerialNumber,
+		Model:               d.Model,
 		NVRID:               d.NVRID,
 		NVRChannel:          d.NVRChannel,
 		NVRName:             d.NVRName,
@@ -233,30 +237,12 @@ func (s *Server) handleCamerasUpsert(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "host is required")
 		return
 	}
-	if req.Vendor != config.VendorDahua && req.Vendor != config.VendorHikvision && req.Vendor != config.VendorTiandy && req.Vendor != config.VendorRaysharp && req.Vendor != config.VendorXiongmai && req.Vendor != config.VendorTVT && req.Vendor != config.VendorSeetong {
-		writeErr(w, http.StatusBadRequest, "vendor must be dahua, hikvision, tiandy, raysharp, xiongmai, tvt or seetong")
+	if !config.IsValidVendor(req.Vendor) {
+		writeErr(w, http.StatusBadRequest, "vendor must be dahua, hikvision, tiandy, raysharp, xiongmai, tvt, seetong, uniview, tplink or onvif")
 		return
 	}
 	if req.Port == 0 {
-		switch req.Vendor {
-		case config.VendorDahua:
-			req.Port = s.cfg.Defaults.DahuaPort
-		case config.VendorTiandy:
-			req.Port = s.cfg.Defaults.TiandyPort
-		case config.VendorRaysharp:
-			req.Port = s.cfg.Defaults.RaysharpPort
-		case config.VendorXiongmai:
-			req.Port = s.cfg.Defaults.XiongmaiPort
-		case config.VendorTVT:
-			req.Port = s.cfg.Defaults.TVTPort
-		case config.VendorSeetong:
-			req.Port = s.cfg.Defaults.SeetongPort
-			if req.Port <= 0 {
-				req.Port = seetong.DefaultPort
-			}
-		default:
-			req.Port = s.cfg.Defaults.HikvisionPort
-		}
+		req.Port = s.cfg.Defaults.DefaultPortForVendor(req.Vendor)
 	}
 	// A scan submits no ID. Reuse the existing host's stable ID so changing a
 	// discovered port (for example 8888 -> 37777) updates the old row instead
@@ -315,6 +301,7 @@ func (s *Server) handleCamerasUpsert(w http.ResponseWriter, r *http.Request) {
 		d.NVRWatchdog, d.NVRSyncTimeFromHost = ex.NVRWatchdog, ex.NVRSyncTimeFromHost
 		d.ChannelName = ex.ChannelName
 		d.SerialNumber = ex.SerialNumber
+		d.Model = ex.Model
 		d.RTSPPort = ex.RTSPPort
 		d.Proxy = ex.Proxy
 	} else if existingOK {
@@ -708,6 +695,7 @@ func (s *Server) handleCamerasDeleteBulk(w http.ResponseWriter, r *http.Request)
 type probeView struct {
 	Streams      []camera.StreamInfo `json:"streams"`
 	SerialNumber string              `json:"serialNumber,omitempty"`
+	Model        string              `json:"model,omitempty"`
 	Port         int                 `json:"port"`
 }
 
@@ -753,17 +741,38 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	if current, found := s.inv.Get(req.ID); found {
 		d = current
 	}
-	if (d.Vendor == config.VendorDahua && d.Port == 37777) || d.Vendor == config.VendorHikvision || d.Vendor == config.VendorSeetong || d.Vendor == config.VendorTVT || d.Vendor == config.VendorXiongmai {
+	if (d.Vendor == config.VendorDahua && d.Port == 37777) || d.Vendor != config.VendorDahua {
+		dirty := false
 		if identity, supported := cam.(camera.DeviceIdentity); supported {
-			if serial, serialErr := identity.GetSerialNumber(ctx); serialErr == nil && serial != "" {
-				d.SerialNumber = serial
-				if err := s.inv.Upsert(d); err != nil {
-					log.Printf("%s %s: save serial number: %v", d.Vendor, d.ID, err)
+			if serial, serialErr := identity.GetSerialNumber(ctx); serialErr == nil && strings.TrimSpace(serial) != "" {
+				serial = strings.TrimSpace(serial)
+				if d.SerialNumber != serial {
+					d.SerialNumber = serial
+					dirty = true
 				}
 			}
 		}
+		if telem, supported := cam.(camera.SystemTelemetryDevice); supported {
+			if tel, telErr := telem.GetSystemTelemetry(ctx); telErr == nil {
+				if model := strings.TrimSpace(tel.DeviceType); model != "" && d.Model != model {
+					d.Model = model
+					dirty = true
+				}
+				if d.SerialNumber == "" {
+					if sn := strings.TrimSpace(tel.SerialNumber); sn != "" {
+						d.SerialNumber = sn
+						dirty = true
+					}
+				}
+			}
+		}
+		if dirty {
+			if err := s.inv.Upsert(d); err != nil {
+				log.Printf("%s %s: save probe identity: %v", d.Vendor, d.ID, err)
+			}
+		}
 	}
-	writeJSON(w, http.StatusOK, probeView{Streams: info, SerialNumber: d.SerialNumber, Port: d.Port})
+	writeJSON(w, http.StatusOK, probeView{Streams: info, SerialNumber: d.SerialNumber, Model: d.Model, Port: d.Port})
 }
 
 // handleFPSCapability returns a safe per-stream FPS ceiling. Vendor
@@ -840,29 +849,11 @@ func (s *Server) openDeviceCamera(w http.ResponseWriter, r *http.Request, id str
 // never set the field (the frontend doesn't send it yet) keep behaving
 // byte-identically to before this method grew a vendor parameter.
 func (s *Server) nvrDeviceFrom(host string, port int, user, pass, name string, vendor config.Vendor) config.Device {
-	if vendor != config.VendorHikvision && vendor != config.VendorTiandy && vendor != config.VendorRaysharp && vendor != config.VendorXiongmai && vendor != config.VendorTVT && vendor != config.VendorSeetong {
+	if !config.IsValidVendor(vendor) {
 		vendor = config.VendorDahua
 	}
 	if port == 0 {
-		switch vendor {
-		case config.VendorHikvision:
-			port = s.cfg.Defaults.HikvisionPort
-		case config.VendorTiandy:
-			port = s.cfg.Defaults.TiandyPort
-		case config.VendorRaysharp:
-			port = s.cfg.Defaults.RaysharpPort
-		case config.VendorXiongmai:
-			port = s.cfg.Defaults.XiongmaiPort
-		case config.VendorTVT:
-			port = s.cfg.Defaults.TVTPort
-		case config.VendorSeetong:
-			port = s.cfg.Defaults.SeetongPort
-			if port <= 0 {
-				port = seetong.DefaultPort
-			}
-		default:
-			port = s.cfg.Defaults.DahuaPort
-		}
+		port = s.cfg.Defaults.DefaultPortForVendor(vendor)
 	}
 	if user == "" {
 		user = s.cfg.Defaults.Username
@@ -920,7 +911,7 @@ func (s *Server) handleNVRChannels(w http.ResponseWriter, r *http.Request) {
 	}
 	channels, err := lister.GetRemoteDevices(ctx)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"channels": channels})
@@ -1581,26 +1572,39 @@ func (s *Server) fallbackSnapshotFromShinobiOrRTSP(ctx context.Context, d config
 		if d.NVRChannel > 0 {
 			wantCh = d.NVRChannel
 		}
-		if d.Vendor == config.VendorSeetong {
-			rtspPort := d.RTSPPort
-			if rtspPort <= 0 || rtspPort > 65535 {
-				rtspPort = seetong.DefaultRTSPPort
-			}
+		rtspPort := 554
+		if d.RTSPPort > 0 && d.RTSPPort <= 65535 {
+			rtspPort = d.RTSPPort
+		}
+		isNVR := d.IsNVR || d.NVRChannel > 0 || wantCh > 1
+		switch d.Vendor {
+		case config.VendorSeetong:
 			autoHostRTSP = seetong.BuildRTSPURL(d.Host, rtspPort, d.Username, d.Password, 1)
-		} else {
+		case config.VendorONVIF:
+			if u, uerr := resolveVendorLiveRTSPURL(ctx, d, wantCh-1, 0); uerr == nil {
+				autoHostRTSP = u
+			}
+		default:
 			rtspPath := fmt.Sprintf("/cam/realmonitor?channel=%d&subtype=0", wantCh)
-			if d.Vendor == config.VendorHikvision {
+			switch d.Vendor {
+			case config.VendorHikvision:
 				rtspPath = fmt.Sprintf("/Streaming/Channels/%d", wantCh*100+1)
-			} else if d.Vendor == config.VendorRaysharp {
+			case config.VendorTiandy:
+				rtspPath = tiandy.BuildRTSPLivePath(isNVR, wantCh, 0)
+			case config.VendorRaysharp:
 				rtspPath = fmt.Sprintf("/rtsp/streaming?channel=%d&subtype=0", wantCh)
-			} else if d.Vendor == config.VendorXiongmai {
+			case config.VendorXiongmai:
 				rtspPath = xiongmai.BuildRTSPPath(d.Username, d.Password, wantCh, 0)
-			} else if d.Vendor == config.VendorTVT {
+			case config.VendorTVT:
 				rtspPath = tvt.BuildRTSPLivePath(wantCh, 0)
+			case config.VendorUniview:
+				rtspPath = uniview.BuildRTSPLivePath(isNVR, wantCh, 0)
+			case config.VendorTPLink:
+				rtspPath = tplink.BuildRTSPLivePath(isNVR, wantCh, 0)
 			}
 			u := &url.URL{
 				Scheme: "rtsp",
-				Host:   fmt.Sprintf("%s:554", d.Host),
+				Host:   fmt.Sprintf("%s:%d", d.Host, rtspPort),
 			}
 			if d.Username != "" {
 				u.User = url.UserPassword(d.Username, d.Password)
@@ -2130,7 +2134,10 @@ func (s *Server) handlePTZ(w http.ResponseWriter, r *http.Request) {
 			switch dev.Vendor {
 			case config.VendorDahua:
 				maxPreset = 300
-			case config.VendorSeetong, config.VendorTVT, config.VendorXiongmai:
+			case config.VendorTiandy:
+				maxPreset = 256
+			case config.VendorSeetong, config.VendorTVT, config.VendorXiongmai,
+				config.VendorRaysharp, config.VendorUniview, config.VendorTPLink, config.VendorONVIF:
 				maxPreset = 255
 			}
 		}
@@ -2566,7 +2573,7 @@ func (s *Server) handleRecordings(w http.ResponseWriter, r *http.Request) {
 	to := s.reqTimeout(atoiDefault(q.Get("timeoutSeconds"), 0))
 	ctx, cancel := context.WithTimeout(r.Context(), to)
 	defer cancel()
-	cam, err := camera.Open(ctx, src, to)
+	cam, err := openCamera(ctx, src, to)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
@@ -2580,7 +2587,7 @@ func (s *Server) handleRecordings(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := rec.FindRecordings(ctx, ch, start, end)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"recordings": list})
@@ -2673,7 +2680,7 @@ func (s *Server) handlePlayback(w http.ResponseWriter, r *http.Request) {
 	// A camera with no local storage serves its recordings/downloads from the
 	// linked NVR channel instead.
 	d, channel = s.recordingSource(d, channel)
-	if d.Vendor != config.VendorDahua && d.Vendor != config.VendorHikvision && d.Vendor != config.VendorTiandy {
+	if !config.IsValidVendor(d.Vendor) || d.Vendor == config.VendorSeetong {
 		writeErr(w, http.StatusBadRequest, notDahuaErr)
 		return
 	}
@@ -2735,11 +2742,11 @@ func (s *Server) handlePlayback(w http.ResponseWriter, r *http.Request) {
 			log.Printf("playback %s ch%d: stream error after %d bytes: %v", q.Get("id"), channel, cw.n, streamErr)
 		}
 		return
-	case config.VendorHikvision, config.VendorTiandy:
-		// Hik and Tiandy playback/download both go through camera.Open and the
-		// camera.Recorder interface (Hik over ISAPI; Tiandy over RTSP-by-time,
-		// remuxed to MP4).
-		cam, err := camera.Open(ctx, d, time.Duration(timeoutSeconds)*time.Second)
+	case config.VendorHikvision, config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT,
+		config.VendorUniview, config.VendorTPLink, config.VendorONVIF:
+		// Non-Dahua playback/download goes through camera.Open and the
+		// camera.Recorder interface.
+		cam, err := openCamera(ctx, d, time.Duration(timeoutSeconds)*time.Second)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err.Error())
 			return
@@ -2754,22 +2761,24 @@ func (s *Server) handlePlayback(w http.ResponseWriter, r *http.Request) {
 		// see hik.StreamNative): keep Hik's own ".mp4" file-naming convention
 		// (that's what the device itself calls it) but an octet-stream
 		// content-type since it's NOT a standard, browser-playable MP4. On
-		// Tiandy it's a stream-copied MKV (no byte-download API on that
-		// firmware — see tiandy.Client.StreamNative), so name it what it is.
+		// RTSP-only exporters (Tiandy, Uniview, TP-Link, Generic ONVIF) it is a
+		// stream-copied MKV, so name it what it is.
+		isRTSPNativeMKV := d.Vendor == config.VendorTiandy || d.Vendor == config.VendorUniview ||
+			d.Vendor == config.VendorTPLink || d.Vendor == config.VendorONVIF
 		fast := q.Get("format") == "fastmp4"
 		if native {
 			ctype = "application/octet-stream"
-			if d.Vendor == config.VendorTiandy {
+			if isRTSPNativeMKV {
 				ext, ctype = "mkv", "video/x-matroska"
 			}
 		}
-		// The chunked exporters (fast MP4, and Tiandy's native MKV) build the
+		// The chunked exporters (fast MP4, and RTSP native MKV) build the
 		// whole file in the box's /tmp before sending — which is a ~1 GB tmpfs
 		// on the deploy boxes, holding chunks AND the concat result at peak.
 		// Cap those exports at 20 minutes (~760 MB peak for 2560×1440 HEVC) so
 		// a long range fails with a clear message instead of dying mid-build
 		// with an opaque one.
-		if fast || (native && d.Vendor == config.VendorTiandy) {
+		if fast || (native && isRTSPNativeMKV) {
 			if end.Sub(start) > 20*time.Minute {
 				writeErr(w, http.StatusBadRequest, "tải nhanh tối đa 20 phút mỗi lần — hãy cắt đoạn ngắn hơn (tốt nhất 5 phút mỗi clip)")
 				return

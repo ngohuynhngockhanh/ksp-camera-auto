@@ -246,8 +246,9 @@ func (h *bridgeStreamHub) defaultOpenSource(ctx context.Context, dev config.Devi
 		}
 		return nil, fmt.Errorf("hikvision live failed (rtsp: %w; hik8000: %w)", rtspErr, hikErr)
 
-	case config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT, config.VendorSeetong:
-		rtspURL, err := buildVendorRTSPURL(dev, ch, stream)
+	case config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT, config.VendorSeetong,
+		config.VendorUniview, config.VendorTPLink, config.VendorONVIF:
+		rtspURL, err := resolveVendorLiveRTSPURL(ctx, dev, ch, stream)
 		if err != nil {
 			return nil, err
 		}

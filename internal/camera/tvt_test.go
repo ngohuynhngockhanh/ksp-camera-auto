@@ -1726,3 +1726,14 @@ func TestTVTSMDTripwireFallbackAndErrorMapping(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestTVTLinkedNVRIPCIgnoresNVRChannel(t *testing.T) {
+	linked := &tvtCamera{device: config.Device{NVRID: "192.168.1.138:80", NVRChannel: 4}}
+	if got := linked.resolveChannel(0); got != 0 {
+		t.Fatalf("linked IPC resolveChannel(0) = %d, want 0", got)
+	}
+	direct := &tvtCamera{device: config.Device{NVRChannel: 4}}
+	if got := direct.resolveChannel(0); got != 3 {
+		t.Fatalf("direct NVR sub-channel resolveChannel(0) = %d, want 3", got)
+	}
+}

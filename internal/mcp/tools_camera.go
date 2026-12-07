@@ -21,7 +21,7 @@ func registerCameraInventoryTools(r *Registry, cfg *config.Config, inv *config.I
 			Properties: map[string]any{
 				"vendor": map[string]any{
 					"type":        "string",
-					"enum":        []string{"hikvision", "dahua", "tiandy", "raysharp", "xiongmai", "tvt", "seetong"},
+					"enum":        []string{"hikvision", "dahua", "tiandy", "raysharp", "xiongmai", "tvt", "seetong", "uniview", "tplink", "onvif"},
 					"description": "Filter cameras by vendor family",
 				},
 				"isNvr": map[string]any{
@@ -60,6 +60,7 @@ func registerCameraInventoryTools(r *Registry, cfg *config.Config, inv *config.I
 				"vendor":              d.Vendor,
 				"username":            d.Username,
 				"serialNumber":        d.SerialNumber,
+				"model":               d.Model,
 				"nvrId":               d.NVRID,
 				"nvrChannel":          d.NVRChannel,
 				"nvrName":             d.NVRName,
@@ -95,11 +96,11 @@ func registerCameraInventoryTools(r *Registry, cfg *config.Config, inv *config.I
 				},
 				"port": map[string]any{
 					"type":        "integer",
-					"description": "Control port (37777/8888 for Dahua, 80 for Hikvision ISAPI, 8091 for Seetong, 554 for Tiandy)",
+					"description": "Control port (37777/8888 Dahua, 8000/80 Hikvision, 80/8081 Tiandy, 80 Raysharp/TVT/Uniview/ONVIF, 34567 Xiongmai, 8091 Seetong, 443/2020 TP-Link; 0 = vendor default)",
 				},
 				"vendor": map[string]any{
 					"type":        "string",
-					"enum":        []string{"hikvision", "dahua", "tiandy", "raysharp", "xiongmai", "tvt", "seetong"},
+					"enum":        []string{"hikvision", "dahua", "tiandy", "raysharp", "xiongmai", "tvt", "seetong", "uniview", "tplink", "onvif"},
 					"description": "Vendor family identifier",
 				},
 				"username": map[string]any{
@@ -170,16 +171,15 @@ func registerCameraInventoryTools(r *Registry, cfg *config.Config, inv *config.I
 		if req.Host == "" {
 			return NewErrorResult("host is required"), fmt.Errorf("host is required")
 		}
+		vendor := config.Vendor(strings.ToLower(strings.TrimSpace(req.Vendor)))
+		if !config.IsValidVendor(vendor) {
+			return NewErrorResult(fmt.Sprintf("unsupported vendor %q (must be dahua, hikvision, tiandy, raysharp, xiongmai, tvt, seetong, uniview, tplink, or onvif)", req.Vendor)), fmt.Errorf("unsupported vendor")
+		}
+		if req.Port == 0 {
+			req.Port = cfg.Defaults.DefaultPortForVendor(vendor)
+		}
 		if req.Port <= 0 || req.Port > 65535 {
 			return NewErrorResult("valid port (1-65535) is required"), fmt.Errorf("invalid port")
-		}
-
-		vendor := config.Vendor(strings.ToLower(strings.TrimSpace(req.Vendor)))
-		switch vendor {
-		case config.VendorDahua, config.VendorHikvision, config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT, config.VendorSeetong:
-			// valid
-		default:
-			return NewErrorResult(fmt.Sprintf("unsupported vendor %q (must be dahua, hikvision, tiandy, raysharp, xiongmai, tvt, or seetong)", req.Vendor)), fmt.Errorf("unsupported vendor")
 		}
 
 		id := strings.TrimSpace(req.ID)
@@ -338,19 +338,41 @@ func registerCameraInventoryTools(r *Registry, cfg *config.Config, inv *config.I
 		}
 
 		serial := dev.SerialNumber
+		model := dev.Model
+		dirty := false
 		if idCam, ok := cam.(camera.DeviceIdentity); ok {
-			if s, sErr := idCam.GetSerialNumber(probeCtx); sErr == nil && s != "" {
-				serial = s
+			if s, sErr := idCam.GetSerialNumber(probeCtx); sErr == nil && strings.TrimSpace(s) != "" {
+				serial = strings.TrimSpace(s)
 				if dev.SerialNumber != serial {
 					dev.SerialNumber = serial
-					_ = inv.Upsert(dev)
+					dirty = true
 				}
 			}
+		}
+		if telCam, ok := cam.(camera.SystemTelemetryDevice); ok {
+			if tel, tErr := telCam.GetSystemTelemetry(probeCtx); tErr == nil {
+				if m := strings.TrimSpace(tel.DeviceType); m != "" && dev.Model != m {
+					model = m
+					dev.Model = m
+					dirty = true
+				}
+				if dev.SerialNumber == "" {
+					if sn := strings.TrimSpace(tel.SerialNumber); sn != "" {
+						serial = sn
+						dev.SerialNumber = sn
+						dirty = true
+					}
+				}
+			}
+		}
+		if dirty {
+			_ = inv.Upsert(dev)
 		}
 
 		return NewJSONResult(map[string]any{
 			"deviceId":     dev.ID,
 			"serialNumber": serial,
+			"model":        model,
 			"streams":      streams,
 		})
 	})

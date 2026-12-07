@@ -8,10 +8,21 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/onvif"
 )
+
+// Injectable hook so unit tests can exercise Generic ONVIF port-80/443/2020
+// enrichment deterministically without touching the LAN.
+var onvifProbeHTTP = onvif.ProbeONVIFHTTP
+
+var tplinkModelTokenRe = regexp.MustCompile(`^(?:c(?:1[0-9]{2}|2[0-9]{2}|3[0-9]{2}|4[0-9]{2}|5[0-4][0-9])[a-z]{0,3}|nvr(?:1004|1008|1016|2016)[a-z0-9-]*)$`)
 
 const onvifMulticastAddr = "239.255.255.250:3702"
 
@@ -87,22 +98,59 @@ func scanONVIF(ctx context.Context, timeout time.Duration) ([]Result, error) {
 		if err != nil || len(xaddrs) == 0 {
 			continue
 		}
-		ip := hostFromXAddr(xaddrs[0])
-		if ip == "" {
-			ip = addr.IP.String()
-		}
-		name, model := scopeNameModel(scopes)
-		vendor := vendorFromText(strings.Join(scopes, " "))
-		results = append(results, Result{
-			IP:     ip,
-			Port:   onvifPortForVendor(vendor),
-			Vendor: vendor,
-			Model:  model,
-			Name:   name,
-			Via:    "onvif",
-		})
+		results = append(results, buildONVIFResult(xaddrs, scopes, addr.IP.String()))
 	}
 	return results, nil
+}
+
+// buildONVIFResult turns a parsed WS-Discovery ProbeMatch into a discovery.Result.
+// Any valid ONVIF XAddr whose vendor text did not match a specific brand defaults
+// to vendor "onvif" using the port parsed from xaddrs[0] (falling back to 80).
+func buildONVIFResult(xaddrs, scopes []string, fallbackIP string) Result {
+	ip := hostFromXAddr(xaddrs[0])
+	if ip == "" {
+		ip = fallbackIP
+	}
+	name, model := scopeNameModel(scopes)
+	vendor := vendorFromText(strings.Join(scopes, " "))
+	if vendor == "" {
+		vendor = "onvif"
+	}
+	port := onvifPortForVendor(vendor)
+	switch vendor {
+	case "onvif":
+		port = portFromXAddr(xaddrs[0], 80)
+	case "tplink":
+		if xp := portFromXAddr(xaddrs[0], 0); xp == 2020 {
+			port = 2020
+		}
+	}
+	return Result{
+		IP:     ip,
+		Port:   port,
+		Vendor: vendor,
+		Model:  model,
+		Name:   name,
+		Via:    "onvif",
+	}
+}
+
+// portFromXAddr extracts the TCP port from an ONVIF XAddr URL, returning 443
+// for https:// URLs without an explicit port, or fallback otherwise.
+func portFromXAddr(xaddr string, fallback int) int {
+	u, err := url.Parse(strings.TrimSpace(xaddr))
+	if err != nil {
+		return fallback
+	}
+	if pStr := strings.TrimSpace(u.Port()); pStr != "" {
+		if p, err := strconv.Atoi(pStr); err == nil && p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return 443
+	}
+	return fallback
 }
 
 // parseONVIFProbeMatch streams the SOAP response, extracting the text of any
@@ -203,7 +251,12 @@ func vendorFromText(s string) string {
 		strings.Contains(lower, "kbvision") ||
 		strings.Contains(lower, "lechange"):
 		return "dahua"
-	case strings.Contains(lower, "tiandy"):
+	case strings.Contains(lower, "tiandy") ||
+		strings.Contains(lower, "tc-c") ||
+		strings.Contains(lower, "tc-r") ||
+		strings.Contains(lower, "tc-h") ||
+		strings.Contains(lower, "tc-n") ||
+		strings.Contains(lower, "city/tianjin"):
 		return "tiandy"
 	case strings.Contains(lower, "raysharp") ||
 		strings.Contains(lower, "advantech") ||
@@ -231,11 +284,52 @@ func vendorFromText(s string) string {
 		strings.Contains(lower, "dm36x_ipnc") ||
 		strings.Contains(lower, "onvif_ipnc"):
 		return "seetong"
+	case strings.Contains(lower, "uniview") ||
+		strings.Contains(lower, "uniarch") ||
+		strings.Contains(lower, "ezview") ||
+		strings.Contains(lower, "ipc212") ||
+		strings.Contains(lower, "ipc361") ||
+		strings.Contains(lower, "ipc232") ||
+		strings.Contains(lower, "nvr301") ||
+		strings.Contains(lower, "nvr302") ||
+		strings.Contains(lower, "nvr501") ||
+		strings.Contains(lower, "uac-") ||
+		hasTextToken(lower, "unv"):
+		return "uniview"
+	case strings.Contains(lower, "tp-link") ||
+		strings.Contains(lower, "tplink") ||
+		strings.Contains(lower, "tapo") ||
+		strings.Contains(lower, "vigi") ||
+		tplinkModelHint(lower):
+		return "tplink"
 	case hasTextToken(lower, "lc") || dahuaIPCModelHint(lower) || genericDahuaONVIFHint(lower):
 		return "dahua"
+	case strings.Contains(lower, "herospeed") ||
+		strings.Contains(lower, "longse") ||
+		strings.Contains(lower, "vantech") ||
+		strings.Contains(lower, "questek") ||
+		strings.Contains(lower, "hanwha") ||
+		strings.Contains(lower, "wisenet") ||
+		hasTextToken(lower, "axis") ||
+		hasTextToken(lower, "bosch") ||
+		strings.Contains(lower, "yoosee") ||
+		strings.Contains(lower, "v380"):
+		return "onvif"
 	default:
 		return ""
 	}
+}
+
+// tplinkModelHint matches Tapo/VIGI camera & NVR model tokens (C100..C540, NVR1004..NVR2016).
+func tplinkModelHint(lower string) bool {
+	for _, token := range strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if tplinkModelTokenRe.MatchString(token) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasTextToken reports whether text contains a whole alphanumeric token. ONVIF
@@ -279,6 +373,8 @@ func onvifPortForVendor(vendor string) int {
 	switch vendor {
 	case "dahua":
 		return 37777
+	case "tiandy":
+		return 80
 	case "raysharp":
 		return 80
 	case "xiongmai":
@@ -287,7 +383,54 @@ func onvifPortForVendor(vendor string) int {
 		return 80
 	case "seetong":
 		return 8091
+	case "uniview":
+		return 80
+	case "tplink":
+		return 443
+	case "onvif":
+		return 80
 	default:
 		return 0
 	}
+}
+
+// enrichPort80ONVIF runs LAST in nmap enrichment: for any port-80/443/2020 host
+// whose Vendor is still empty after all brand-specific probes, it issues a
+// lightweight unauthenticated ONVIF GetSystemDateAndTime probe and labels
+// responding devices as vendor "onvif".
+func enrichPort80ONVIF(ctx context.Context, results []Result) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+
+	for i := range results {
+		p := results[i].Port
+		if (p != 80 && p != 443 && p != 2020) || results[i].Vendor != "" || results[i].IP == "" {
+			continue
+		}
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+
+			probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			defer cancel()
+
+			ip := strings.TrimSpace(results[idx].IP)
+			res, err := onvifProbeHTTP(probeCtx, ip, results[idx].Port, 1500*time.Millisecond)
+			if err != nil || !res.IsONVIF {
+				return
+			}
+			results[idx].Vendor = "onvif"
+		}()
+	}
+	wg.Wait()
 }

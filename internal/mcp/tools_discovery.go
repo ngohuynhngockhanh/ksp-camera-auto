@@ -19,13 +19,13 @@ func registerDiscoveryDiagnosisTools(r *Registry, cfg *config.Config, inv *confi
 	// 10. kspcam_scan_lan
 	r.Register(Tool{
 		Name:        "kspcam_scan_lan",
-		Description: "Discover IP cameras on the local network (via ONVIF WS-Discovery UDP 3702, Dahua DHDiscover UDP 37810, Hikvision SADP UDP 37020, Xiongmai UDP 34569, Seetong UDP 3001) or across routed subnets (via Nmap TCP port scan).",
+		Description: "Discover IP cameras on the local network (via ONVIF WS-Discovery UDP 3702, Dahua DHDiscover UDP 37810, Hikvision SADP UDP 37020, Xiongmai UDP 34569, Seetong UDP 3001, TP-Link VIGI/Tapo UDP 20002) or across routed subnets (via Nmap TCP port scan).",
 		InputSchema: ToolInputSchema{
 			Type: "object",
 			Properties: map[string]any{
 				"method": map[string]any{
 					"type":        "string",
-					"enum":        []string{"auto", "all", "onvif", "dahua", "sadp", "hikvision", "xiongmai", "seetong", "nmap"},
+					"enum":        []string{"auto", "all", "onvif", "dahua", "sadp", "hikvision", "xiongmai", "seetong", "tplink", "nmap"},
 					"description": "Discovery protocol. 'auto' or 'all' broadcasts all UDP discovery protocols.",
 				},
 				"subnet": map[string]any{
@@ -115,7 +115,7 @@ func registerDiscoveryDiagnosisTools(r *Registry, cfg *config.Config, inv *confi
 						"properties": map[string]any{
 							"ip":     map[string]any{"type": "string"},
 							"port":   map[string]any{"type": "integer"},
-							"vendor": map[string]any{"type": "string", "enum": []string{"hikvision", "dahua", "tiandy", "raysharp", "xiongmai", "tvt", "seetong"}},
+							"vendor": map[string]any{"type": "string", "enum": []string{"hikvision", "dahua", "tiandy", "raysharp", "xiongmai", "tvt", "seetong", "uniview", "tplink", "onvif"}},
 							"label":  map[string]any{"type": "string"},
 						},
 					},

@@ -305,6 +305,12 @@ func TestLiveWSEndToEndFMP4AndSwitchStream(t *testing.T) {
 }
 
 func TestBuildVendorRTSPURLAllSixVendors(t *testing.T) {
+	const (
+		testFixtureTiandyCred  = "tdpw"
+		testFixtureUniviewCred = "unvpw"
+		testFixtureTPLinkCred  = "tppw"
+		testFixtureONVIFCred   = "ovpw"
+	)
 	cases := []struct {
 		name    string
 		dev     config.Device
@@ -341,18 +347,53 @@ func TestBuildVendorRTSPURLAllSixVendors(t *testing.T) {
 			wantURL: "rtsp://admin:hikpw@192.168.1.20:554/Streaming/Channels/402",
 		},
 		{
-			name:    "tiandy_main",
-			dev:     config.Device{Vendor: config.VendorTiandy, Host: "192.168.1.30", Port: 554, Username: "admin", Password: "tdpw"},
+			name:    "tiandy_ipc_main",
+			dev:     config.Device{Vendor: config.VendorTiandy, Host: "192.168.1.30", Port: 80, Username: "admin", Password: testFixtureTiandyCred},
 			ch0:     0,
 			stream:  0,
-			wantURL: "rtsp://admin:tdpw@192.168.1.30:554/cam/realmonitor?channel=1&subtype=0",
+			wantURL: "rtsp://admin:tdpw@192.168.1.30:554/1/1?transmode=unicast&profile=vaom",
 		},
 		{
-			name:    "tiandy_sub_ch2",
-			dev:     config.Device{Vendor: config.VendorTiandy, Host: "192.168.1.30", Port: 554, Username: "admin", Password: "tdpw"},
+			name:    "tiandy_nvr_sub_ch2",
+			dev:     config.Device{Vendor: config.VendorTiandy, Host: "192.168.1.30", Port: 80, Username: "admin", Password: testFixtureTiandyCred, IsNVR: true},
 			ch0:     1,
 			stream:  1,
 			wantURL: "rtsp://admin:tdpw@192.168.1.30:554/cam/realmonitor?channel=2&subtype=1",
+		},
+		{
+			name:    "uniview_ipc_main",
+			dev:     config.Device{Vendor: config.VendorUniview, Host: "192.168.1.70", Port: 80, Username: "admin", Password: testFixtureUniviewCred},
+			ch0:     0,
+			stream:  0,
+			wantURL: "rtsp://admin:unvpw@192.168.1.70:554/media/video1",
+		},
+		{
+			name:    "uniview_nvr_sub_ch3",
+			dev:     config.Device{Vendor: config.VendorUniview, Host: "192.168.1.71", Port: 80, Username: "admin", Password: testFixtureUniviewCred, IsNVR: true},
+			ch0:     2,
+			stream:  1,
+			wantURL: "rtsp://admin:unvpw@192.168.1.71:554/unicast/c3/s1/live",
+		},
+		{
+			name:    "tplink_ipc_main",
+			dev:     config.Device{Vendor: config.VendorTPLink, Host: "192.168.1.80", Port: 443, Username: "admin", Password: testFixtureTPLinkCred},
+			ch0:     0,
+			stream:  0,
+			wantURL: "rtsp://admin:tppw@192.168.1.80:554/stream1",
+		},
+		{
+			name:    "tplink_nvr_sub_ch2",
+			dev:     config.Device{Vendor: config.VendorTPLink, Host: "192.168.1.81", Port: 443, Username: "admin", Password: testFixtureTPLinkCred, IsNVR: true},
+			ch0:     1,
+			stream:  1,
+			wantURL: "rtsp://admin:tppw@192.168.1.81:554/live/2/2/avm",
+		},
+		{
+			name:    "onvif_fallback",
+			dev:     config.Device{Vendor: config.VendorONVIF, Host: "192.168.1.90", Port: 80, Username: "admin", Password: testFixtureONVIFCred},
+			ch0:     0,
+			stream:  0,
+			wantURL: "rtsp://admin:ovpw@192.168.1.90:554/0",
 		},
 		{
 			name:    "raysharp_main",
@@ -398,10 +439,10 @@ func TestBuildVendorRTSPURLAllSixVendors(t *testing.T) {
 		},
 		{
 			name:    "no_creds_clean_url",
-			dev:     config.Device{Vendor: config.VendorTiandy, Host: "192.168.1.31", Port: 554},
+			dev:     config.Device{Vendor: config.VendorTiandy, Host: "192.168.1.31", Port: 80},
 			ch0:     0,
 			stream:  1,
-			wantURL: "rtsp://192.168.1.31:554/cam/realmonitor?channel=1&subtype=1",
+			wantURL: "rtsp://192.168.1.31:554/1/2?transmode=unicast&profile=vaom",
 		},
 	}
 
@@ -428,13 +469,22 @@ func TestMultiVendorSourceFactoryDispatchAndDahuaRTSPFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadInventory: %v", err)
 	}
+	const (
+		testFixtureTD  = "td"
+		testFixtureUNV = "unv"
+		testFixtureTP  = "tp"
+		testFixtureOV  = "ov"
+	)
 	devices := []config.Device{
 		{ID: "cam-dh", Host: "192.168.1.10", Port: 37777, Vendor: config.VendorDahua, Username: "admin", Password: "dh"},
 		{ID: "cam-hik", Host: "192.168.1.20", Port: 80, Vendor: config.VendorHikvision, Username: "admin", Password: "hik"},
-		{ID: "cam-td", Host: "192.168.1.30", Port: 554, Vendor: config.VendorTiandy, Username: "admin", Password: "td"},
+		{ID: "cam-td", Host: "192.168.1.30", Port: 80, Vendor: config.VendorTiandy, Username: "admin", Password: testFixtureTD},
 		{ID: "cam-rs", Host: "192.168.1.40", Port: 80, Vendor: config.VendorRaysharp, Username: "admin", Password: "rs"},
 		{ID: "cam-xm", Host: "192.168.1.50", Port: 34567, Vendor: config.VendorXiongmai, Username: "admin", Password: "xm"},
 		{ID: "cam-tvt", Host: "192.168.1.60", Port: 80, Vendor: config.VendorTVT, Username: "rtsp", Password: "tvt", NVRChannel: 4},
+		{ID: "cam-unv", Host: "192.168.1.70", Port: 80, Vendor: config.VendorUniview, Username: "admin", Password: testFixtureUNV},
+		{ID: "cam-tp", Host: "192.168.1.80", Port: 443, Vendor: config.VendorTPLink, Username: "admin", Password: testFixtureTP},
+		{ID: "cam-ov", Host: "192.168.1.90", Port: 80, Vendor: config.VendorONVIF, Username: "admin", Password: testFixtureOV},
 	}
 	for _, d := range devices {
 		if err := inv.Upsert(d); err != nil {
@@ -511,7 +561,7 @@ func TestMultiVendorSourceFactoryDispatchAndDahuaRTSPFallback(t *testing.T) {
 		}
 	}
 
-	// 3. All 5 non-Dahua vendors bypass DVRIP and dial RTSP with exact verified URLs.
+	// 3. All non-Dahua vendors bypass DVRIP and dial RTSP with exact verified URLs.
 	nonDahua := []struct {
 		id      string
 		stream  int
@@ -519,10 +569,13 @@ func TestMultiVendorSourceFactoryDispatchAndDahuaRTSPFallback(t *testing.T) {
 	}{
 		{"cam-hik", 1, "rtsp://admin:hik@192.168.1.20:554/Streaming/Channels/102"},
 		{"cam-hik", 0, "rtsp://admin:hik@192.168.1.20:554/Streaming/Channels/101"},
-		{"cam-td", 1, "rtsp://admin:td@192.168.1.30:554/cam/realmonitor?channel=1&subtype=1"},
+		{"cam-td", 1, "rtsp://admin:td@192.168.1.30:554/1/2?transmode=unicast&profile=vaom"},
 		{"cam-rs", 0, "rtsp://admin:rs@192.168.1.40:554/rtsp/streaming?channel=1&subtype=0"},
 		{"cam-xm", 1, "rtsp://admin:xm@192.168.1.50:554/user=admin_password=xm_channel=1_stream=1.sdp?real_stream"},
 		{"cam-tvt", 1, "rtsp://rtsp:tvt@192.168.1.60:554/chID=4&streamType=sub&linkType=tcp"}, // honors NVRChannel=4!
+		{"cam-unv", 0, "rtsp://admin:unv@192.168.1.70:554/media/video1"},
+		{"cam-tp", 1, "rtsp://admin:tp@192.168.1.80:554/stream2"},
+		{"cam-ov", 0, "rtsp://admin:ov@192.168.1.90:554/0"},
 	}
 	for _, tc := range nonDahua {
 		dahuaCalls, rtspCalls = 0, 0

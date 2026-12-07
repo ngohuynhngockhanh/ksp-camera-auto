@@ -1264,15 +1264,15 @@ func (b *nvrBridge) pullAndRemuxZeroCPU(ctx context.Context, tgt resolvedBridgeT
 		}
 		return rtspErr
 
-	case config.VendorTiandy:
-		cam, err := camera.Open(ctx, d, 30*time.Second)
+	case config.VendorTiandy, config.VendorUniview, config.VendorTPLink, config.VendorONVIF:
+		cam, err := openCamera(ctx, d, 30*time.Second)
 		if err != nil {
 			return err
 		}
 		defer cam.Close()
 		rec, ok := cam.(camera.Recorder)
 		if !ok {
-			return fmt.Errorf("tiandy recorder unavailable")
+			return fmt.Errorf("%s recorder unavailable", d.Vendor)
 		}
 		outFile, err := os.Create(outMP4)
 		if err != nil {

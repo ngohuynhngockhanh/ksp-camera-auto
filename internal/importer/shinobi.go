@@ -13,7 +13,10 @@ import (
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/seetong"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tplink"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/uniview"
 )
 
 // shinobiMonitor is the subset of a Shinobi monitor object we read. Details is
@@ -107,16 +110,25 @@ func ParseShinobi(data []byte, hikPort, dahuaPort int) (Result, error) {
 		}
 		vendor := detectVendor(pathForVendor)
 		port := hikPort
-		if vendor == config.VendorDahua {
+		switch vendor {
+		case config.VendorDahua:
 			port = dahuaPort
-		} else if vendor == config.VendorRaysharp {
+		case config.VendorTiandy:
+			port = tiandy.DefaultHTTPPort
+		case config.VendorRaysharp:
 			port = 80
-		} else if vendor == config.VendorXiongmai {
+		case config.VendorXiongmai:
 			port = 34567
-		} else if vendor == config.VendorTVT {
+		case config.VendorTVT:
 			port = 80
-		} else if vendor == config.VendorSeetong {
+		case config.VendorSeetong:
 			port = seetong.DefaultPort
+		case config.VendorUniview:
+			port = uniview.DefaultHTTPPort
+		case config.VendorTPLink:
+			port = tplink.DefaultHTTPSPort
+		case config.VendorONVIF:
+			port = 80
 		}
 		name := m.Name
 		if name == "" {
@@ -172,6 +184,15 @@ func parseChannel(rawURL, path string) int {
 	if ch, ok := tvt.ParseChannelFromRTSP(rawURL, path); ok {
 		return ch
 	}
+	if ch, ok := uniview.ParseChannelFromRTSP(rawURL, path); ok {
+		return ch
+	}
+	if ch, ok := tiandy.ParseChannelFromRTSP(rawURL, path); ok {
+		return ch
+	}
+	if ch, ok := tplink.ParseChannelFromRTSP(rawURL, path); ok {
+		return ch
+	}
 	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
 		if n, err := strconv.Atoi(u.Query().Get("channel")); err == nil && n > 0 {
 			return n
@@ -215,8 +236,8 @@ func unwrap(data []byte) ([]shinobiMonitor, error) {
 	return obj.Data, nil
 }
 
-// detectVendor infers the camera vendor from the RTSP path. Hikvision uses
-// /Streaming/Channels/<n>; Dahua/KBVision uses /cam/realmonitor. Unknown paths
+// detectVendor infers the camera vendor from the RTSP path in strict priority
+// order (explicit brand patterns before generic /stream1 or /0). Unknown paths
 // default to Hikvision (the most common), which the user can change on review.
 func detectVendor(path string) config.Vendor {
 	p := strings.ToLower(path)
@@ -233,8 +254,38 @@ func detectVendor(path string) config.Vendor {
 		return config.VendorSeetong
 	case strings.Contains(p, "/streaming/channels"):
 		return config.VendorHikvision
+	case uniview.IsUniviewRTSPPath(path):
+		return config.VendorUniview
+	case tiandy.IsTiandyRTSPPath(path):
+		return config.VendorTiandy
+	case tplink.IsTPLinkRTSPPath(path):
+		return config.VendorTPLink
+	case isGenericONVIFRTSPPath(path):
+		return config.VendorONVIF
 	default:
 		return config.VendorHikvision
+	}
+}
+
+func isGenericONVIFRTSPPath(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil {
+			s = u.Path
+		}
+	}
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	clean := strings.ToLower(strings.TrimRight(s, "/"))
+	switch clean {
+	case "/0", "/1", "/onvif1", "/onvif2", "/live/ch0", "/live/ch00_0", "/live/ch00_1":
+		return true
+	default:
+		return false
 	}
 }
 

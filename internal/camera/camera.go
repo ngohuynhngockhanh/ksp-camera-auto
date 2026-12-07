@@ -19,7 +19,6 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/raysharp"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/seetong"
-	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
@@ -165,6 +164,14 @@ type FPSSettings interface {
 type DeviceIdentity interface {
 	GetSerialNumber(ctx context.Context) (string, error)
 }
+
+// StreamURIProvider is an optional capability on Camera for resolving a
+// dynamic live RTSP stream URI (for example Generic ONVIF GetStreamUri).
+type StreamURIProvider interface {
+	StreamURI(ctx context.Context, channel, stream int) (string, error)
+}
+
+var _ StreamURIProvider = (*onvifCamera)(nil)
 
 // Camera is the vendor-agnostic control surface the orchestrator drives.
 type Camera interface {
@@ -418,20 +425,7 @@ func Open(ctx context.Context, d config.Device, timeout time.Duration) (Camera, 
 	case config.VendorHikvision:
 		return openHikCamera(ctx, d, timeout)
 	case config.VendorTiandy:
-		// Tiandy has two planes: RTSP media (playback/snapshot, tiandy.Client)
-		// and config over its Hikvision-compatible ISAPI with CGI session auth
-		// (tiandy.NewISAPIClient), which we drive through a hikCamera so the
-		// whole internal/hik config surface is reused. Neither constructor
-		// touches the network, so Open always succeeds (errors surface on first
-		// real call), matching hik.Dial.
-		cl := tiandy.New(d.Host, d.Username, d.Password, timeout)
-		cl.SetDialContext(rd.DialContext)
-		return &tiandyCamera{
-			client:  cl,
-			cfg:     &hikCamera{client: hik.NewWithClient(tiandy.NewISAPIClientWithDialer(d.Host, d.Username, d.Password, timeout, rd.DialContext), nil), device: d, timeout: timeout, globalProxy: globalCfg},
-			device:  d,
-			timeout: timeout,
-		}, nil
+		return openTiandyAdapter(ctx, d, timeout)
 	case config.VendorRaysharp:
 		cl := raysharp.New(d.Host, d.Port, d.Username, d.Password, timeout)
 		cl.SetDialContext(rd.DialContext)
@@ -455,6 +449,12 @@ func Open(ctx context.Context, d config.Device, timeout time.Duration) (Camera, 
 		}
 		cl.SetDialContext(rd.DialContext)
 		return &seetongCamera{client: cl, device: d, timeout: timeout}, nil
+	case config.VendorUniview:
+		return openUniview(ctx, d, timeout)
+	case config.VendorTPLink:
+		return openTPLink(ctx, d, timeout)
+	case config.VendorONVIF:
+		return openONVIF(ctx, d, timeout)
 	default:
 		return nil, fmt.Errorf("unknown vendor %q", d.Vendor)
 	}
@@ -1763,166 +1763,4 @@ func hikToStreamInfo(i hik.StreamInfo) StreamInfo {
 		BitrateMode: i.BitrateMode,
 		Name:        i.Name,
 	}
-}
-
-// tiandyCamera adapts a Tiandy device to the Camera interface across two planes:
-// the RTSP media plane (playback/snapshot, tiandy.Client) and the config plane
-// (a hikCamera driving Tiandy's Hikvision-compatible ISAPI over CGI session
-// auth — see tiandy.NewISAPIClient). Config methods (Probe/Apply, password,
-// OSD/channel-name, network, storage, reboot, remote devices) delegate to cfg
-// and thus reuse internal/hik + internal/isapi verbatim; only the recorded-
-// video methods use RTSP, because Tiandy playback is Dahua-format RTSP, not the
-// Hik RTSP the ISAPI Recorder would produce.
-//
-// Channel numbering: Profile.Channel is 0-based; the RTSP path converts to
-// Tiandy's native 1-based channel (tiandyChannel), and the ISAPI path uses
-// hik's own isapiChannel (also +1), so the two agree.
-type tiandyCamera struct {
-	client  *tiandy.Client // RTSP media plane (playback, snapshot)
-	cfg     *hikCamera     // config plane over Tiandy's session-authed ISAPI
-	device  config.Device
-	timeout time.Duration
-}
-
-func (t *tiandyCamera) GetFPSCapability(ctx context.Context, channel, stream, width, height int, codec string) (FPSCapability, error) {
-	return t.cfg.GetFPSCapability(ctx, channel, stream, width, height, codec)
-}
-
-func (t *tiandyCamera) Close() error {
-	_ = t.cfg.Close()
-	return t.client.Close()
-}
-
-// --- Config plane: delegate to the ISAPI-backed hikCamera ---
-
-// Probe enumerates the NVR's channels so "Xem tất cả kênh" shows every camera.
-// Two reasons this can't delegate to hikCamera.Probe/ProbeAll: (a) Tiandy
-// doesn't serve the /ISAPI/Streaming/channels collection ProbeAll relies on
-// (statusCode 4); (b) isapi.GetStreamInfo would stamp a 0-based Channel, but the
-// whole UI (viewAllChannels dedupes by channel, labels "K{channel}") assumes the
-// 1-based convention ProbeAll produces — a 0-based value leaks as "-1"/"K0" and
-// breaks the per-channel edit calls. So we source the channel list from
-// GetRemoteDevices (one call) and stamp 1-based channels.
-func (t *tiandyCamera) Probe(ctx context.Context) ([]StreamInfo, error) {
-	if rcs, err := t.cfg.GetRemoteDevices(ctx); err == nil && len(rcs) > 0 {
-		out := make([]StreamInfo, 0, len(rcs))
-		for _, rc := range rcs {
-			if rc.Address == "" { // empty NVR slot (no camera)
-				continue
-			}
-			out = append(out, StreamInfo{Channel: rc.Channel + 1, Name: rc.Name}) // rc.Channel is 0-based
-		}
-		if len(out) > 0 {
-			return out, nil
-		}
-	}
-	// Fallback (single camera, or NVR channel list unavailable): the default
-	// channel's three streams, stamped 1-based.
-	out := make([]StreamInfo, 0, 3)
-	var firstErr error
-	for st := 0; st < 3; st++ {
-		si, err := t.cfg.client.GetStreamInfo(ctx, 0, st)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		s := hikToStreamInfo(si)
-		s.Channel = 1
-		out = append(out, s)
-	}
-	if len(out) == 0 {
-		return nil, firstErr
-	}
-	return out, nil
-}
-
-func (t *tiandyCamera) Apply(ctx context.Context, profile Profile, emit func(StepResult)) []StepResult {
-	return t.cfg.Apply(ctx, profile, emit)
-}
-
-func (t *tiandyCamera) ChangePassword(ctx context.Context, newUser, newPass string) error {
-	return t.cfg.ChangePassword(ctx, newUser, newPass)
-}
-
-func (t *tiandyCamera) ChannelInfo(ctx context.Context, channel int) (string, []string, []bool, bool, error) {
-	return t.cfg.ChannelInfo(ctx, channel)
-}
-
-func (t *tiandyCamera) SetChannelName(ctx context.Context, channel int, name string) error {
-	return t.cfg.SetChannelName(ctx, channel, name)
-}
-
-func (t *tiandyCamera) SetOSDLines(ctx context.Context, channel int, lines []string, enabled []bool) (int, error) {
-	return t.cfg.SetOSDLines(ctx, channel, lines, enabled)
-}
-
-// GetNetworkConfig / SetStaticIP read and write the NVR's IP config over ISAPI
-// (the network-interface collection quirk is handled in the session transport).
-func (t *tiandyCamera) GetNetworkConfig(ctx context.Context) (dahua.NetworkConfig, error) {
-	return t.cfg.GetNetworkConfig(ctx)
-}
-
-func (t *tiandyCamera) SetStaticIP(ctx context.Context, iface string, dhcpEnable bool, ip, mask, gateway string, dns []string) error {
-	return t.cfg.SetStaticIP(ctx, iface, dhcpEnable, ip, mask, gateway, dns)
-}
-
-func (t *tiandyCamera) GetWiFiConfig(ctx context.Context) (map[string]map[string]any, error) {
-	return t.cfg.GetWiFiConfig(ctx)
-}
-
-func (t *tiandyCamera) SetWiFiConfig(ctx context.Context, iface, ssid, password, encryption string) error {
-	return t.cfg.SetWiFiConfig(ctx, iface, ssid, password, encryption)
-}
-
-func (t *tiandyCamera) ScanWiFi(ctx context.Context) ([]dahua.WiFiAP, error) {
-	return t.cfg.ScanWiFi(ctx)
-}
-
-// Reboot, storage and NVR remote-device listing all ride the ISAPI config plane.
-func (t *tiandyCamera) Reboot(ctx context.Context) error { return t.cfg.Reboot(ctx) }
-
-func (t *tiandyCamera) GetStorageInfo(ctx context.Context) ([]dahua.StorageDevice, error) {
-	return t.cfg.GetStorageInfo(ctx)
-}
-
-func (t *tiandyCamera) FormatStorage(ctx context.Context, name string) error {
-	return t.cfg.FormatStorage(ctx, name)
-}
-
-func (t *tiandyCamera) GetRemoteDevices(ctx context.Context) ([]dahua.RemoteChannel, error) {
-	return t.cfg.GetRemoteDevices(ctx)
-}
-
-// --- Media plane: RTSP (Tiandy is Dahua-format here, not Hik) ---
-
-// Snapshot grabs a JPEG frame off the Tiandy sub-stream over RTSP.
-func (t *tiandyCamera) Snapshot(ctx context.Context, channel, stream int) ([]byte, error) {
-	return t.client.Snapshot(ctx, channel, stream)
-}
-
-// FindRecordings returns Tiandy's (synthetic) recording index for the window —
-// see tiandy.Client.FindRecordings for why it degrades.
-func (t *tiandyCamera) FindRecordings(ctx context.Context, channel int, start, end time.Time) ([]dahua.Recording, error) {
-	return t.client.FindRecordingsContext(ctx, channel, start, end)
-}
-
-// StreamPlayback streams a channel's [start,end] recording to w as a fragmented
-// MP4, remuxed from Tiandy RTSP playback-by-time (HEVC retagged hvc1 + AAC).
-func (t *tiandyCamera) StreamPlayback(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
-	return t.client.StreamPlayback(ctx, w, channel, start, end)
-}
-
-// StreamPlaybackFast exports the range as MP4 via parallel RTSP chunks (~5×).
-func (t *tiandyCamera) StreamPlaybackFast(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
-	return t.client.StreamPlaybackFast(ctx, w, channel, start, end)
-}
-
-// StreamNative exports the range as an MKV with the recorded bitstreams
-// copied untouched — Tiandy's firmware has no byte-download API (ISAPI
-// ContentMgmt/search+download both notSupport, probed live), so this is the
-// most-original file a pure-Go path can produce. See tiandy.Client.StreamNative.
-func (t *tiandyCamera) StreamNative(ctx context.Context, w io.Writer, channel int, start, end time.Time) error {
-	return t.client.StreamNative(ctx, w, channel, start, end)
 }

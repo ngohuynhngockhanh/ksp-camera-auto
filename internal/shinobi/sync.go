@@ -8,12 +8,47 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/onvif"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/seetong"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tplink"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/uniview"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
+
+// resolveONVIFStreamURI queries a Generic ONVIF device's live RTSP URI during
+// context-aware Shinobi sync; swappable in tests for deterministic behavior.
+var resolveONVIFStreamURI = defaultResolveONVIFStreamURI
+
+func defaultResolveONVIFStreamURI(ctx context.Context, d config.Device, channel1Based int) string {
+	if ctx == nil || strings.TrimSpace(d.Host) == "" {
+		return ""
+	}
+	port := d.Port
+	if port <= 0 {
+		port = onvif.DefaultPort
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cl := onvif.New(d.Host, port, d.Username, d.Password, 3*time.Second)
+	if d.RTSPPort > 0 && d.RTSPPort <= 65535 {
+		cl.SetRTSPPort(d.RTSPPort)
+	}
+	defer cl.Close()
+	ch0 := channel1Based - 1
+	if ch0 < 0 {
+		ch0 = 0
+	}
+	u, err := cl.GetStreamUri(probeCtx, ch0, 0)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(u)
+}
 
 var (
 	shortChannelRe    = regexp.MustCompile(`^/(\d+)/\d+/?$`)
@@ -95,6 +130,13 @@ func DeviceToMid(d config.Device) string {
 
 // BuildMonitorConfig builds a Shinobi MonitorConfig from an inventory Device.
 func (c *Client) BuildMonitorConfig(d config.Device) MonitorConfig {
+	return c.BuildMonitorConfigWithContext(nil, d)
+}
+
+// BuildMonitorConfigWithContext builds a Shinobi MonitorConfig from an inventory
+// Device. When ctx is non-nil and d.Vendor is VendorONVIF, it performs a
+// best-effort ONVIF GetStreamUri query and falls back to "/0" if unreachable.
+func (c *Client) BuildMonitorConfigWithContext(ctx context.Context, d config.Device) MonitorConfig {
 	mid := DeviceToMid(d)
 	name := strings.TrimSpace(d.Name)
 	if name == "" {
@@ -105,6 +147,12 @@ func (c *Client) BuildMonitorConfig(d config.Device) MonitorConfig {
 	if d.NVRChannel > 0 {
 		channel = d.NVRChannel
 	}
+	isNVR := d.IsNVR || d.NVRChannel > 0
+
+	rtspPort := 554
+	if d.RTSPPort > 0 && d.RTSPPort <= 65535 {
+		rtspPort = d.RTSPPort
+	}
 
 	var path string
 	switch d.Vendor {
@@ -113,7 +161,7 @@ func (c *Client) BuildMonitorConfig(d config.Device) MonitorConfig {
 	case config.VendorHikvision:
 		path = fmt.Sprintf("/Streaming/Channels/%d", channel*100+1)
 	case config.VendorTiandy:
-		path = fmt.Sprintf("/cam/realmonitor?channel=%d&subtype=0", channel)
+		path = tiandy.BuildRTSPLivePath(isNVR, channel, 0)
 	case config.VendorRaysharp:
 		path = fmt.Sprintf("/rtsp/streaming?channel=%d&subtype=0", channel)
 	case config.VendorXiongmai:
@@ -122,15 +170,31 @@ func (c *Client) BuildMonitorConfig(d config.Device) MonitorConfig {
 		path = tvt.BuildRTSPLivePath(channel, 0)
 	case config.VendorSeetong:
 		path = seetong.BuildRTSPPath(d.Username, d.Password, 0)
+	case config.VendorUniview:
+		path = uniview.BuildRTSPLivePath(isNVR, channel, 0)
+	case config.VendorTPLink:
+		path = tplink.BuildRTSPLivePath(isNVR, channel, 0)
+	case config.VendorONVIF:
+		path = "/0"
+		if ctx != nil {
+			if rawURI := resolveONVIFStreamURI(ctx, d, channel); rawURI != "" {
+				if parsed, perr := url.Parse(rawURI); perr == nil && parsed.Path != "" {
+					path = parsed.RequestURI()
+					if d.RTSPPort <= 0 {
+						if pStr := strings.TrimSpace(parsed.Port()); pStr != "" {
+							if p, aerr := strconv.Atoi(pStr); aerr == nil && p > 0 && p <= 65535 {
+								rtspPort = p
+							}
+						}
+					}
+				}
+			}
+		}
 	default:
 		// Default to Dahua/Hik standard path
 		path = fmt.Sprintf("/cam/realmonitor?channel=%d&subtype=0", channel)
 	}
 
-	rtspPort := 554
-	if d.RTSPPort > 0 && d.RTSPPort <= 65535 {
-		rtspPort = d.RTSPPort
-	}
 	rtspPortStr := strconv.Itoa(rtspPort)
 
 	var autoHost string
@@ -158,8 +222,11 @@ func (c *Client) BuildMonitorConfig(d config.Device) MonitorConfig {
 	acodec := "copy"
 	streamAcodec := "copy"
 	recordAcodec := "copy"
-	if d.Vendor == config.VendorRaysharp || d.Vendor == config.VendorXiongmai || d.Vendor == config.VendorTVT || d.Vendor == config.VendorSeetong {
-		// Raysharp, Xiongmai Sofia, TVT, and Seetong/Topsee output G.711A/G.711U
+	switch d.Vendor {
+	case config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT, config.VendorSeetong,
+		config.VendorTiandy, config.VendorUniview, config.VendorTPLink, config.VendorONVIF:
+		// Raysharp, Xiongmai Sofia, TVT, Seetong/Topsee, Tiandy, Uniview,
+		// TP-Link VIGI/Tapo, and Generic ONVIF commonly emit G.711A/G.711U
 		// (8kHz) by default; disable audio copy to preserve 0% CPU zero-transcoding.
 		acodec = "no"
 		streamAcodec = "no"
@@ -225,7 +292,7 @@ func (c *Client) SyncToShinobi(ctx context.Context, inv *config.Inventory) (*Syn
 
 	devices := inv.List()
 	for _, d := range devices {
-		monCfg := c.BuildMonitorConfig(d)
+		monCfg := c.BuildMonitorConfigWithContext(ctx, d)
 		existing, found := existingByMid[monCfg.Mid]
 
 		if !found {
@@ -329,20 +396,7 @@ func (c *Client) SyncFromShinobi(ctx context.Context, inv *config.Inventory) (*S
 		}
 
 		vendor := detectVendorFromPath(pathForVendor)
-		configPort := 8000
-		if vendor == config.VendorDahua {
-			configPort = 37777
-		} else if vendor == config.VendorTiandy {
-			configPort = 554
-		} else if vendor == config.VendorRaysharp {
-			configPort = 80
-		} else if vendor == config.VendorXiongmai {
-			configPort = 34567
-		} else if vendor == config.VendorTVT {
-			configPort = 80
-		} else if vendor == config.VendorSeetong {
-			configPort = seetong.DefaultPort
-		}
+		configPort := config.DefaultPortForVendor(vendor)
 		// Check if host already exists in inventory with a different port (e.g. 8888 fallback)
 		if existing, ok := inv.FindByHost(host, 0); ok && existing.Port > 0 {
 			configPort = existing.Port
@@ -530,8 +584,38 @@ func detectVendorFromPath(path string) config.Vendor {
 		return config.VendorSeetong
 	case strings.Contains(p, "/streaming/channels"):
 		return config.VendorHikvision
+	case uniview.IsUniviewRTSPPath(path):
+		return config.VendorUniview
+	case tiandy.IsTiandyRTSPPath(path):
+		return config.VendorTiandy
+	case tplink.IsTPLinkRTSPPath(path):
+		return config.VendorTPLink
+	case isGenericONVIFRTSPPath(path):
+		return config.VendorONVIF
 	default:
 		return config.VendorHikvision
+	}
+}
+
+func isGenericONVIFRTSPPath(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil {
+			s = u.Path
+		}
+	}
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	clean := strings.ToLower(strings.TrimRight(s, "/"))
+	switch clean {
+	case "/0", "/1", "/onvif1", "/onvif2", "/live/ch0", "/live/ch00_0", "/live/ch00_1":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -559,6 +643,15 @@ func isSeetongRTSPPath(raw string) bool {
 
 func parseChannelFromURLAndPath(rawURL, path string) int {
 	if ch, ok := tvt.ParseChannelFromRTSP(rawURL, path); ok {
+		return ch
+	}
+	if ch, ok := uniview.ParseChannelFromRTSP(rawURL, path); ok {
+		return ch
+	}
+	if ch, ok := tiandy.ParseChannelFromRTSP(rawURL, path); ok {
+		return ch
+	}
+	if ch, ok := tplink.ParseChannelFromRTSP(rawURL, path); ok {
 		return ch
 	}
 	if rawURL != "" {

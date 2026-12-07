@@ -125,21 +125,21 @@ func startFakeXMSofiaServer(t *testing.T, isNVR bool) *fakeXMSofiaServer {
 	p, _ := strconv.Atoi(pStr)
 
 	s := &fakeXMSofiaServer{
-		ln:           ln,
-		host:         h,
-		port:         p,
-		configs:      map[string]any{},
-		infos:        map[string]any{},
-		abilities:    map[string]any{},
-		retOverrides: map[string]int{},
-		exportRet:    xiongmai.RetOK,
-		usersRet:     xiongmai.RetOK,
-		groupsRet:    xiongmai.RetOK,
-		authoritiesRet: xiongmai.RetOK,
-		addUserRet:   xiongmai.RetOK,
-		deleteUserRet: xiongmai.RetOK,
+		ln:               ln,
+		host:             h,
+		port:             p,
+		configs:          map[string]any{},
+		infos:            map[string]any{},
+		abilities:        map[string]any{},
+		retOverrides:     map[string]int{},
+		exportRet:        xiongmai.RetOK,
+		usersRet:         xiongmai.RetOK,
+		groupsRet:        xiongmai.RetOK,
+		authoritiesRet:   xiongmai.RetOK,
+		addUserRet:       xiongmai.RetOK,
+		deleteUserRet:    xiongmai.RetOK,
 		defaultConfigRet: xiongmai.RetOK,
-		exportRaw:    []byte("XM-SOFIA-BIN-BACKUP-OPAQUE-BYTES"),
+		exportRaw:        []byte("XM-SOFIA-BIN-BACKUP-OPAQUE-BYTES"),
 	}
 	s.seed(isNVR)
 	t.Cleanup(func() { _ = ln.Close() })
@@ -244,7 +244,7 @@ func (s *fakeXMSofiaServer) seed(isNVR bool) {
 					"DirverType":    1, // ReadOnly
 					"IsCurrent":     false,
 					"LogicSerialNo": 1,
-					"Status":        2, // Error status
+					"Status":        2,            // Error status
 					"TotalSpace":    "0x00008000", // 32768 MB
 					"RemainSpace":   "0x00000000", // 0 MB
 					"OldStartTime":  "2026-10-01 00:00:00",
@@ -440,19 +440,19 @@ func (s *fakeXMSofiaServer) seed(isNVR bool) {
 		"EventHandler": map[string]any{"TipEnable": true, "BeepEnable": true, "MessageEnable": true, "AlarmOutEnable": false, "MailEnable": false, "LogEnable": true},
 	}
 	s.configs["Storage.StorageFailure"] = map[string]any{
-		"Enable": true,
+		"Enable":       true,
 		"EventHandler": map[string]any{"TipEnable": true, "BeepEnable": false, "MessageEnable": true, "AlarmOutEnable": false, "MailEnable": true, "LogEnable": true},
 	}
 	s.configs["Storage.StorageNotExist"] = map[string]any{
-		"Enable": true,
+		"Enable":       true,
 		"EventHandler": map[string]any{"TipEnable": true, "BeepEnable": false, "MessageEnable": false, "AlarmOutEnable": false, "MailEnable": false, "LogEnable": true},
 	}
 	s.configs["Alarm.NetAbort"] = map[string]any{
-		"Enable": true,
+		"Enable":       true,
 		"EventHandler": map[string]any{"TipEnable": false, "BeepEnable": true, "MessageEnable": false, "AlarmOutEnable": false, "MailEnable": false, "LogEnable": true},
 	}
 	s.configs["Alarm.NetIPConflict"] = map[string]any{
-		"Enable": true,
+		"Enable":       true,
 		"EventHandler": map[string]any{"TipEnable": true, "BeepEnable": true, "MessageEnable": true, "AlarmOutEnable": true, "MailEnable": true, "LogEnable": true},
 	}
 
@@ -1737,5 +1737,11 @@ func TestXiongmaiEdgeCasesAndErrorMapping(t *testing.T) {
 	col1, _, err := childCam.GetPicture(ctx, 0)
 	if err != nil || col1["Brightness"] != 77 {
 		t.Fatalf("child NVRChannel=2 GetPicture(0) = %+v, err=%v", col1, err)
+	}
+
+	// 7. Linked-NVR standalone IPC (NVRID != "", NVRChannel == 4) must stay on channel 0.
+	linkedCam := &xiongmaiCamera{device: config.Device{NVRID: "192.168.1.138:80", NVRChannel: 4}}
+	if got := linkedCam.resolveChannel(0); got != 0 {
+		t.Fatalf("linked IPC resolveChannel(0) = %d, want 0", got)
 	}
 }

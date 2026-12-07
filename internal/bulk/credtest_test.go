@@ -144,3 +144,41 @@ func TestNormalizeCredTestTargetSeetongAliasesAndDefaultPort(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeCredTestTargetWave1VendorsAndPorts(t *testing.T) {
+	cases := []struct {
+		alias      string
+		inputPort  int
+		wantVendor config.Vendor
+		wantPort   int
+	}{
+		{"tiandy", 0, config.VendorTiandy, 80},
+		{"raysharp", 0, config.VendorRaysharp, 80},
+		{"lorex", 0, config.VendorRaysharp, 80},
+		{"uniview", 0, config.VendorUniview, 80},
+		{"unv", 0, config.VendorUniview, 80},
+		{"uniarch", 0, config.VendorUniview, 80},
+		{"tplink", 0, config.VendorTPLink, 443},
+		{"tapo", 2020, config.VendorTPLink, 2020},
+		{"vigi", 0, config.VendorTPLink, 443},
+		{"onvif", 0, config.VendorONVIF, 80},
+		{"herospeed", 0, config.VendorONVIF, 80},
+		{"longse", 0, config.VendorONVIF, 80},
+		{"vantech", 0, config.VendorONVIF, 80},
+	}
+	for _, tc := range cases {
+		t.Run(tc.alias, func(t *testing.T) {
+			d, err := normalizeCredTestTarget(CredTestTarget{
+				IP:     "192.0.2.90",
+				Vendor: tc.alias,
+				Port:   tc.inputPort,
+			}, config.Defaults{})
+			if err != nil {
+				t.Fatalf("normalizeCredTestTarget(%q): %v", tc.alias, err)
+			}
+			if d.Vendor != tc.wantVendor || d.Port != tc.wantPort {
+				t.Errorf("got (%q, %d), want (%q, %d)", d.Vendor, d.Port, tc.wantVendor, tc.wantPort)
+			}
+		})
+	}
+}

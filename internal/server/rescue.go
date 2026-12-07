@@ -22,7 +22,10 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mcp"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/seetong"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tplink"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/uniview"
 )
 
 var (
@@ -213,8 +216,47 @@ func extractRTSPChannelAndVendor(autoHost, pathStr string) (config.Vendor, int, 
 		}
 	} else if isRescueSeetongRTSP(autoHost, pathStr) {
 		vendor = config.VendorSeetong
+	} else if uniview.IsUniviewRTSPPath(autoHost) || uniview.IsUniviewRTSPPath(pathStr) {
+		vendor = config.VendorUniview
+		if n, ok := uniview.ParseChannelFromRTSP(autoHost, pathStr); ok {
+			ch = n
+		}
+	} else if tiandy.IsTiandyRTSPPath(autoHost) || tiandy.IsTiandyRTSPPath(pathStr) {
+		vendor = config.VendorTiandy
+		if n, ok := tiandy.ParseChannelFromRTSP(autoHost, pathStr); ok {
+			ch = n
+		}
+	} else if tplink.IsTPLinkRTSPPath(autoHost) || tplink.IsTPLinkRTSPPath(pathStr) {
+		vendor = config.VendorTPLink
+		if n, ok := tplink.ParseChannelFromRTSP(autoHost, pathStr); ok {
+			ch = n
+		}
+	} else if isRescueGenericONVIFRTSP(autoHost, pathStr) {
+		vendor = config.VendorONVIF
 	}
 	return vendor, ch, host, user, pass, rtspPort
+}
+
+func isRescueGenericONVIFRTSP(autoHost, pathStr string) bool {
+	for _, raw := range []string{autoHost, pathStr} {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "://") {
+			if u, err := url.Parse(s); err == nil {
+				s = u.Path
+			}
+		}
+		if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+			s = s[:idx]
+		}
+		switch strings.ToLower(strings.TrimRight(s, "/")) {
+		case "/0", "/1", "/onvif1", "/onvif2", "/live/ch0", "/live/ch00_0", "/live/ch00_1":
+			return true
+		}
+	}
+	return false
 }
 
 func isRescueSeetongRTSP(autoHost, pathStr string) bool {
@@ -440,12 +482,13 @@ func (s *Server) handleBoxRescueActivate(w http.ResponseWriter, r *http.Request)
 		if ctrlPort <= 0 {
 			switch vendor {
 			case config.VendorDahua:
-				ctrlPort = s.cfg.Defaults.DahuaPort
+				ctrlPort = s.cfg.Defaults.DefaultPortForVendor(config.VendorDahua)
+			case config.VendorXiongmai:
+				ctrlPort = s.cfg.Defaults.DefaultPortForVendor(config.VendorXiongmai)
 			case config.VendorSeetong:
-				ctrlPort = s.cfg.Defaults.SeetongPort
-				if ctrlPort <= 0 {
-					ctrlPort = seetong.DefaultPort
-				}
+				ctrlPort = s.cfg.Defaults.DefaultPortForVendor(config.VendorSeetong)
+			case config.VendorTPLink:
+				ctrlPort = s.cfg.Defaults.DefaultPortForVendor(config.VendorTPLink)
 			default:
 				ctrlPort = 80
 			}

@@ -107,3 +107,53 @@ func TestParseShinobiSeetong(t *testing.T) {
 		t.Errorf("device[1] unexpected creds: user=%q pass=%q", res.Devices[1].Username, res.Devices[1].Password)
 	}
 }
+
+func TestParseShinobiVNFleetFiveVendorsAndPriority(t *testing.T) {
+	const testFixtureCred = "fixture-import-cred-01"
+	data := `[
+	 {"mid":"td01","name":"Tiandy IPC","host":"192.168.1.30",
+	  "details":{"auto_host":"rtsp://admin:` + testFixtureCred + `@192.168.1.30:554/1/1?transmode=unicast&profile=vaom"}},
+	 {"mid":"td02","name":"Tiandy Short Ch2","host":"192.168.1.31",
+	  "details":{"auto_host":"rtsp://admin:` + testFixtureCred + `@192.168.1.31:554/2/1"}},
+	 {"mid":"unv01","name":"Uniview IPC","host":"192.168.1.40",
+	  "details":{"auto_host":"rtsp://admin:` + testFixtureCred + `@192.168.1.40:554/media/video1"}},
+	 {"mid":"unv02","name":"Uniview NVR Ch3","host":"192.168.1.41",
+	  "details":{"auto_host":"rtsp://admin:` + testFixtureCred + `@192.168.1.41:554/unicast/c3/s0/live"}},
+	 {"mid":"tp01","name":"Tapo IPC","host":"192.168.1.50",
+	  "details":{"auto_host":"rtsp://admin:` + testFixtureCred + `@192.168.1.50:554/stream1"}},
+	 {"mid":"tp02","name":"VIGI NVR Ch4","host":"192.168.1.51",
+	  "details":{"auto_host":"rtsp://admin:` + testFixtureCred + `@192.168.1.51:554/live/4/1/avm"}},
+	 {"mid":"ov01","name":"HeroSpeed ONVIF","host":"192.168.1.60",
+	  "details":{"auto_host":"rtsp://admin:` + testFixtureCred + `@192.168.1.60:80/0"}},
+	 {"mid":"ov02","name":"Generic ONVIF","host":"192.168.1.61",
+	  "details":{"auto_host":"rtsp://admin:` + testFixtureCred + `@192.168.1.61:554/onvif1"}}
+	]`
+	res, err := ParseShinobi([]byte(data), 8000, 37777)
+	if err != nil {
+		t.Fatalf("ParseShinobi: %v", err)
+	}
+	want := []struct {
+		vendor config.Vendor
+		port   int
+		ch     int
+	}{
+		{config.VendorTiandy, 80, 1},
+		{config.VendorTiandy, 80, 2},
+		{config.VendorUniview, 80, 1},
+		{config.VendorUniview, 80, 3},
+		{config.VendorTPLink, 443, 0},
+		{config.VendorTPLink, 443, 4},
+		{config.VendorONVIF, 80, 0},
+		{config.VendorONVIF, 80, 0},
+	}
+	if len(res.Devices) != len(want) {
+		t.Fatalf("len(Devices) = %d, want %d", len(res.Devices), len(want))
+	}
+	for i, w := range want {
+		d := res.Devices[i]
+		if d.Vendor != w.vendor || d.Port != w.port || d.NVRChannel != w.ch {
+			t.Errorf("device[%d] (%s) = vendor:%q port:%d ch:%d, want vendor:%q port:%d ch:%d",
+				i, d.Name, d.Vendor, d.Port, d.NVRChannel, w.vendor, w.port, w.ch)
+		}
+	}
+}

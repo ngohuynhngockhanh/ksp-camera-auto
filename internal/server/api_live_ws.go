@@ -16,13 +16,17 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/seetong"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tplink"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/uniview"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
 
@@ -87,6 +91,8 @@ func buildVendorRTSPURL(dev config.Device, channel0, stream int) (string, error)
 		stream = 0
 	}
 
+	isNVR := dev.IsNVR || dev.NVRChannel > 0 || ch1 > 1
+
 	var pathAndQuery string
 	switch dev.Vendor {
 	case config.VendorDahua:
@@ -96,8 +102,8 @@ func buildVendorRTSPURL(dev config.Device, channel0, stream int) (string, error)
 		// Verified: internal/isapi/isapi.go channelID(ch1, stream) & internal/shinobi/sync.go
 		pathAndQuery = fmt.Sprintf("/Streaming/Channels/%d", ch1*100+stream+1)
 	case config.VendorTiandy:
-		// Verified: internal/tiandy/playback.go liveRTSPURL & internal/tiandy/live.go
-		pathAndQuery = fmt.Sprintf("/cam/realmonitor?channel=%d&subtype=%d", ch1, stream)
+		// Verified: internal/tiandy/discovery.go BuildRTSPLivePath (IPC /1/1?... vs NVR /cam/realmonitor)
+		pathAndQuery = tiandy.BuildRTSPLivePath(isNVR, ch1, stream)
 	case config.VendorRaysharp:
 		// Verified: internal/raysharp/system.go LiveRTSPURL
 		pathAndQuery = fmt.Sprintf("/rtsp/streaming?channel=%d&subtype=%d", ch1, stream)
@@ -122,6 +128,15 @@ func buildVendorRTSPURL(dev config.Device, channel0, stream int) (string, error)
 			rtspPort = dev.RTSPPort
 		}
 		return seetong.BuildRTSPURL(host, rtspPort, dev.Username, dev.Password, st), nil
+	case config.VendorUniview:
+		// Verified: internal/uniview/discovery.go BuildRTSPLivePath (/media/video1..3 IPC, /unicast/cN/sS/live NVR)
+		pathAndQuery = uniview.BuildRTSPLivePath(isNVR, ch1, stream)
+	case config.VendorTPLink:
+		// Verified: internal/tplink/discovery.go BuildRTSPLivePath (/stream1..2 IPC, /live/N/[12]/avm NVR)
+		pathAndQuery = tplink.BuildRTSPLivePath(isNVR, ch1, stream)
+	case config.VendorONVIF:
+		// Static fallback when dynamic ONVIF GetStreamUri is unavailable.
+		pathAndQuery = "/0"
 	default:
 		return "", fmt.Errorf("%w: %s", livehub.ErrUnsupportedVendor, dev.Vendor)
 	}
@@ -140,6 +155,42 @@ func buildVendorRTSPURL(dev config.Device, channel0, stream int) (string, error)
 		u.User = url.User(dev.Username)
 	}
 	return u.String() + pathAndQuery, nil
+}
+
+// resolveVendorLiveRTSPURL returns the live RTSP URL for dev, querying dynamic
+// ONVIF StreamURI (via camera.StreamURIProvider) for Generic ONVIF devices with
+// automatic fallback to "/0" if the SOAP call fails.
+func resolveVendorLiveRTSPURL(ctx context.Context, dev config.Device, channel0, stream int) (string, error) {
+	if dev.Vendor == config.VendorONVIF && ctx != nil {
+		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		cam, err := openCamera(probeCtx, dev, 4*time.Second)
+		if err == nil {
+			defer cam.Close()
+			if sp, ok := cam.(camera.StreamURIProvider); ok {
+				if rawURI, uerr := sp.StreamURI(probeCtx, channel0, stream); uerr == nil && strings.TrimSpace(rawURI) != "" {
+					cancel()
+					return attachRTSPCreds(rawURI, dev.Username, dev.Password), nil
+				}
+			}
+		}
+		cancel()
+	}
+	return buildVendorRTSPURL(dev, channel0, stream)
+}
+
+func attachRTSPCreds(rawURI, user, pass string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURI))
+	if err != nil {
+		return strings.TrimSpace(rawURI)
+	}
+	if u.User == nil && user != "" {
+		if pass != "" {
+			u.User = url.UserPassword(user, pass)
+		} else {
+			u.User = url.User(user)
+		}
+	}
+	return u.String()
 }
 
 func (s *Server) newLiveSourceFactory() livehub.SourceFactory {
@@ -276,8 +327,9 @@ func newMultiVendorLiveSourceFactory(
 			}
 			return nil, fmt.Errorf("hikvision live failed (rtsp: %v; hik8000: %w)", rtspErr, hikErr)
 
-		case config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT, config.VendorSeetong:
-			rtspURL, err := buildVendorRTSPURL(dev, ch, stream)
+		case config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT, config.VendorSeetong,
+			config.VendorUniview, config.VendorTPLink, config.VendorONVIF:
+			rtspURL, err := resolveVendorLiveRTSPURL(ctx, dev, ch, stream)
 			if err != nil {
 				return nil, err
 			}

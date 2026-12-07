@@ -297,3 +297,90 @@ func TestSeetongBuildMonitorAndSyncFromShinobi(t *testing.T) {
 		t.Errorf("unexpected imported Seetong device: %+v", got)
 	}
 }
+
+func TestVNFleetBuildMonitorZeroCPUAudioAndSyncRoundTrip(t *testing.T) {
+	const testFixtureCred = "fixture-vnfleet-sync-01"
+	apiKey := "test_api_key_vnfleet"
+	groupKey := "test_group_vnfleet"
+	mock := NewMockShinobiServer(apiKey, groupKey)
+	defer mock.Close()
+
+	client := shinobi.NewClient(mock.Server.URL, apiKey, groupKey)
+
+	cases := []struct {
+		name     string
+		dev      config.Device
+		wantPath string
+		wantPort int
+	}{
+		{
+			name:     "tiandy_ipc",
+			dev:      config.Device{ID: "192.168.1.30:80", Name: "Camera11", Host: "192.168.1.30", Port: 80, Vendor: config.VendorTiandy, Username: "admin"},
+			wantPath: "/1/1?transmode=unicast&profile=vaom",
+			wantPort: 80,
+		},
+		{
+			name:     "uniview_ipc",
+			dev:      config.Device{ID: "192.168.1.40:80", Name: "Camera12", Host: "192.168.1.40", Port: 80, Vendor: config.VendorUniview, Username: "admin"},
+			wantPath: "/media/video1",
+			wantPort: 80,
+		},
+		{
+			name:     "uniview_nvr",
+			dev:      config.Device{ID: "192.168.1.41:80-c3", Name: "Camera13", Host: "192.168.1.41", Port: 80, Vendor: config.VendorUniview, Username: "admin", IsNVR: true, NVRChannel: 3},
+			wantPath: "/unicast/c3/s0/live",
+			wantPort: 80,
+		},
+		{
+			name:     "tplink_ipc",
+			dev:      config.Device{ID: "192.168.1.50:443", Name: "Camera14", Host: "192.168.1.50", Port: 443, Vendor: config.VendorTPLink, Username: "admin"},
+			wantPath: "/stream1",
+			wantPort: 443,
+		},
+		{
+			name:     "tplink_nvr",
+			dev:      config.Device{ID: "192.168.1.51:443-c2", Name: "Camera15", Host: "192.168.1.51", Port: 443, Vendor: config.VendorTPLink, Username: "admin", IsNVR: true, NVRChannel: 2},
+			wantPath: "/live/2/1/avm",
+			wantPort: 443,
+		},
+		{
+			name:     "onvif_fallback",
+			dev:      config.Device{ID: "192.168.1.60:80", Name: "Camera16", Host: "192.168.1.60", Port: 80, Vendor: config.VendorONVIF, Username: "admin"},
+			wantPath: "/0",
+			wantPort: 80,
+		},
+	}
+
+	ctx := context.Background()
+	for _, tc := range cases {
+		tc.dev.Password = testFixtureCred
+		mon := client.BuildMonitorConfig(tc.dev)
+		if mon.Path != tc.wantPath {
+			t.Errorf("%s Path = %q, want %q", tc.name, mon.Path, tc.wantPath)
+		}
+		if mon.Details.Acodec != "no" || mon.Details.StreamAcodec != "no" || mon.Details.RecordAcodec != "no" {
+			t.Errorf("%s must enforce G.711 zero-CPU acodec=\"no\": got acodec=%q stream=%q rec=%q",
+				tc.name, mon.Details.Acodec, mon.Details.StreamAcodec, mon.Details.RecordAcodec)
+		}
+		if err := client.AddMonitor(ctx, mon); err != nil {
+			t.Fatalf("%s AddMonitor: %v", tc.name, err)
+		}
+	}
+
+	inv, err := config.LoadInventory(t.TempDir() + "/cameras.yaml")
+	if err != nil {
+		t.Fatalf("LoadInventory: %v", err)
+	}
+	if _, err := client.SyncFromShinobi(ctx, inv); err != nil {
+		t.Fatalf("SyncFromShinobi: %v", err)
+	}
+	for _, tc := range cases {
+		got, ok := inv.FindByHost(tc.dev.Host, tc.wantPort)
+		if !ok {
+			t.Fatalf("%s not imported from Shinobi on port %d", tc.name, tc.wantPort)
+		}
+		if got.Vendor != tc.dev.Vendor || got.Port != tc.wantPort {
+			t.Errorf("%s imported = (%q, %d), want (%q, %d)", tc.name, got.Vendor, got.Port, tc.dev.Vendor, tc.wantPort)
+		}
+	}
+}

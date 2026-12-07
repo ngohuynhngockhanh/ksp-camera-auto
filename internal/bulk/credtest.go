@@ -3,7 +3,6 @@ package bulk
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
@@ -105,44 +104,7 @@ func normalizeCredTestTarget(t CredTestTarget, defaults config.Defaults) (config
 	if port == 0 {
 		// Server configuration is normally populated by config.Load. Keep this
 		// helper safe for direct callers and tests that pass a zero Defaults.
-		builtIn := config.Default().Defaults
-		switch vendor {
-		case config.VendorDahua:
-			port = defaults.DahuaPort
-			if port <= 0 {
-				port = builtIn.DahuaPort
-			}
-		case config.VendorHikvision:
-			port = defaults.HikvisionPort
-			if port <= 0 {
-				port = builtIn.HikvisionPort
-			}
-		case config.VendorRaysharp:
-			port = defaults.RaysharpPort
-			if port <= 0 {
-				port = builtIn.RaysharpPort
-			}
-		case config.VendorXiongmai:
-			port = defaults.XiongmaiPort
-			if port <= 0 {
-				port = builtIn.XiongmaiPort
-			}
-		case config.VendorTVT:
-			port = defaults.TVTPort
-			if port <= 0 {
-				port = builtIn.TVTPort
-			}
-		case config.VendorTiandy:
-			port = defaults.TiandyPort
-			if port <= 0 {
-				port = builtIn.TiandyPort
-			}
-		case config.VendorSeetong:
-			port = defaults.SeetongPort
-			if port <= 0 {
-				port = builtIn.SeetongPort
-			}
-		}
+		port = defaults.DefaultPortForVendor(vendor)
 	}
 	if port <= 0 || port > 65535 {
 		return config.Device{}, fmt.Errorf("cổng không hợp lệ: %d", port)
@@ -154,24 +116,7 @@ func normalizeCredTestTarget(t CredTestTarget, defaults config.Defaults) (config
 // normalizeCredTestVendor accepts canonical names plus the OEM aliases that
 // discovery may report before its result reaches the browser/API boundary.
 func normalizeCredTestVendor(raw string) (config.Vendor, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "dahua", "kbvision", "lechange", "imou", "lc":
-		return config.VendorDahua, true
-	case "hikvision", "hik":
-		return config.VendorHikvision, true
-	case "raysharp", "advantech", "rs":
-		return config.VendorRaysharp, true
-	case "xiongmai", "xmeye", "icsee", "xm", "vitacam", "jftech", "sofia":
-		return config.VendorXiongmai, true
-	case "tvt", "nvms", "nvms-9000", "secuvision", "speco":
-		return config.VendorTVT, true
-	case "tiandy":
-		return config.VendorTiandy, true
-	case "seetong", "topsee", "tpsee", "anjvision", "anjoy":
-		return config.VendorSeetong, true
-	default:
-		return "", false
-	}
+	return config.NormalizeVendor(raw)
 }
 
 // tryOne opens a connection and issues one authenticated Probe call against
