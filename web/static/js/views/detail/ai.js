@@ -20,6 +20,7 @@
  *   Raw API workspace and augments it with Motion / SMD / Exceptions cards.
  */
 import { api } from '../../core/api.js';
+import { buildApiUrl } from '../../core/url.js';
 import { store } from '../../core/store.js';
 import { escapeHtml, setBusy } from '../../core/dom.js';
 import { showToast } from '../../components/toast.js';
@@ -32,6 +33,20 @@ const MAX_FEED_ITEMS = 50;
 const MOTION_ROWS = 18;
 const MOTION_COLS = 22;
 const MOTION_TOTAL_CELLS = MOTION_ROWS * MOTION_COLS;
+const COMMON_ASPECT_RATIOS = [
+  [16, 9],
+  [4, 3],
+  [5, 4],
+  [16, 10],
+  [3, 2],
+  [1, 1],
+  [9, 16],
+  [3, 4],
+  [4, 5],
+  [2, 3],
+  [21, 9],
+  [32, 9],
+];
 
 const EXCEPTION_LABELS = {
   diskFull: 'Ổ đầy',
@@ -55,6 +70,9 @@ let hikMotionState = null;
 let hikExceptionsState = null;
 let dahuaSmdState = null;
 let cleanupMotionDrag = null;
+let motionSnapGen = 0;
+let lastMotionSnapTs = 0;
+let motionBgPrefs = null;
 
 function vendorLower() {
   return (ctx?.cam?.()?.vendor || '').toLowerCase();
@@ -163,11 +181,77 @@ export function reset() {
   hikMotionState = null;
   hikExceptionsState = null;
   dahuaSmdState = null;
+  motionBgPrefs = null;
   setMsg('');
   if ($('ce-ai-body')) $('ce-ai-body').innerHTML = '';
 }
 
 /* ---------- Hikvision / EZVIZ & Dahua Motion Detection, SMD 4.0 & Exceptions ---------- */
+
+function nextMotionSnapTs() {
+  const now = Date.now();
+  lastMotionSnapTs = now > lastMotionSnapTs ? now : lastMotionSnapTs + 1;
+  return lastMotionSnapTs;
+}
+
+function gcdInt(a, b) {
+  let x = Math.abs(Math.round(a));
+  let y = Math.abs(Math.round(b));
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+
+function formatAspectRatioLabel(w, h) {
+  if (!(w > 0) || !(h > 0)) return '16:9';
+  const actual = w / h;
+  let best = null;
+  let bestErr = Infinity;
+  for (const [rw, rh] of COMMON_ASPECT_RATIOS) {
+    const target = rw / rh;
+    const err = Math.abs(actual - target) / target;
+    if (err <= 0.025 && err < bestErr) {
+      bestErr = err;
+      best = `${rw}:${rh}`;
+    }
+  }
+  if (best) return best;
+  const g = gcdInt(w, h);
+  return `${Math.round(w / g)}:${Math.round(h / g)}`;
+}
+
+function formatMotionRatioBadge(w, h) {
+  return `${formatAspectRatioLabel(w, h)} · ${Math.round(w)}×${Math.round(h)}`;
+}
+
+function resolveMotionSeedDims(tile, data) {
+  if (
+    motionBgPrefs &&
+    motionBgPrefs.camId === tile.camId &&
+    motionBgPrefs.channel === tile.channel &&
+    motionBgPrefs.naturalWidth > 0 &&
+    motionBgPrefs.naturalHeight > 0
+  ) {
+    return { w: motionBgPrefs.naturalWidth, h: motionBgPrefs.naturalHeight, exact: true };
+  }
+  const dev = ctx?.cam?.() || null;
+  const candidates = [
+    [tile?.width, tile?.height],
+    [data?.width, data?.height],
+    [dev?.width, dev?.height],
+  ];
+  for (const [rw, rh] of candidates) {
+    const w = Number(rw);
+    const h = Number(rh);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return { w: Math.round(w), h: Math.round(h), exact: true };
+    }
+  }
+  return { w: 16, h: 9, exact: false };
+}
 
 function resolveMotionGridDims(rawGrid) {
   if (Array.isArray(rawGrid) && rawGrid.length > 0 && Array.isArray(rawGrid[0]) && rawGrid[0].length > 0) {
@@ -245,9 +329,17 @@ function renderHikMotion(tile, data) {
       );
     }
   }
-  const gridInlineStyle = (cols !== MOTION_COLS || rows !== MOTION_ROWS)
-    ? ` style="grid-template-columns:repeat(${cols},minmax(0,1fr));aspect-ratio:${cols}/${rows}"`
-    : '';
+  const gridInlineStyle = ` style="grid-template-columns:repeat(${cols},minmax(0,1fr));grid-template-rows:repeat(${rows},minmax(0,1fr))"`;
+  const seedDims = resolveMotionSeedDims(tile, data);
+  const seedAspect = `${seedDims.w} / ${seedDims.h}`;
+  const seedRatioLabel = formatAspectRatioLabel(seedDims.w, seedDims.h);
+  const initialRatioText = seedDims.exact ? formatMotionRatioBadge(seedDims.w, seedDims.h) : seedRatioLabel;
+  let bgHidden = !!(
+    motionBgPrefs &&
+    motionBgPrefs.camId === tile.camId &&
+    motionBgPrefs.channel === tile.channel &&
+    motionBgPrefs.hidden
+  );
   const sensHint = sensMax > 5
     ? `0 = Thấp nhất · ${Math.round(sensMax / 2)} = Trung bình · ${sensMax} = Nhạy nhất`
     : '0 = Thấp nhất · 3 = Trung bình · 5 = Nhạy nhất';
@@ -284,19 +376,30 @@ function renderHikMotion(tile, data) {
         </div>
 
         <div class="pf-row pf-row-wide">
-          <div class="ai-section-head" style="margin-bottom:6px">
+          <div class="ai-section-head motion-grid-head">
             <span style="font-size:0.84rem;font-weight:600">Vùng phát hiện (Lưới ${cols}×${rows} — nhấn/kéo để vẽ vùng)</span>
-            <span class="badge info" id="hik-md-cell-count">${cellCount} / ${totalCells} ô</span>
+            <div class="motion-grid-badges">
+              <span class="badge motion-ratio-badge" id="hik-md-ratio" data-testid="hik-md-ratio">${escapeHtml(initialRatioText)}</span>
+              <span class="badge info" id="hik-md-cell-count">${cellCount} / ${totalCells} ô</span>
+            </div>
           </div>
-          <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
+          <div class="row motion-toolbar">
             <button type="button" class="btn btn-sm btn-secondary${hikMotionState.fullScreen ? ' is-active' : ''}" id="hik-md-fullscreen" data-testid="hik-md-fullscreen" aria-pressed="${hikMotionState.fullScreen ? 'true' : 'false'}">Toàn màn hình</button>
             <button type="button" class="btn btn-sm btn-ghost" id="hik-md-select-all" data-testid="hik-md-select-all">Chọn hết</button>
             <button type="button" class="btn btn-sm btn-ghost" id="hik-md-clear-all" data-testid="hik-md-clear-all">Xóa hết</button>
+            <span class="motion-toolbar-sep" aria-hidden="true"></span>
+            <button type="button" class="btn btn-sm btn-ghost" id="hik-md-snap-refresh" data-testid="hik-md-snap-refresh">Chụp lại ảnh nền</button>
+            <button type="button" class="btn btn-sm btn-ghost${bgHidden ? '' : ' is-active'}" id="hik-md-bg-toggle" data-testid="hik-md-bg-toggle" aria-pressed="${bgHidden ? 'false' : 'true'}" title="${bgHidden ? 'Hiện lại ảnh nền camera' : 'Ẩn ảnh nền để xem lưới thuần'}">Ảnh nền</button>
           </div>
           <div class="motion-grid-wrap">
-            <div class="motion-grid" id="hik-md-grid" data-testid="hik-md-grid" role="grid" aria-label="Lưới phát hiện chuyển động ${cols}x${rows}"${gridInlineStyle}>
-              ${cellsHtml.join('')}
+            <div class="motion-grid-stage is-bg-loading${bgHidden ? ' is-bg-hidden' : ''}" id="hik-md-stage" data-testid="hik-md-stage" style="aspect-ratio:${seedAspect}">
+              <img class="motion-grid-bg" id="hik-md-bg" data-testid="hik-md-bg" alt="Ảnh nền camera để căn vùng chuyển động" draggable="false">
+              <div class="motion-grid" id="hik-md-grid" data-testid="hik-md-grid" role="grid" aria-label="Lưới phát hiện chuyển động ${cols}x${rows}"${gridInlineStyle}>
+                ${cellsHtml.join('')}
+              </div>
+              <span class="motion-grid-loading-pill" aria-hidden="true">Đang chụp ảnh nền…</span>
             </div>
+            <div class="motion-grid-hint" id="hik-md-bg-hint" data-testid="hik-md-bg-hint" role="status" aria-live="polite"></div>
           </div>
         </div>
 
@@ -336,9 +439,74 @@ function renderHikMotion(tile, data) {
     </section>
   `;
 
+  const stageEl = $('hik-md-stage');
+  const bgImg = $('hik-md-bg');
+  const ratioEl = $('hik-md-ratio');
+  const bgHintEl = $('hik-md-bg-hint');
+  const refreshBtn = $('hik-md-snap-refresh');
+  const bgToggleBtn = $('hik-md-bg-toggle');
   const gridEl = $('hik-md-grid');
   const countEl = $('hik-md-cell-count');
   const fsBtn = $('hik-md-fullscreen');
+
+  let activeSnapGen = 0;
+
+  const onBgLoad = () => {
+    if (activeSnapGen !== motionSnapGen || !ctx || ctx.tile !== tile || !stageEl?.isConnected) return;
+    stageEl.classList.remove('is-bg-loading', 'is-bg-error');
+    if (refreshBtn && refreshBtn.isConnected) setBusy(refreshBtn, false);
+    const nw = bgImg?.naturalWidth || 0;
+    const nh = bgImg?.naturalHeight || 0;
+    if (nw > 0 && nh > 0) {
+      stageEl.style.aspectRatio = `${nw} / ${nh}`;
+      stageEl.classList.add('has-bg');
+      motionBgPrefs = {
+        camId: tile.camId,
+        channel: tile.channel,
+        hidden: bgHidden,
+        naturalWidth: nw,
+        naturalHeight: nh,
+      };
+      if (ratioEl) ratioEl.textContent = formatMotionRatioBadge(nw, nh);
+      if (bgHintEl) bgHintEl.textContent = '';
+    } else {
+      stageEl.classList.remove('has-bg');
+      stageEl.classList.add('is-bg-error');
+      if (bgHintEl) bgHintEl.textContent = 'Chưa tải được ảnh nền — vẫn có thể vẽ lưới bình thường';
+    }
+  };
+
+  const onBgError = () => {
+    if (activeSnapGen !== motionSnapGen || !ctx || ctx.tile !== tile || !stageEl?.isConnected) return;
+    stageEl.classList.remove('is-bg-loading', 'has-bg');
+    stageEl.classList.add('is-bg-error');
+    if (refreshBtn && refreshBtn.isConnected) setBusy(refreshBtn, false);
+    if (bgHintEl) bgHintEl.textContent = 'Chưa tải được ảnh nền — vẫn có thể vẽ lưới bình thường';
+  };
+
+  const loadMotionSnapshot = (forceRefresh = false) => {
+    if (!bgImg || !stageEl || !stageEl.isConnected) return;
+    activeSnapGen = ++motionSnapGen;
+    stageEl.classList.add('is-bg-loading');
+    stageEl.classList.remove('is-bg-error');
+    if (bgHintEl) bgHintEl.textContent = '';
+    if (forceRefresh && refreshBtn) {
+      setBusy(refreshBtn, true, 'Đang chụp...');
+    }
+    const ts = nextMotionSnapTs();
+    const params = {
+      id: tile.camId,
+      channel: tile.channel,
+      stream: tile.stream ?? 0,
+      timeoutSeconds: store.timeoutSec(),
+      _t: ts,
+    };
+    if (forceRefresh) params._r = ts;
+    bgImg.src = buildApiUrl('api/snapshot', params);
+  };
+
+  bgImg?.addEventListener('load', onBgLoad);
+  bgImg?.addEventListener('error', onBgError);
 
   const syncGridCounters = () => {
     const cnt = countActiveCells(hikMotionState.grid);
@@ -405,10 +573,13 @@ function renderHikMotion(tile, data) {
   window.addEventListener('pointerup', stopDrag);
   window.addEventListener('pointercancel', stopDrag);
   cleanupMotionDrag = () => {
+    motionSnapGen++;
     gridEl?.removeEventListener('pointerdown', onPointerDown);
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', stopDrag);
     window.removeEventListener('pointercancel', stopDrag);
+    bgImg?.removeEventListener('load', onBgLoad);
+    bgImg?.removeEventListener('error', onBgError);
   };
 
   $('hik-md-enabled')?.addEventListener('change', ev => {
@@ -429,7 +600,25 @@ function renderHikMotion(tile, data) {
   $('hik-md-select-all')?.addEventListener('click', () => setAllCells(true));
   $('hik-md-clear-all')?.addEventListener('click', () => setAllCells(false));
 
+  refreshBtn?.addEventListener('click', () => loadMotionSnapshot(true));
+  bgToggleBtn?.addEventListener('click', () => {
+    bgHidden = !bgHidden;
+    stageEl?.classList.toggle('is-bg-hidden', bgHidden);
+    bgToggleBtn.setAttribute('aria-pressed', bgHidden ? 'false' : 'true');
+    bgToggleBtn.classList.toggle('is-active', !bgHidden);
+    bgToggleBtn.title = bgHidden ? 'Hiện lại ảnh nền camera' : 'Ẩn ảnh nền để xem lưới thuần';
+    motionBgPrefs = {
+      camId: tile.camId,
+      channel: tile.channel,
+      hidden: bgHidden,
+      naturalWidth: motionBgPrefs?.camId === tile.camId && motionBgPrefs?.channel === tile.channel ? motionBgPrefs.naturalWidth : 0,
+      naturalHeight: motionBgPrefs?.camId === tile.camId && motionBgPrefs?.channel === tile.channel ? motionBgPrefs.naturalHeight : 0,
+    };
+  });
+
   $('hik-md-save')?.addEventListener('click', () => onSaveHikMotion(tile));
+
+  loadMotionSnapshot(false);
 }
 
 async function onSaveHikMotion(tile) {

@@ -3,7 +3,7 @@ id: am-thanh-chuyen-dong
 title: "Âm thanh, Răn đe chủ động, Chuyển động & SMD 4.0"
 section: cameras
 order: 45
-keywords: [âm thanh, audio, mic, micro, loa, âm lượng, lọc ồn, lọc nhiễu, AAC, G.711, G.711 PCMU, 8000 Hz, acodec, đàm thoại, tiếng bíp, còi hú, tắt tiếng bíp, im lặng, ezviz, dahua, kbvision, imou, tvt, secuvision, nvms, WhiteLight, AudioAlarmOut, ObjectFilter, tripwire, vượt rào, perimeter, xâm nhập vùng, xe máy, motor, xiongmai, xmeye, icsee, 34567, fVideo.Volume, HumanDetection, Analyze, CarShape, lưới 16x12, seetong, topsee, 8091, tiandy, raysharp, advantech, uniview, uniarch, umd, tri-guard, tp-link, vigi, tapo, onvif, răn đe chủ động, deterrence, đèn chớp, loa hú, phát hiện âm thanh bất thường, phát hiện chuyển động, motion, lưới 22x18, lưới 18x22, lưới 4x3, SMD, SMD 4.0, phát hiện người, phát hiện xe, thú cưng, độ nhạy, cảnh báo ngoại lệ, ổ đầy, lỗi thẻ, trùng IP]
+keywords: [âm thanh, audio, mic, micro, loa, âm lượng, lọc ồn, lọc nhiễu, AAC, G.711, G.711 PCMU, 8000 Hz, acodec, đàm thoại, tiếng bíp, còi hú, tắt tiếng bíp, im lặng, ezviz, dahua, kbvision, imou, tvt, secuvision, nvms, WhiteLight, AudioAlarmOut, ObjectFilter, tripwire, vượt rào, perimeter, xâm nhập vùng, xe máy, motor, xiongmai, xmeye, icsee, 34567, fVideo.Volume, HumanDetection, Analyze, CarShape, lưới 16x12, seetong, topsee, 8091, tiandy, raysharp, advantech, uniview, uniarch, umd, tri-guard, tp-link, vigi, tapo, onvif, răn đe chủ động, deterrence, đèn chớp, loa hú, phát hiện âm thanh bất thường, phát hiện chuyển động, motion, lưới 22x18, lưới 18x22, lưới 4x3, ảnh nền, chụp lại ảnh nền, tỉ lệ khung hình, vùng chuyển động, SMD, SMD 4.0, phát hiện người, phát hiện xe, thú cưng, độ nhạy, cảnh báo ngoại lệ, ổ đầy, lỗi thẻ, trùng IP]
 ui: "#cameras"
 covers: ["/api/audio", "/api/motion", "/api/exceptions", "/api/smd", "/api/deterrence"]
 related: [hinh-anh-mau-sac, bao-tri-thiet-bi, ten-kenh-osd, kho-camera, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
@@ -86,10 +86,16 @@ vùng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera và đầ
      tương ứng trên Dahua/Imou và TVT).
    - Bấm **Toàn màn hình** để quét cả khung hình, hoặc nhấn/kéo trực tiếp trên
      **Lưới 22×18** (`396` ô) để chọn riêng vùng cần theo dõi (có nút **Chọn
-     hết** / **Xóa hết**). Trên **Xiongmai / XMEye**, công cụ tự động phát hiện
-     lưới gốc của thiết bị (**`16×12`** trên đầu ghi NVR hoặc **`22×18`** trên
-     camera IP độc lập) và quy đổi mượt hai chiều với lưới `22×18` trên màn
-     hình.
+     hết** / **Xóa hết**). Khung vẽ tự động chụp **ảnh nền trực tiếp** từ
+     camera và tự khớp đúng **tỉ lệ khung hình thực tế** của ảnh (ví dụ
+     `16:9`, `4:3`, `5:4`...) phủ khít toàn bộ các ô lưới để bạn căn vùng
+     chuyển động chính xác theo góc nhìn thật. Bạn có thể bấm **Chụp lại ảnh
+     nền** để cập nhật khung hình mới nhất hoặc bấm **Ảnh nền** để ẩn/hiện ảnh
+     nền khi muốn kiểm tra lưới thuần (nếu camera chưa trả về ảnh chụp, lưới
+     vẫn vẽ và lưu bình thường). Trên **Xiongmai / XMEye**, công cụ tự động
+     phát hiện lưới gốc của thiết bị (**`16×12`** trên đầu ghi NVR hoặc
+     **`22×18`** trên camera IP độc lập) và quy đổi mượt hai chiều với lưới
+     `22×18` trên màn hình.
    - Bật **Lịch 24/7** và chọn các liên kết mong muốn: **Ghi thẻ nhớ / ổ cứng**,
      **Đẩy về trung tâm/App**, **Còi/Tiếng bíp**, **Cảnh báo màn hình**, **Email**.
    - Bấm **Lưu phát hiện chuyển động**.
@@ -180,6 +186,10 @@ vùng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera và đầ
 - **Bật phát hiện chuyển động nhưng không thấy kích hoạt** → kiểm tra trên lưới
   22×18 đã có ít nhất một ô được tô sáng, **Độ nhạy** từ `1` trở lên và **Lịch
   24/7** đang bật.
+- **Không thấy ảnh nền phía sau lưới phát hiện chuyển động** → bấm **Chụp lại
+  ảnh nền** và đảm bảo nút **Ảnh nền** đang bật; nếu camera đang tạm thời không
+  trả về ảnh chụp, bạn vẫn có thể nhấn/kéo chọn vùng trên lưới thuần và lưu
+  bình thường.
 - **Lưu Cảnh báo Ngoại lệ báo không đủ quyền** → tài khoản camera đang khai báo
   trong [Kho camera](#cameras) không phải tài khoản quản trị (`admin`); hãy cập
   nhật tài khoản có quyền quản trị rồi thử lại.

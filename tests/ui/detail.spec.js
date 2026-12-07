@@ -1,6 +1,7 @@
+const zlib = require('zlib');
 const { test, expect } = require('@playwright/test');
 const {
-  openApp, assertNoHorizontalOverflow, PIXEL,
+  mockApi, openApp, assertNoHorizontalOverflow, PIXEL,
   SEETONG_TR38Y22, SEETONG_TR38Y51, buildSeetongOverrides,
   TVT_CELESTIAL_FULL, TVT_CELESTIAL_ONVIF_ONLY, XMEYE_4_2_NVR,
   buildTvtCelestialFullOverrides, buildTvtCelestialOnvifOnlyOverrides, buildXmeye42NvrOverrides,
@@ -2708,6 +2709,727 @@ test('Generic ONVIF (HeroSpeed/Longse) 8-tab suite renders calm 403/501 degraded
   await expect(page.getByTestId('users-authority-notice')).toBeVisible();
   await expect(page.getByTestId('smartpss-telemetry')).toContainText('HS-IPC-400');
   await expect(page.getByTestId('smartpss-config-backup')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+/* ============================================================================
+ * Motion Overlay Snapshot Backdrop & Dynamic Aspect-Ratio Locking E2E Coverage
+ * ============================================================================ */
+
+const PNG_CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function pngCrc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = PNG_CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, 'ascii');
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(pngCrc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([len, typeBuf, data, crcBuf]);
+}
+
+function buildSolidPng(width, height, r = 34, g = 68, b = 102) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const stride = 1 + width * 3;
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * stride;
+    raw[rowOff] = 0; // filter None
+    for (let x = 0; x < width; x++) {
+      const px = rowOff + 1 + x * 3;
+      raw[px] = r;
+      raw[px + 1] = g;
+      raw[px + 2] = b;
+    }
+  }
+  const idat = zlib.deflateSync(raw);
+  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
+}
+
+const PNG_16_9 = buildSolidPng(320, 180, 28, 78, 128);
+const PNG_4_3 = buildSolidPng(320, 240, 46, 98, 72);
+
+async function expectAlignedBoxes(locA, locB, maxDelta = 2) {
+  const a = await locA.boundingBox();
+  const b = await locB.boundingBox();
+  expect(a).not.toBeNull();
+  expect(b).not.toBeNull();
+  expect(Math.abs(a.x - b.x)).toBeLessThanOrEqual(maxDelta);
+  expect(Math.abs(a.y - b.y)).toBeLessThanOrEqual(maxDelta);
+  expect(Math.abs(a.width - b.width)).toBeLessThanOrEqual(maxDelta);
+  expect(Math.abs(a.height - b.height)).toBeLessThanOrEqual(maxDelta);
+  return { a, b };
+}
+
+test('Motion overlay snapshot backdrop locks 16:9 and 4:3 aspect ratios pixel-aligned with grid, supports drag-paint + save, refresh, and bg toggle', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(`${msg.text()} (${msg.location()?.url || ''})`);
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  let motionPost = null;
+  let currentPng = PNG_16_9;
+  const motionSnapRequests = [];
+
+  await mockApi(page, {
+    '/api/motion': route => {
+      if (route.request().method() === 'POST') {
+        motionPost = JSON.parse(route.request().postData() || '{}');
+        const activeCount = (motionPost.grid || []).flat().filter(Boolean).length;
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            motion: {
+              ...motionPost,
+              cellCount: activeCount,
+            },
+          }),
+        });
+      }
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          enabled: true,
+          sensitivity: 3,
+          fullScreen: false,
+          grid: buildFullMotionGrid(false),
+          cellCount: 0,
+          recordTrigger: true,
+          notifyCenter: false,
+          audibleWarning: false,
+          monitorWarning: false,
+          emailWarning: false,
+          schedule24x7: true,
+        }),
+      });
+    },
+  });
+
+  // Override /api/snapshot AFTER mockApi so LIFO routing serves our real-dimension PNGs.
+  await page.route('**/api/snapshot**', route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.has('_t')) {
+      motionSnapRequests.push({
+        id: url.searchParams.get('id'),
+        channel: url.searchParams.get('channel'),
+        t: url.searchParams.get('_t'),
+        r: url.searchParams.get('_r'),
+      });
+    }
+    return route.fulfill({ status: 200, contentType: 'image/png', body: currentPng });
+  });
+
+  await page.goto('/index.html#' + CAM + '/ai');
+  await page.waitForFunction(() => window.__kspReady === true);
+
+  const stage = page.getByTestId('hik-md-stage');
+  const bg = page.getByTestId('hik-md-bg');
+  const grid = page.getByTestId('hik-md-grid');
+  const ratioBadge = page.getByTestId('hik-md-ratio');
+  const refreshBtn = page.getByTestId('hik-md-snap-refresh');
+  const bgToggleBtn = page.getByTestId('hik-md-bg-toggle');
+
+  // a) 16:9 snapshot loads /api/snapshot?id=...&channel=... and locks stage aspect ratio to 16:9.
+  await expect(stage).toBeVisible();
+  await expect(stage).toHaveClass(/has-bg/);
+  await expect(stage).not.toHaveClass(/is-bg-loading/);
+  await expect(stage).not.toHaveClass(/is-bg-error/);
+  await expect(ratioBadge).toHaveText('16:9 · 320×180');
+
+  expect(motionSnapRequests.length).toBeGreaterThanOrEqual(1);
+  expect(motionSnapRequests[0].id).toBe('cam-1');
+  expect(motionSnapRequests[0].channel).toBe('0');
+  expect(Number(motionSnapRequests[0].t)).toBeGreaterThan(0);
+
+  const bgPointerEvents = await bg.evaluate(el => getComputedStyle(el).pointerEvents);
+  expect(bgPointerEvents).toBe('none');
+
+  // b) Stage aspect ratio matches 16:9 and #hik-md-grid aligns pixel-for-pixel with #hik-md-bg.
+  const stageBox16 = await stage.boundingBox();
+  expect(stageBox16).not.toBeNull();
+  expect(Math.abs((stageBox16.width / stageBox16.height) - (16 / 9))).toBeLessThan(0.05);
+  await expectAlignedBoxes(grid, bg, 2);
+  await assertNoHorizontalOverflow(page);
+
+  // c) Drag-painting cells over the snapshot backdrop toggles .is-active, updates counter, and saves cleanly.
+  await grid.scrollIntoViewIfNeeded();
+  const startCell = grid.locator('.motion-cell[data-r="0"][data-c="0"]');
+  const endCell = grid.locator('.motion-cell[data-r="0"][data-c="3"]');
+  const startBox = await startCell.boundingBox();
+  const endBox = await endCell.boundingBox();
+  expect(startBox).not.toBeNull();
+  expect(endBox).not.toBeNull();
+
+  await page.mouse.move(startBox.x + startBox.width / 2, startBox.y + startBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(endBox.x + endBox.width / 2, endBox.y + endBox.height / 2, { steps: 10 });
+  await page.mouse.up();
+
+  for (let c = 0; c <= 3; c++) {
+    await expect(grid.locator(`.motion-cell[data-r="0"][data-c="${c}"]`)).toHaveClass(/is-active/);
+  }
+  await expect(page.locator('#hik-md-cell-count')).toHaveText('4 / 396 ô');
+
+  await page.getByTestId('detail-save-motion').click();
+  await expect.poll(() => motionPost && motionPost.id).toBe('cam-1');
+  expect(motionPost.fullScreen).toBe(false);
+  expect(motionPost.grid[0].slice(0, 4)).toEqual([true, true, true, true]);
+  expect(motionPost.grid.flat().filter(Boolean).length).toBe(4);
+  await expect(stage).toHaveClass(/has-bg/);
+
+  // d) Refresh snapshot with a 4:3 PNG -> updated _t, ratio badge updates, stage locks to 4:3 pixel-aligned.
+  const prevReqCount = motionSnapRequests.length;
+  const prevT = Number(motionSnapRequests[prevReqCount - 1].t);
+  currentPng = PNG_4_3;
+  await refreshBtn.click();
+
+  await expect.poll(() => motionSnapRequests.length).toBeGreaterThan(prevReqCount);
+  const latestReq = motionSnapRequests[motionSnapRequests.length - 1];
+  expect(Number(latestReq.t)).toBeGreaterThan(prevT);
+  expect(Number(latestReq.r)).toBeGreaterThan(0);
+
+  await expect(ratioBadge).toHaveText('4:3 · 320×240');
+  await expect(stage).toHaveClass(/has-bg/);
+  await expect(stage).not.toHaveClass(/is-bg-loading/);
+  const stageBox43 = await stage.boundingBox();
+  expect(stageBox43).not.toBeNull();
+  expect(Math.abs((stageBox43.width / stageBox43.height) - (4 / 3))).toBeLessThan(0.05);
+  await expectAlignedBoxes(grid, bg, 2);
+
+  // d2) Background visibility toggle flips .is-bg-hidden and aria-pressed cleanly.
+  await expect(bgToggleBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(stage).not.toHaveClass(/is-bg-hidden/);
+
+  await bgToggleBtn.click();
+  await expect(bgToggleBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(stage).toHaveClass(/is-bg-hidden/);
+
+  await bgToggleBtn.click();
+  await expect(bgToggleBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(stage).not.toHaveClass(/is-bg-hidden/);
+
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Motion overlay degrades gracefully on HTTP 502 snapshot error while keeping grid visible, clickable, and zero overflow', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('console', msg => {
+    if (msg.type() === 'error') {
+      const txt = msg.text();
+      if (!txt.includes('status of 502')) {
+        consoleErrors.push(`${txt} (${msg.location()?.url || ''})`);
+      }
+    }
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  let motionPost = null;
+  let snapFail = true;
+
+  await mockApi(page, {
+    '/api/motion': route => {
+      if (route.request().method() === 'POST') {
+        motionPost = JSON.parse(route.request().postData() || '{}');
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      }
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          enabled: true,
+          sensitivity: 3,
+          fullScreen: false,
+          grid: buildFullMotionGrid(false),
+          cellCount: 0,
+          recordTrigger: true,
+          notifyCenter: false,
+          audibleWarning: false,
+          monitorWarning: false,
+          emailWarning: false,
+          schedule24x7: true,
+        }),
+      });
+    },
+  });
+
+  await page.route('**/api/snapshot**', route => {
+    if (snapFail) {
+      return route.fulfill({ status: 502, contentType: 'text/plain', body: 'Bad Gateway' });
+    }
+    return route.fulfill({ status: 200, contentType: 'image/png', body: PNG_4_3 });
+  });
+
+  await page.goto('/index.html#' + CAM + '/ai');
+  await page.waitForFunction(() => window.__kspReady === true);
+
+  const stage = page.getByTestId('hik-md-stage');
+  const grid = page.getByTestId('hik-md-grid');
+  const hint = page.getByTestId('hik-md-bg-hint');
+
+  await expect(stage).toHaveClass(/is-bg-error/);
+  await expect(stage).not.toHaveClass(/has-bg/);
+  await expect(stage).not.toHaveClass(/is-bg-loading/);
+  await expect(hint).toBeVisible();
+  await expect(hint).toContainText('Chưa tải được ảnh nền');
+
+  // Grid cells remain 100% visible, clickable, and savable without a snapshot.
+  await expect(grid).toBeVisible();
+  await expect(grid.locator('.motion-cell')).toHaveCount(396);
+  const cell = grid.locator('.motion-cell[data-r="2"][data-c="5"]');
+  await cell.scrollIntoViewIfNeeded();
+  const cellBox = await cell.boundingBox();
+  expect(cellBox).not.toBeNull();
+  expect(cellBox.width).toBeGreaterThan(5);
+  expect(cellBox.height).toBeGreaterThan(5);
+  await page.mouse.click(cellBox.x + cellBox.width / 2, cellBox.y + cellBox.height / 2);
+  await expect(cell).toHaveClass(/is-active/);
+  await expect(page.locator('#hik-md-cell-count')).toHaveText('1 / 396 ô');
+
+  await page.getByTestId('detail-save-motion').click();
+  await expect.poll(() => motionPost && motionPost.grid?.[2]?.[5]).toBe(true);
+
+  // Recovery: clicking refresh once snapshot comes back online clears is-bg-error and locks 4:3.
+  snapFail = false;
+  await page.getByTestId('hik-md-snap-refresh').click();
+  await expect(stage).toHaveClass(/has-bg/);
+  await expect(stage).not.toHaveClass(/is-bg-error/);
+  await expect(hint).toHaveText('');
+  await expect(page.getByTestId('hik-md-ratio')).toHaveText('4:3 · 320×240');
+
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+/* ============================================================================
+ * Privacy Mask Interactive Canvas + Snapshot Backdrop E2E Coverage (#843)
+ * ============================================================================ */
+
+test('Privacy Mask interactive canvas locks 16:9 and 4:3 backdrop, supports move, resize, draw-to-create, 2-way table sync without refetch, refresh, bg toggle, and save', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(`${msg.text()} (${msg.location()?.url || ''})`);
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  let pmPost = null;
+  let currentPng = PNG_16_9;
+  const pmSnapRequests = [];
+
+  await mockApi(page, {
+    '/api/osd-config': {
+      channelName: 'Cổng chính',
+      showName: true,
+      nameX: 120,
+      nameY: 480,
+      showDateTime: true,
+      osdX: 16,
+      osdY: 16,
+      osdType: 0,
+      showWeek: true,
+      hour12: false,
+      osdAttrib: 4,
+      logoOverlay: { supported: false, enabled: false },
+      watermarkSupported: false,
+    },
+    '/api/privacy-mask': route => {
+      if (route.request().method() === 'POST') {
+        pmPost = JSON.parse(route.request().postData() || '{}');
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            privacyMask: {
+              enabled: !!pmPost.enabled,
+              maxZones: 4,
+              canvasW: 8192,
+              canvasH: 8192,
+              zones: pmPost.zones || [],
+            },
+          }),
+        });
+      }
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          enabled: true,
+          maxZones: 4,
+          canvasW: 8192,
+          canvasH: 8192,
+          zones: [{ x: 800, y: 800, w: 2600, h: 2600 }],
+        }),
+      });
+    },
+  });
+
+  await page.route('**/api/snapshot**', route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.has('_t')) {
+      pmSnapRequests.push({
+        id: url.searchParams.get('id'),
+        channel: url.searchParams.get('channel'),
+        t: url.searchParams.get('_t'),
+        r: url.searchParams.get('_r'),
+      });
+    }
+    return route.fulfill({ status: 200, contentType: 'image/png', body: currentPng });
+  });
+
+  await page.goto('/index.html#' + CAM + '/osd');
+  await page.waitForFunction(() => window.__kspReady === true);
+
+  const stage = page.getByTestId('hik-pm-preview');
+  const bg = page.getByTestId('hik-pm-bg');
+  const overlay = page.getByTestId('hik-pm-overlay');
+  const ratioBadge = page.getByTestId('hik-pm-ratio');
+  const refreshBtn = page.getByTestId('hik-pm-snap-refresh');
+  const bgToggleBtn = page.getByTestId('hik-pm-bg-toggle');
+
+  // 1. 16:9 snapshot backdrop loads & aligns pixel-for-pixel with interactive overlay.
+  await expect(stage).toBeVisible();
+  await expect(stage).toHaveClass(/has-bg/);
+  await expect(stage).not.toHaveClass(/is-bg-loading/);
+  await expect(stage).not.toHaveClass(/is-bg-error/);
+  await expect(ratioBadge).toHaveText('16:9 · 320×180');
+  expect(pmSnapRequests.length).toBe(1);
+  expect(pmSnapRequests[0].id).toBe('cam-1');
+  expect(pmSnapRequests[0].channel).toBe('0');
+
+  const bgPointerEvents = await bg.evaluate(el => getComputedStyle(el).pointerEvents);
+  expect(bgPointerEvents).toBe('none');
+
+  const stageBox16 = await stage.boundingBox();
+  expect(stageBox16).not.toBeNull();
+  expect(Math.abs((stageBox16.width / stageBox16.height) - (16 / 9))).toBeLessThan(0.05);
+  await expectAlignedBoxes(overlay, bg, 2);
+  await assertNoHorizontalOverflow(page);
+
+  // 2. Drag-move box #0 -> live updates .pm-x/.pm-y in table with ZERO snapshot refetch.
+  await stage.scrollIntoViewIfNeeded();
+  const box0 = page.getByTestId('hik-pm-box-0');
+  const box0Rect = await box0.boundingBox();
+  const overlayRect = await overlay.boundingBox();
+  expect(box0Rect).not.toBeNull();
+  expect(overlayRect).not.toBeNull();
+
+  const grabX = box0Rect.x + box0Rect.width * 0.5;
+  const grabY = box0Rect.y + 8;
+  const moveDx = overlayRect.width * 0.15;
+  const moveDy = overlayRect.height * 0.15;
+
+  await page.mouse.move(grabX, grabY);
+  await page.mouse.down();
+  await page.mouse.move(grabX + moveDx, grabY + moveDy, { steps: 8 });
+  await page.mouse.up();
+
+  const row0 = page.locator('#ce-pm-tbody tr[data-pm-row="0"]');
+  const movedX = Number(await row0.locator('.pm-x').inputValue());
+  const movedY = Number(await row0.locator('.pm-y').inputValue());
+  const movedW = Number(await row0.locator('.pm-w').inputValue());
+  const movedH = Number(await row0.locator('.pm-h').inputValue());
+  expect(movedX).toBeGreaterThan(1500);
+  expect(movedY).toBeGreaterThan(1500);
+  expect(movedW).toBe(2600);
+  expect(movedH).toBe(2600);
+  expect(pmSnapRequests.length).toBe(1);
+
+  // 3. Corner resize (SE handle) -> live updates .pm-w/.pm-h clamped inside 8192x8192, ZERO refetch.
+  const seHandle = page.getByTestId('hik-pm-handle-0-se');
+  const seRect = await seHandle.boundingBox();
+  expect(seRect).not.toBeNull();
+  const seX = seRect.x + seRect.width / 2;
+  const seY = seRect.y + seRect.height / 2;
+  await page.mouse.move(seX, seY);
+  await page.mouse.down();
+  await page.mouse.move(seX + overlayRect.width * 0.12, seY + overlayRect.height * 0.12, { steps: 8 });
+  await page.mouse.up();
+
+  const resizedW = Number(await row0.locator('.pm-w').inputValue());
+  const resizedH = Number(await row0.locator('.pm-h').inputValue());
+  expect(resizedW).toBeGreaterThan(2900);
+  expect(resizedH).toBeGreaterThan(2900);
+  expect(movedX + resizedW).toBeLessThanOrEqual(8192);
+  expect(movedY + resizedH).toBeLessThanOrEqual(8192);
+  expect(pmSnapRequests.length).toBe(1);
+
+  // 4. Draw-to-create on empty bottom-right overlay region -> creates zone #2 (hik-pm-box-1), ZERO refetch.
+  const drawStartX = overlayRect.x + overlayRect.width * 0.72;
+  const drawStartY = overlayRect.y + overlayRect.height * 0.10;
+  const drawEndX = overlayRect.x + overlayRect.width * 0.94;
+  const drawEndY = overlayRect.y + overlayRect.height * 0.42;
+  await page.mouse.move(drawStartX, drawStartY);
+  await page.mouse.down();
+  await page.mouse.move(drawEndX, drawEndY, { steps: 8 });
+  await expect(page.getByTestId('hik-pm-draft')).toBeVisible();
+  await page.mouse.up();
+
+  const box1 = page.getByTestId('hik-pm-box-1');
+  await expect(box1).toBeVisible();
+  const row1 = page.locator('#ce-pm-tbody tr[data-pm-row="1"]');
+  expect(Number(await row1.locator('.pm-w').inputValue())).toBeGreaterThan(1000);
+  expect(Number(await row1.locator('.pm-h').inputValue())).toBeGreaterThan(1500);
+  expect(pmSnapRequests.length).toBe(1);
+
+  // 5. 2-way Table -> Canvas sync: editing row 1's X updates box #1 inline style without snapshot refetch.
+  await row1.locator('.pm-x').fill('5000');
+  await row1.locator('.pm-x').dispatchEvent('change');
+  const box1LeftPct = await box1.evaluate(el => parseFloat(el.style.left));
+  expect(Math.abs(box1LeftPct - (5000 / 8192) * 100)).toBeLessThan(0.5);
+  expect(pmSnapRequests.length).toBe(1);
+
+  // 6. "+ Thêm vùng" & on-box delete button work cleanly without refetching snapshot.
+  await page.getByTestId('hik-pm-add').click();
+  await expect(page.getByTestId('hik-pm-box-2')).toBeVisible();
+  expect(pmSnapRequests.length).toBe(1);
+  await page.getByTestId('hik-pm-box-del-2').click();
+  await expect(page.getByTestId('hik-pm-box-2')).toHaveCount(0);
+  expect(pmSnapRequests.length).toBe(1);
+
+  // 7. Refresh snapshot with 4:3 PNG -> updated _t + _r, ratio locks to 4:3 pixel-aligned.
+  const prevT = Number(pmSnapRequests[pmSnapRequests.length - 1].t);
+  currentPng = PNG_4_3;
+  await refreshBtn.click();
+  await expect.poll(() => pmSnapRequests.length).toBe(2);
+  expect(Number(pmSnapRequests[1].t)).toBeGreaterThan(prevT);
+  expect(Number(pmSnapRequests[1].r)).toBeGreaterThan(0);
+
+  await expect(ratioBadge).toHaveText('4:3 · 320×240');
+  await expect(stage).toHaveClass(/has-bg/);
+  await expect(stage).not.toHaveClass(/is-bg-loading/);
+  const stageBox43 = await stage.boundingBox();
+  expect(stageBox43).not.toBeNull();
+  expect(Math.abs((stageBox43.width / stageBox43.height) - (4 / 3))).toBeLessThan(0.05);
+  await expectAlignedBoxes(overlay, bg, 2);
+
+  // 8. Background visibility toggle flips .is-bg-hidden and aria-pressed.
+  await expect(bgToggleBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(stage).not.toHaveClass(/is-bg-hidden/);
+  await bgToggleBtn.click();
+  await expect(bgToggleBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(stage).toHaveClass(/is-bg-hidden/);
+  await bgToggleBtn.click();
+  await expect(bgToggleBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(stage).not.toHaveClass(/is-bg-hidden/);
+
+  // 9. Save posts normalized zones cleanly via POST /api/privacy-mask.
+  await page.getByTestId('detail-save-privacy-mask').click();
+  await expect.poll(() => pmPost && pmPost.zones && pmPost.zones.length).toBe(2);
+  expect(pmPost.enabled).toBe(true);
+  expect(pmPost.zones[0]).toMatchObject({ x: movedX, y: movedY, w: resizedW, h: resizedH });
+  expect(pmPost.zones[1].x).toBe(5000);
+
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Privacy Mask degrades gracefully on HTTP 502 snapshot failure while keeping draw-to-create and save interactive', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('console', msg => {
+    if (msg.type() === 'error') {
+      const txt = msg.text();
+      if (!txt.includes('status of 502')) {
+        consoleErrors.push(`${txt} (${msg.location()?.url || ''})`);
+      }
+    }
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  let pmPost = null;
+  let snapFail = true;
+
+  await mockApi(page, {
+    '/api/osd-config': {
+      channelName: 'Kho hàng',
+      showName: true,
+      nameX: 16,
+      nameY: 500,
+      showDateTime: true,
+      osdX: 16,
+      osdY: 16,
+      osdType: 0,
+      showWeek: true,
+      hour12: false,
+      osdAttrib: 4,
+      logoOverlay: { supported: false, enabled: false },
+      watermarkSupported: false,
+    },
+    '/api/privacy-mask': route => {
+      if (route.request().method() === 'POST') {
+        pmPost = JSON.parse(route.request().postData() || '{}');
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      }
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          enabled: true,
+          maxZones: 4,
+          canvasW: 704,
+          canvasH: 576,
+          zones: [],
+        }),
+      });
+    },
+  });
+
+  await page.route('**/api/snapshot**', route => {
+    if (snapFail) {
+      return route.fulfill({ status: 502, contentType: 'text/plain', body: 'Bad Gateway' });
+    }
+    return route.fulfill({ status: 200, contentType: 'image/png', body: PNG_4_3 });
+  });
+
+  await page.goto('/index.html#' + CAM + '/osd');
+  await page.waitForFunction(() => window.__kspReady === true);
+
+  const stage = page.getByTestId('hik-pm-preview');
+  const overlay = page.getByTestId('hik-pm-overlay');
+  const hint = page.getByTestId('hik-pm-bg-hint');
+
+  await expect(stage).toHaveClass(/is-bg-error/);
+  await expect(stage).not.toHaveClass(/has-bg/);
+  await expect(stage).not.toHaveClass(/is-bg-loading/);
+  await expect(hint).toBeVisible();
+  await expect(hint).toContainText('Chưa tải được ảnh nền');
+
+  // Draw-to-create still works cleanly on the fallback grid stage.
+  await overlay.scrollIntoViewIfNeeded();
+  const rect = await overlay.boundingBox();
+  expect(rect).not.toBeNull();
+  expect(rect.height).toBeGreaterThan(100);
+  await page.mouse.move(rect.x + rect.width * 0.15, rect.y + rect.height * 0.15);
+  await page.mouse.down();
+  await page.mouse.move(rect.x + rect.width * 0.55, rect.y + rect.height * 0.55, { steps: 8 });
+  await page.mouse.up();
+
+  await expect(page.getByTestId('hik-pm-box-0')).toBeVisible();
+  await page.getByTestId('detail-save-privacy-mask').click();
+  await expect.poll(() => pmPost && pmPost.zones && pmPost.zones.length).toBe(1);
+  expect(pmPost.zones[0].w).toBeGreaterThan(150);
+  expect(pmPost.zones[0].h).toBeGreaterThan(150);
+
+  // Recovery when snapshot comes back online.
+  snapFail = false;
+  await page.getByTestId('hik-pm-snap-refresh').click();
+  await expect(stage).toHaveClass(/has-bg/);
+  await expect(stage).not.toHaveClass(/is-bg-error/);
+  await expect(hint).toHaveText('');
+  await expect(page.getByTestId('hik-pm-ratio')).toHaveText('4:3 · 320×240');
+
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+/* ============================================================================
+ * Tiandy NVSS sshSupported:false Security UI Regression Coverage (#842/#850)
+ * ============================================================================ */
+
+test('Tiandy sshSupported:false disables SSH checkbox with NVSS hint and omits sshEnabled on save in Network and Maint tabs', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(`${msg.text()} (${msg.location()?.url || ''})`);
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  const secPosts = [];
+  const base = buildTiandyNvrOverrides();
+  const tiandySec = Object.assign({}, base['/api/security'], {
+    sshEnabled: false,
+    sshSupported: false,
+  });
+
+  await openApp(page, {
+    hash: `cameras/cam/${TIANDY_TCR3440_NVR.id}/network`,
+    overrides: Object.assign({}, base, {
+      '/api/security': route => {
+        if (route.request().method() === 'POST') {
+          const payload = JSON.parse(route.request().postData() || '{}');
+          secPosts.push(payload);
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, security: tiandySec }),
+          });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(tiandySec) });
+      },
+    }),
+  });
+
+  // 1. Network tab: #net-sec-ssh disabled + unchecked + hint; POST omits sshEnabled.
+  const netSsh = page.locator('#net-sec-ssh');
+  await expect(netSsh).toBeVisible();
+  await expect(netSsh).toBeDisabled();
+  await expect(netSsh).not.toBeChecked();
+  await expect(page.getByTestId('net-sec-ssh-hint')).toHaveText('Không hỗ trợ trên firmware Tiandy NVSS');
+
+  await page.getByTestId('net-sec-save-btn').click();
+  await expect.poll(() => secPosts.length).toBe(1);
+  expect('sshEnabled' in secPosts[0]).toBe(false);
+  expect(secPosts[0].id).toBe(TIANDY_TCR3440_NVR.id);
+  await assertNoHorizontalOverflow(page);
+
+  // 2. Maint tab: #sec-ssh disabled + unchecked + hint; POST omits sshEnabled.
+  await page.getByTestId('detail-tab-maint').click();
+  const maintSsh = page.locator('#sec-ssh');
+  await expect(maintSsh).toBeVisible();
+  await expect(maintSsh).toBeDisabled();
+  await expect(maintSsh).not.toBeChecked();
+  await expect(page.getByTestId('maint-sec-ssh-hint')).toHaveText('Không hỗ trợ trên firmware Tiandy NVSS');
+
+  await page.locator('#sec-save-btn').click();
+  await expect.poll(() => secPosts.length).toBe(2);
+  expect('sshEnabled' in secPosts[1]).toBe(false);
+  expect(secPosts[1].id).toBe(TIANDY_TCR3440_NVR.id);
   await assertNoHorizontalOverflow(page);
 
   expect(pageErrors).toEqual([]);

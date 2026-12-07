@@ -17,6 +17,7 @@
  *   handled on HTTP 403/501).
  */
 import { api } from '../../core/api.js';
+import { buildApiUrl } from '../../core/url.js';
 import { store } from '../../core/store.js';
 import { escapeHtml, setBusy } from '../../core/dom.js';
 import { showToast } from '../../components/toast.js';
@@ -43,12 +44,31 @@ const OSD_ATTRIB_OPTIONS = [
   [4, 'Nền đục, không nhấp nháy'],
 ];
 
+const COMMON_ASPECT_RATIOS = [
+  [16, 9],
+  [4, 3],
+  [5, 4],
+  [16, 10],
+  [3, 2],
+  [1, 1],
+  [9, 16],
+  [3, 4],
+  [4, 5],
+  [2, 3],
+  [21, 9],
+  [32, 9],
+];
+
 let ctx = null;
 let fullOsdMode = false;
 let fullOsdState = null;
 let osdCoordMaxX = 704;
 let osdCoordMaxY = 576;
 let privacyState = null;
+let cleanupPrivacyDrag = null;
+let privacySnapGen = 0;
+let lastPrivacySnapTs = 0;
+let privacyBgPrefs = null;
 
 function vendorLower() {
   return (ctx?.cam?.()?.vendor || '').toLowerCase();
@@ -123,7 +143,15 @@ function ensurePrivacyWrap() {
   return wrap;
 }
 
+function detachPrivacyDrag() {
+  if (cleanupPrivacyDrag) {
+    cleanupPrivacyDrag();
+    cleanupPrivacyDrag = null;
+  }
+}
+
 function clearPrivacyWrap() {
+  detachPrivacyDrag();
   const wrap = $('ce-hik-privacy-wrap');
   if (wrap) wrap.innerHTML = '';
 }
@@ -344,6 +372,86 @@ function renderFullOsd(osd) {
   });
 }
 
+function nextPrivacySnapTs() {
+  const now = Date.now();
+  lastPrivacySnapTs = now > lastPrivacySnapTs ? now : lastPrivacySnapTs + 1;
+  return lastPrivacySnapTs;
+}
+
+function gcdInt(a, b) {
+  let x = Math.abs(Math.round(a));
+  let y = Math.abs(Math.round(b));
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+
+function formatAspectRatioLabel(w, h) {
+  if (!(w > 0) || !(h > 0)) return '16:9';
+  const actual = w / h;
+  let best = null;
+  let bestErr = Infinity;
+  for (const [rw, rh] of COMMON_ASPECT_RATIOS) {
+    const target = rw / rh;
+    const err = Math.abs(actual - target) / target;
+    if (err <= 0.025 && err < bestErr) {
+      bestErr = err;
+      best = `${rw}:${rh}`;
+    }
+  }
+  if (best) return best;
+  const g = gcdInt(w, h);
+  return `${Math.round(w / g)}:${Math.round(h / g)}`;
+}
+
+function formatPrivacyRatioBadge(w, h) {
+  return `${formatAspectRatioLabel(w, h)} · ${Math.round(w)}×${Math.round(h)}`;
+}
+
+function resolvePrivacySeedDims(tile, pm, canvasW, canvasH) {
+  if (
+    privacyBgPrefs &&
+    privacyBgPrefs.camId === tile.camId &&
+    privacyBgPrefs.channel === tile.channel &&
+    privacyBgPrefs.naturalWidth > 0 &&
+    privacyBgPrefs.naturalHeight > 0
+  ) {
+    return { w: privacyBgPrefs.naturalWidth, h: privacyBgPrefs.naturalHeight, exact: true };
+  }
+  const dev = ctx?.cam?.() || null;
+  const candidates = [
+    [tile?.width, tile?.height],
+    [pm?.width, pm?.height],
+    [dev?.width, dev?.height],
+  ];
+  for (const [rw, rh] of candidates) {
+    const w = Number(rw);
+    const h = Number(rh);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return { w: Math.round(w), h: Math.round(h), exact: true };
+    }
+  }
+  if (canvasW > 0 && canvasH > 0) {
+    return { w: canvasW, h: canvasH, exact: false };
+  }
+  return { w: 16, h: 9, exact: false };
+}
+
+function minZoneSize(canvasW, canvasH) {
+  return {
+    minW: Math.min(canvasW, Math.max(16, Math.round(canvasW * 0.03))),
+    minH: Math.min(canvasH, Math.max(16, Math.round(canvasH * 0.03))),
+  };
+}
+
+function clampFloat(v, min, max) {
+  if (!Number.isFinite(v)) return min;
+  return Math.max(min, Math.min(max, v));
+}
+
 function normalizeZone(z, canvasW, canvasH) {
   const x = clampInt(z?.x, 0, Math.max(0, canvasW - 1), 0);
   const y = clampInt(z?.y, 0, Math.max(0, canvasH - 1), 0);
@@ -352,37 +460,129 @@ function normalizeZone(z, canvasW, canvasH) {
   return { x, y, w, h };
 }
 
-function renderPrivacyPreviewHtml(state) {
-  const { enabled, canvasW, canvasH, zones } = state;
-  const boxes = zones.map((z, idx) => {
+function rectOverlapArea(a, b) {
+  const ox = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const oy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  return ox * oy;
+}
+
+function pickSmartDefaultZone(state) {
+  const { canvasW, canvasH, zones } = state;
+  const { minW, minH } = minZoneSize(canvasW, canvasH);
+  const w = Math.min(canvasW, Math.max(minW, Math.round(canvasW * 0.22)));
+  const h = Math.min(canvasH, Math.max(minH, Math.round(canvasH * 0.20)));
+  const maxX = Math.max(0, canvasW - w);
+  const maxY = Math.max(0, canvasH - h);
+  const slots = [
+    [0.08, 0.10],
+    [0.68, 0.10],
+    [0.08, 0.68],
+    [0.68, 0.68],
+    [0.39, 0.10],
+    [0.39, 0.68],
+    [0.39, 0.40],
+    [0.20, 0.28],
+    [0.54, 0.36],
+  ];
+  let best = null;
+  let bestOverlap = Infinity;
+  for (const [fx, fy] of slots) {
+    const cand = {
+      x: clampInt(Math.round(canvasW * fx), 0, maxX, 0),
+      y: clampInt(Math.round(canvasH * fy), 0, maxY, 0),
+      w,
+      h,
+    };
+    let overlap = 0;
+    for (const z of zones) {
+      overlap += rectOverlapArea(cand, normalizeZone(z, canvasW, canvasH));
+    }
+    if (overlap === 0) return cand;
+    if (overlap < bestOverlap) {
+      bestOverlap = overlap;
+      best = cand;
+    }
+  }
+  const idx = zones.length;
+  return best || {
+    x: clampInt(Math.round(canvasW * 0.07) + idx * Math.round(canvasW * 0.12), 0, maxX, 0),
+    y: clampInt(Math.round(canvasH * 0.08) + idx * Math.round(canvasH * 0.10), 0, maxY, 0),
+    w,
+    h,
+  };
+}
+
+function applyBoxGeometry(boxEl, zone, canvasW, canvasH, idx) {
+  if (!boxEl) return;
+  const nz = normalizeZone(zone, canvasW, canvasH);
+  const visible = nz.w > 0 && nz.h > 0;
+  boxEl.hidden = !visible;
+  if (!visible) return;
+  boxEl.style.left = `${((nz.x / canvasW) * 100).toFixed(3)}%`;
+  boxEl.style.top = `${((nz.y / canvasH) * 100).toFixed(3)}%`;
+  boxEl.style.width = `${((nz.w / canvasW) * 100).toFixed(3)}%`;
+  boxEl.style.height = `${((nz.h / canvasH) * 100).toFixed(3)}%`;
+  boxEl.setAttribute('aria-label', `Vùng che #${idx + 1}: X=${nz.x}, Y=${nz.y}, ${nz.w}×${nz.h}`);
+}
+
+function renderPrivacyOverlayHtml(state) {
+  const { canvasW, canvasH, zones, maxZones } = state;
+  const boxes = zones.map((z, i) => {
     const nz = normalizeZone(z, canvasW, canvasH);
-    if (nz.w <= 0 || nz.h <= 0) return '';
-    const left = ((nz.x / canvasW) * 100).toFixed(2);
-    const top = ((nz.y / canvasH) * 100).toFixed(2);
-    const width = ((nz.w / canvasW) * 100).toFixed(2);
-    const height = ((nz.h / canvasH) * 100).toFixed(2);
-    return `<div style="position:absolute;left:${left}%;top:${top}%;width:${width}%;height:${height}%;background:${enabled ? 'rgba(56,189,248,0.34)' : 'rgba(148,163,184,0.22)'};border:1px solid ${enabled ? 'var(--accent)' : 'var(--muted)'};display:flex;align-items:center;justify-content:center;font-size:0.72rem;font-weight:700;color:var(--text);pointer-events:none;box-sizing:border-box">${idx + 1}</div>`;
+    const hiddenAttr = (nz.w <= 0 || nz.h <= 0) ? ' hidden' : '';
+    const left = ((nz.x / canvasW) * 100).toFixed(3);
+    const top = ((nz.y / canvasH) * 100).toFixed(3);
+    const width = ((nz.w / canvasW) * 100).toFixed(3);
+    const height = ((nz.h / canvasH) * 100).toFixed(3);
+    return `
+      <div class="pm-box" data-zone-idx="${i}" data-testid="hik-pm-box-${i}" style="left:${left}%;top:${top}%;width:${width}%;height:${height}%" aria-label="Vùng che #${i + 1}: X=${nz.x}, Y=${nz.y}, ${nz.w}×${nz.h}"${hiddenAttr}>
+        <div class="pm-box-bar">
+          <span class="pm-box-label">#${i + 1}</span>
+          <button type="button" class="pm-box-del" data-pm-del="${i}" data-testid="hik-pm-box-del-${i}" title="Xóa vùng ${i + 1}" aria-label="Xóa vùng ${i + 1}">✕</button>
+        </div>
+        <span class="pm-handle pm-handle-nw" data-handle="nw" data-testid="hik-pm-handle-${i}-nw" aria-label="Chỉnh góc trên trái vùng ${i + 1}"></span>
+        <span class="pm-handle pm-handle-ne" data-handle="ne" data-testid="hik-pm-handle-${i}-ne" aria-label="Chỉnh góc trên phải vùng ${i + 1}"></span>
+        <span class="pm-handle pm-handle-sw" data-handle="sw" data-testid="hik-pm-handle-${i}-sw" aria-label="Chỉnh góc dưới trái vùng ${i + 1}"></span>
+        <span class="pm-handle pm-handle-se" data-handle="se" data-testid="hik-pm-handle-${i}-se" aria-label="Chỉnh góc dưới phải vùng ${i + 1}"></span>
+      </div>`;
   }).join('');
-  return `
-    <div id="ce-pm-preview" style="position:relative;width:100%;max-width:260px;aspect-ratio:${canvasW}/${canvasH};border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--log-bg,var(--surface-2));overflow:hidden">
-      ${boxes || '<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:0.75rem;color:var(--muted)">Chưa có vùng che</div>'}
-      <span style="position:absolute;right:4px;bottom:2px;font-size:0.65rem;font-family:var(--font-mono);color:var(--muted)">${canvasW}×${canvasH}</span>
-    </div>
-  `;
+
+  const emptyHint = zones.length
+    ? ''
+    : `<div class="pm-empty-hint" aria-hidden="true">Kéo trên ảnh để vẽ vùng che (tối đa ${maxZones} vùng)</div>`;
+
+  return `${boxes}${emptyHint}<div class="pm-draft-box" id="ce-pm-draft" data-testid="hik-pm-draft" hidden></div>`;
+}
+
+function renderPrivacyTableRowsHtml(state) {
+  const { canvasW, canvasH, zones, maxZones } = state;
+  if (!zones.length) {
+    return `<tr><td colspan="6" class="empty-hint">Chưa có vùng che riêng tư. Kéo trực tiếp trên ảnh hoặc bấm "+ Thêm vùng" để tạo (tối đa ${maxZones} vùng).</td></tr>`;
+  }
+  return zones.map((z, i) => `
+    <tr data-pm-row="${i}">
+      <td class="mono"><b>#${i + 1}</b></td>
+      <td><input type="number" class="pm-coord pm-x" data-pm-idx="${i}" data-pm-field="x" min="0" max="${canvasW}" value="${z.x}" aria-label="Vùng ${i + 1} X"></td>
+      <td><input type="number" class="pm-coord pm-y" data-pm-idx="${i}" data-pm-field="y" min="0" max="${canvasH}" value="${z.y}" aria-label="Vùng ${i + 1} Y"></td>
+      <td><input type="number" class="pm-coord pm-w" data-pm-idx="${i}" data-pm-field="w" min="0" max="${canvasW}" value="${z.w}" aria-label="Vùng ${i + 1} Rộng"></td>
+      <td><input type="number" class="pm-coord pm-h" data-pm-idx="${i}" data-pm-field="h" min="0" max="${canvasH}" value="${z.h}" aria-label="Vùng ${i + 1} Cao"></td>
+      <td><button type="button" class="btn btn-xs btn-ghost pm-del" data-pm-del="${i}" title="Xóa vùng ${i + 1}" aria-label="Xóa vùng ${i + 1}">✕</button></td>
+    </tr>`).join('');
 }
 
 function renderPrivacyMask(tile, pm) {
   const wrap = ensurePrivacyWrap();
   if (!wrap) return;
+  detachPrivacyDrag();
   if (pm && pm.supported === false) {
     privacyState = null;
     wrap.innerHTML = '';
     return;
   }
 
-  const canvasW = clampInt(pm?.canvasW, 64, 8192, 704);
-  const canvasH = clampInt(pm?.canvasH, 64, 8192, 576);
-  const maxZones = clampInt(pm?.maxZones, 1, 8, 4);
+  const canvasW = clampInt(pm?.canvasW, 64, 65535, 704);
+  const canvasH = clampInt(pm?.canvasH, 64, 65535, 576);
+  const maxZones = clampInt(pm?.maxZones, 1, 16, 4);
   const rawZones = Array.isArray(pm?.zones) ? pm.zones : [];
   privacyState = {
     enabled: !!pm?.enabled,
@@ -392,104 +592,515 @@ function renderPrivacyMask(tile, pm) {
     zones: rawZones.slice(0, maxZones).map(z => normalizeZone(z, canvasW, canvasH)),
   };
 
-  const renderInner = () => {
-    const st = privacyState;
-    const rows = st.zones.length
-      ? st.zones.map((z, i) => `
-          <tr data-pm-row="${i}">
-            <td class="mono"><b>#${i + 1}</b></td>
-            <td><input type="number" class="pm-coord" data-pm-idx="${i}" data-pm-field="x" min="0" max="${st.canvasW}" value="${z.x}" aria-label="Vùng ${i + 1} X"></td>
-            <td><input type="number" class="pm-coord" data-pm-idx="${i}" data-pm-field="y" min="0" max="${st.canvasH}" value="${z.y}" aria-label="Vùng ${i + 1} Y"></td>
-            <td><input type="number" class="pm-coord" data-pm-idx="${i}" data-pm-field="w" min="0" max="${st.canvasW}" value="${z.w}" aria-label="Vùng ${i + 1} Rộng"></td>
-            <td><input type="number" class="pm-coord" data-pm-idx="${i}" data-pm-field="h" min="0" max="${st.canvasH}" value="${z.h}" aria-label="Vùng ${i + 1} Cao"></td>
-            <td><button type="button" class="btn btn-xs btn-ghost" data-pm-del="${i}" title="Xóa vùng ${i + 1}">✕</button></td>
-          </tr>`).join('')
-      : `<tr><td colspan="6" class="empty-hint">Chưa có vùng che riêng tư. Bấm "+ Thêm vùng" để tạo (tối đa ${st.maxZones} vùng).</td></tr>`;
+  const st = privacyState;
+  const seedDims = resolvePrivacySeedDims(tile, pm, canvasW, canvasH);
+  const seedAspect = `${seedDims.w} / ${seedDims.h}`;
+  const initialRatioText = seedDims.exact
+    ? formatPrivacyRatioBadge(seedDims.w, seedDims.h)
+    : formatAspectRatioLabel(seedDims.w, seedDims.h);
+  let bgHidden = !!(
+    privacyBgPrefs &&
+    privacyBgPrefs.camId === tile.camId &&
+    privacyBgPrefs.channel === tile.channel &&
+    privacyBgPrefs.hidden
+  );
 
-    wrap.innerHTML = `
-      <section class="pf-group" data-testid="hik-privacy-mask">
-        <header class="pf-group-head">
-          <h4 class="pf-group-title">Che vùng riêng tư (Privacy Mask)</h4>
-          <span class="pf-group-badge">${st.zones.length}/${st.maxZones} vùng · ${st.canvasW}×${st.canvasH}</span>
-        </header>
-        <div class="pf-group-body">
-          <div class="pf-row pf-row-wide">
-            <label class="pf-toggle-row" for="ce-pm-enable">
-              <input type="checkbox" id="ce-pm-enable" data-testid="hik-pm-enable" ${st.enabled ? 'checked' : ''}>
-              <span class="pf-toggle-label">Bật che vùng riêng tư trên hình</span>
-            </label>
-          </div>
-          <div class="pf-row pf-row-wide" style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start">
-            <div style="flex:1 1 320px;min-width:0">
-              <div class="table-wrap">
-                <table class="mini-table privacy-mask-table">
-                  <thead>
-                    <tr><th>Vùng</th><th>X</th><th>Y</th><th>Rộng (W)</th><th>Cao (H)</th><th></th></tr>
-                  </thead>
-                  <tbody>${rows}</tbody>
-                </table>
-              </div>
-              <div class="row section-gap" style="align-items:center;gap:8px;flex-wrap:wrap">
-                <button type="button" class="btn btn-secondary btn-sm" id="ce-pm-add" data-testid="hik-pm-add" ${st.zones.length >= st.maxZones ? 'disabled' : ''}>+ Thêm vùng</button>
-                <span class="muted" style="font-size:0.78rem">Hệ tọa độ chuẩn <code>${st.canvasW}×${st.canvasH}</code> (X+W ≤ ${st.canvasW}, Y+H ≤ ${st.canvasH}).</span>
+  wrap.innerHTML = `
+    <section class="pf-group" data-testid="hik-privacy-mask">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Che vùng riêng tư (Privacy Mask)</h4>
+        <div class="pm-head-badges">
+          <span class="badge ${st.enabled ? 'ok' : ''}" id="ce-pm-status-badge">${st.enabled ? 'Đang BẬT' : 'Đang TẮT'}</span>
+          <span class="pf-group-badge" id="ce-pm-count-badge">${st.zones.length}/${st.maxZones} vùng · ${st.canvasW}×${st.canvasH}</span>
+        </div>
+      </header>
+      <div class="pf-group-body">
+        <div class="pf-row pf-row-wide">
+          <label class="pf-toggle-row" for="ce-pm-enable">
+            <input type="checkbox" id="ce-pm-enable" data-testid="hik-pm-enable" ${st.enabled ? 'checked' : ''}>
+            <span class="pf-toggle-label">Bật che vùng riêng tư trên hình</span>
+          </label>
+        </div>
+
+        <div class="pf-row pf-row-wide pm-editor-stack">
+          <div class="pm-stage-block">
+            <div class="ai-section-head pm-stage-head">
+              <span class="pm-stage-title">Bố cục vùng che trực quan</span>
+              <div class="pm-stage-badges">
+                <span class="badge pm-ratio-badge" id="ce-pm-ratio" data-testid="hik-pm-ratio">${escapeHtml(initialRatioText)}</span>
               </div>
             </div>
-            <div style="flex:0 1 260px;min-width:180px">
-              <div class="muted" style="font-size:0.75rem;margin-bottom:4px">Xem trước bố cục vùng che</div>
-              <div id="ce-pm-preview-host">${renderPrivacyPreviewHtml(st)}</div>
+            <div class="row pm-toolbar">
+              <button type="button" class="btn btn-secondary btn-sm" id="ce-pm-add" data-testid="hik-pm-add" ${st.zones.length >= st.maxZones ? 'disabled' : ''}>+ Thêm vùng</button>
+              <span class="pm-toolbar-sep" aria-hidden="true"></span>
+              <button type="button" class="btn btn-sm btn-ghost" id="ce-pm-snap-refresh" data-testid="hik-pm-snap-refresh">Chụp lại ảnh nền</button>
+              <button type="button" class="btn btn-sm btn-ghost${bgHidden ? '' : ' is-active'}" id="ce-pm-bg-toggle" data-testid="hik-pm-bg-toggle" aria-pressed="${bgHidden ? 'false' : 'true'}" title="${bgHidden ? 'Hiện lại ảnh nền camera' : 'Ẩn ảnh nền để xem khung thuần'}">Ảnh nền</button>
+            </div>
+            <p class="pm-stage-instructions">Kéo thả để di chuyển · Kéo 4 góc để chỉnh kích thước · Kéo trên vùng trống để vẽ thêm vùng che</p>
+            <div class="pm-stage-wrap" id="ce-pm-preview-host">
+              <div class="pm-stage is-bg-loading${bgHidden ? ' is-bg-hidden' : ''}${st.enabled ? '' : ' is-mask-disabled'}" id="ce-pm-preview" data-testid="hik-pm-preview" style="aspect-ratio:${seedAspect}">
+                <img class="pm-stage-bg" id="ce-pm-bg" data-testid="hik-pm-bg" alt="Ảnh nền camera để căn vùng che riêng tư" draggable="false">
+                <div class="pm-overlay${st.zones.length >= st.maxZones ? ' is-max-zones' : ''}" id="ce-pm-overlay" data-testid="hik-pm-overlay">
+                  ${renderPrivacyOverlayHtml(st)}
+                </div>
+                <span class="pm-loading-pill" aria-hidden="true">Đang chụp ảnh nền…</span>
+              </div>
+              <div class="pm-bg-hint" id="ce-pm-bg-hint" data-testid="hik-pm-bg-hint" role="status" aria-live="polite"></div>
             </div>
           </div>
-          <div class="pf-row pf-row-wide">
-            <div class="msg" id="ce-pm-msg"></div>
-            <div class="row" style="margin-top:8px">
-              <button type="button" class="btn btn-primary btn-sm" id="ce-pm-save" data-testid="detail-save-privacy-mask">Lưu che vùng riêng tư</button>
+
+          <div class="pm-table-block">
+            <div class="table-wrap pm-table-wrap">
+              <table class="mini-table privacy-mask-table">
+                <thead>
+                  <tr><th>Vùng</th><th>X</th><th>Y</th><th>Rộng (W)</th><th>Cao (H)</th><th></th></tr>
+                </thead>
+                <tbody id="ce-pm-tbody">${renderPrivacyTableRowsHtml(st)}</tbody>
+              </table>
             </div>
+            <p class="muted pm-coord-note">Hệ tọa độ chuẩn <code>${st.canvasW}×${st.canvasH}</code> (X+W ≤ ${st.canvasW}, Y+H ≤ ${st.canvasH}).</p>
           </div>
         </div>
-      </section>
-    `;
 
-    $('ce-pm-enable')?.addEventListener('change', ev => {
-      privacyState.enabled = ev.currentTarget.checked;
-      const host = $('ce-pm-preview-host');
-      if (host) host.innerHTML = renderPrivacyPreviewHtml(privacyState);
-    });
+        <div class="pf-row pf-row-wide">
+          <div class="msg" id="ce-pm-msg"></div>
+          <div class="row" style="margin-top:8px">
+            <button type="button" class="btn btn-primary btn-sm" id="ce-pm-save" data-testid="detail-save-privacy-mask">Lưu che vùng riêng tư</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
 
-    wrap.querySelectorAll('.pm-coord').forEach(inp => {
-      inp.addEventListener('input', () => {
-        const idx = parseInt(inp.dataset.pmIdx, 10);
-        const field = inp.dataset.pmField;
-        if (!privacyState.zones[idx]) return;
-        const maxVal = (field === 'x' || field === 'w') ? privacyState.canvasW : privacyState.canvasH;
-        privacyState.zones[idx][field] = clampInt(inp.value, 0, maxVal, 0);
-        const host = $('ce-pm-preview-host');
-        if (host) host.innerHTML = renderPrivacyPreviewHtml(privacyState);
-      });
-    });
+  const stageEl = $('ce-pm-preview');
+  const bgImg = $('ce-pm-bg');
+  const overlayEl = $('ce-pm-overlay');
+  const tbodyEl = $('ce-pm-tbody');
+  const ratioEl = $('ce-pm-ratio');
+  const bgHintEl = $('ce-pm-bg-hint');
+  const countBadgeEl = $('ce-pm-count-badge');
+  const statusBadgeEl = $('ce-pm-status-badge');
+  const addBtn = $('ce-pm-add');
+  const refreshBtn = $('ce-pm-snap-refresh');
+  const bgToggleBtn = $('ce-pm-bg-toggle');
 
-    wrap.querySelectorAll('[data-pm-del]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const idx = parseInt(btn.dataset.pmDel, 10);
-        privacyState.zones.splice(idx, 1);
-        renderInner();
-      });
-    });
+  let activeSnapGen = 0;
 
-    $('ce-pm-add')?.addEventListener('click', () => {
-      if (privacyState.zones.length >= privacyState.maxZones) return;
-      const idx = privacyState.zones.length;
-      const w = Math.max(64, Math.round(privacyState.canvasW * 0.22));
-      const h = Math.max(48, Math.round(privacyState.canvasH * 0.2));
-      const x = Math.min(privacyState.canvasW - w, Math.round(privacyState.canvasW * 0.07) + idx * Math.round(privacyState.canvasW * 0.14));
-      const y = Math.min(privacyState.canvasH - h, Math.round(privacyState.canvasH * 0.08) + idx * Math.round(privacyState.canvasH * 0.12));
-      privacyState.zones.push({ x: Math.max(0, x), y: Math.max(0, y), w, h });
-      renderInner();
-    });
-
-    $('ce-pm-save')?.addEventListener('click', () => onSavePrivacyMask(tile));
+  const syncMetaControls = () => {
+    if (countBadgeEl) {
+      countBadgeEl.textContent = `${st.zones.length}/${st.maxZones} vùng · ${st.canvasW}×${st.canvasH}`;
+    }
+    if (addBtn) {
+      addBtn.disabled = st.zones.length >= st.maxZones;
+    }
+    if (overlayEl) {
+      overlayEl.classList.toggle('is-max-zones', st.zones.length >= st.maxZones);
+    }
   };
 
-  renderInner();
+  const syncZonesUI = () => {
+    if (overlayEl) overlayEl.innerHTML = renderPrivacyOverlayHtml(st);
+    if (tbodyEl) tbodyEl.innerHTML = renderPrivacyTableRowsHtml(st);
+    syncMetaControls();
+  };
+
+  const syncRowInputs = (idx, zone) => {
+    const row = tbodyEl?.querySelector(`tr[data-pm-row="${idx}"]`);
+    if (!row) return;
+    const pairs = [
+      ['.pm-x', zone.x],
+      ['.pm-y', zone.y],
+      ['.pm-w', zone.w],
+      ['.pm-h', zone.h],
+    ];
+    for (const [sel, val] of pairs) {
+      const inp = row.querySelector(sel);
+      if (inp && String(inp.value) !== String(val)) {
+        inp.value = String(val);
+      }
+    }
+  };
+
+  const setActiveRowHighlight = idx => {
+    tbodyEl?.querySelectorAll('tr.is-active-row').forEach(tr => tr.classList.remove('is-active-row'));
+    if (idx != null && idx >= 0) {
+      tbodyEl?.querySelector(`tr[data-pm-row="${idx}"]`)?.classList.add('is-active-row');
+    }
+  };
+
+  const deleteZone = idx => {
+    if (!Number.isFinite(idx) || idx < 0 || idx >= st.zones.length) return;
+    st.zones.splice(idx, 1);
+    syncZonesUI();
+  };
+
+  const onBgLoad = () => {
+    if (activeSnapGen !== privacySnapGen || !ctx || ctx.tile !== tile || !stageEl?.isConnected) return;
+    stageEl.classList.remove('is-bg-loading', 'is-bg-error');
+    if (refreshBtn && refreshBtn.isConnected) setBusy(refreshBtn, false);
+    const nw = bgImg?.naturalWidth || 0;
+    const nh = bgImg?.naturalHeight || 0;
+    if (nw > 0 && nh > 0) {
+      stageEl.style.aspectRatio = `${nw} / ${nh}`;
+      stageEl.classList.add('has-bg');
+      privacyBgPrefs = {
+        camId: tile.camId,
+        channel: tile.channel,
+        hidden: bgHidden,
+        naturalWidth: nw,
+        naturalHeight: nh,
+      };
+      if (ratioEl) ratioEl.textContent = formatPrivacyRatioBadge(nw, nh);
+      if (bgHintEl) bgHintEl.textContent = '';
+    } else {
+      stageEl.classList.remove('has-bg');
+      stageEl.classList.add('is-bg-error');
+      if (bgHintEl) bgHintEl.textContent = 'Chưa tải được ảnh nền — vẫn có thể kéo thả và chỉnh vùng che bình thường';
+    }
+  };
+
+  const onBgError = () => {
+    if (activeSnapGen !== privacySnapGen || !ctx || ctx.tile !== tile || !stageEl?.isConnected) return;
+    stageEl.classList.remove('is-bg-loading', 'has-bg');
+    stageEl.classList.add('is-bg-error');
+    if (refreshBtn && refreshBtn.isConnected) setBusy(refreshBtn, false);
+    if (bgHintEl) bgHintEl.textContent = 'Chưa tải được ảnh nền — vẫn có thể kéo thả và chỉnh vùng che bình thường';
+  };
+
+  const loadPrivacySnapshot = (forceRefresh = false) => {
+    if (!bgImg || !stageEl || !stageEl.isConnected) return;
+    activeSnapGen = ++privacySnapGen;
+    stageEl.classList.add('is-bg-loading');
+    stageEl.classList.remove('is-bg-error');
+    if (bgHintEl) bgHintEl.textContent = '';
+    if (forceRefresh && refreshBtn) {
+      setBusy(refreshBtn, true, 'Đang chụp...');
+    }
+    const ts = nextPrivacySnapTs();
+    const params = {
+      id: tile.camId,
+      channel: tile.channel,
+      stream: tile.stream ?? 0,
+      timeoutSeconds: store.timeoutSec(),
+      _t: ts,
+    };
+    if (forceRefresh) params._r = ts;
+    bgImg.src = buildApiUrl('api/snapshot', params);
+  };
+
+  bgImg?.addEventListener('load', onBgLoad);
+  bgImg?.addEventListener('error', onBgError);
+
+  /* ---------- Interactive Pointer Drag / Resize / Draw-to-Create ---------- */
+  let drag = null;
+
+  const endDrag = (commit, ev) => {
+    if (!drag) return;
+    const cur = drag;
+    drag = null;
+
+    if (cur.pointerId !== undefined) {
+      try { overlayEl?.releasePointerCapture?.(cur.pointerId); } catch (_) { /* noop */ }
+    }
+    overlayEl?.classList.remove('is-interacting', 'is-moving', 'is-resizing', 'is-drawing');
+    if (cur.boxEl) cur.boxEl.classList.remove('is-dragging');
+    setActiveRowHighlight(-1);
+
+    if (cur.mode === 'draw') {
+      const draftEl = $('ce-pm-draft');
+      if (draftEl) {
+        draftEl.hidden = true;
+        draftEl.classList.remove('is-too-small');
+      }
+      if (commit && cur.draft && st.zones.length < st.maxZones) {
+        const { minW, minH } = minZoneSize(st.canvasW, st.canvasH);
+        if (cur.draft.w >= minW && cur.draft.h >= minH) {
+          st.zones.push(normalizeZone(cur.draft, st.canvasW, st.canvasH));
+          syncZonesUI();
+        }
+      }
+    } else if (cur.mode === 'move' || cur.mode === 'resize') {
+      if (ev && !commit && cur.orig && st.zones[cur.idx]) {
+        st.zones[cur.idx] = { ...cur.orig };
+        applyBoxGeometry(cur.boxEl, cur.orig, st.canvasW, st.canvasH, cur.idx);
+        syncRowInputs(cur.idx, cur.orig);
+      }
+    }
+  };
+
+  const onOverlayPointerDown = ev => {
+    if (!overlayEl || !ctx || ctx.tile !== tile || !stageEl?.isConnected) return;
+    if (drag) return;
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    if (ev.target.closest('.pm-box-del')) return;
+
+    const rect = overlayEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const handleEl = ev.target.closest('.pm-handle');
+    const boxEl = ev.target.closest('.pm-box');
+
+    if (handleEl && boxEl && overlayEl.contains(boxEl)) {
+      const idx = parseInt(boxEl.dataset.zoneIdx, 10);
+      if (!Number.isFinite(idx) || !st.zones[idx]) return;
+      ev.preventDefault();
+      const orig = normalizeZone(st.zones[idx], st.canvasW, st.canvasH);
+      st.zones[idx] = { ...orig };
+      drag = {
+        mode: 'resize',
+        handle: handleEl.dataset.handle || 'se',
+        idx,
+        boxEl,
+        orig,
+        rect,
+        startClientX: ev.clientX,
+        startClientY: ev.clientY,
+        pointerId: ev.pointerId,
+      };
+      boxEl.classList.add('is-dragging');
+      overlayEl.classList.add('is-interacting', 'is-resizing');
+      setActiveRowHighlight(idx);
+      try { overlayEl.setPointerCapture?.(ev.pointerId); } catch (_) { /* synthetic events */ }
+      return;
+    }
+
+    if (boxEl && overlayEl.contains(boxEl)) {
+      const idx = parseInt(boxEl.dataset.zoneIdx, 10);
+      if (!Number.isFinite(idx) || !st.zones[idx]) return;
+      ev.preventDefault();
+      const orig = normalizeZone(st.zones[idx], st.canvasW, st.canvasH);
+      st.zones[idx] = { ...orig };
+      drag = {
+        mode: 'move',
+        idx,
+        boxEl,
+        orig,
+        rect,
+        startClientX: ev.clientX,
+        startClientY: ev.clientY,
+        pointerId: ev.pointerId,
+      };
+      boxEl.classList.add('is-dragging');
+      overlayEl.classList.add('is-interacting', 'is-moving');
+      setActiveRowHighlight(idx);
+      try { overlayEl.setPointerCapture?.(ev.pointerId); } catch (_) { /* synthetic events */ }
+      return;
+    }
+
+    // Empty stage background -> draw-to-create a new zone if capacity permits
+    if (st.zones.length >= st.maxZones) return;
+    ev.preventDefault();
+    const startX = clampFloat(((ev.clientX - rect.left) / rect.width) * st.canvasW, 0, st.canvasW);
+    const startY = clampFloat(((ev.clientY - rect.top) / rect.height) * st.canvasH, 0, st.canvasH);
+    drag = {
+      mode: 'draw',
+      startX,
+      startY,
+      draft: null,
+      pointerId: ev.pointerId,
+    };
+    overlayEl.classList.add('is-interacting', 'is-drawing');
+    try { overlayEl.setPointerCapture?.(ev.pointerId); } catch (_) { /* synthetic events */ }
+  };
+
+  const onWindowPointerMove = ev => {
+    if (!drag) return;
+    if (!ctx || ctx.tile !== tile || !stageEl?.isConnected) {
+      endDrag(false);
+      return;
+    }
+    if (drag.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== drag.pointerId) return;
+
+    if (drag.mode === 'move') {
+      const dx = ((ev.clientX - drag.startClientX) / drag.rect.width) * st.canvasW;
+      const dy = ((ev.clientY - drag.startClientY) / drag.rect.height) * st.canvasH;
+      const nx = clampInt(Math.round(drag.orig.x + dx), 0, Math.max(0, st.canvasW - drag.orig.w), drag.orig.x);
+      const ny = clampInt(Math.round(drag.orig.y + dy), 0, Math.max(0, st.canvasH - drag.orig.h), drag.orig.y);
+      const next = { x: nx, y: ny, w: drag.orig.w, h: drag.orig.h };
+      st.zones[drag.idx] = next;
+      applyBoxGeometry(drag.boxEl, next, st.canvasW, st.canvasH, drag.idx);
+      syncRowInputs(drag.idx, next);
+      return;
+    }
+
+    if (drag.mode === 'resize') {
+      const dx = ((ev.clientX - drag.startClientX) / drag.rect.width) * st.canvasW;
+      const dy = ((ev.clientY - drag.startClientY) / drag.rect.height) * st.canvasH;
+      const origLeft = drag.orig.x;
+      const origTop = drag.orig.y;
+      const origRight = drag.orig.x + drag.orig.w;
+      const origBottom = drag.orig.y + drag.orig.h;
+      const { minW, minH } = minZoneSize(st.canvasW, st.canvasH);
+
+      let left = origLeft;
+      let top = origTop;
+      let right = origRight;
+      let bottom = origBottom;
+
+      if (drag.handle.includes('w')) {
+        left = clampInt(Math.round(origLeft + dx), 0, Math.max(0, origRight - minW), origLeft);
+      }
+      if (drag.handle.includes('e')) {
+        right = clampInt(Math.round(origRight + dx), Math.min(st.canvasW, origLeft + minW), st.canvasW, origRight);
+      }
+      if (drag.handle.includes('n')) {
+        top = clampInt(Math.round(origTop + dy), 0, Math.max(0, origBottom - minH), origTop);
+      }
+      if (drag.handle.includes('s')) {
+        bottom = clampInt(Math.round(origBottom + dy), Math.min(st.canvasH, origTop + minH), st.canvasH, origBottom);
+      }
+
+      const next = {
+        x: left,
+        y: top,
+        w: Math.max(1, right - left),
+        h: Math.max(1, bottom - top),
+      };
+      st.zones[drag.idx] = next;
+      applyBoxGeometry(drag.boxEl, next, st.canvasW, st.canvasH, drag.idx);
+      syncRowInputs(drag.idx, next);
+      return;
+    }
+
+    if (drag.mode === 'draw') {
+      const rect = overlayEl?.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
+      const curX = clampFloat(((ev.clientX - rect.left) / rect.width) * st.canvasW, 0, st.canvasW);
+      const curY = clampFloat(((ev.clientY - rect.top) / rect.height) * st.canvasH, 0, st.canvasH);
+      const x1 = clampInt(Math.round(Math.min(drag.startX, curX)), 0, Math.max(0, st.canvasW - 1), 0);
+      const y1 = clampInt(Math.round(Math.min(drag.startY, curY)), 0, Math.max(0, st.canvasH - 1), 0);
+      const x2 = clampInt(Math.round(Math.max(drag.startX, curX)), 0, st.canvasW, x1);
+      const y2 = clampInt(Math.round(Math.max(drag.startY, curY)), 0, st.canvasH, y1);
+      const w = Math.min(st.canvasW - x1, Math.max(0, x2 - x1));
+      const h = Math.min(st.canvasH - y1, Math.max(0, y2 - y1));
+      drag.draft = { x: x1, y: y1, w, h };
+
+      const draftEl = $('ce-pm-draft');
+      if (draftEl) {
+        const { minW, minH } = minZoneSize(st.canvasW, st.canvasH);
+        const ready = w >= minW && h >= minH;
+        draftEl.hidden = (w <= 0 || h <= 0);
+        draftEl.classList.toggle('is-too-small', !ready);
+        draftEl.style.left = `${((x1 / st.canvasW) * 100).toFixed(3)}%`;
+        draftEl.style.top = `${((y1 / st.canvasH) * 100).toFixed(3)}%`;
+        draftEl.style.width = `${((w / st.canvasW) * 100).toFixed(3)}%`;
+        draftEl.style.height = `${((h / st.canvasH) * 100).toFixed(3)}%`;
+        draftEl.textContent = ready ? `+#${st.zones.length + 1}` : '';
+      }
+    }
+  };
+
+  const onWindowPointerUp = ev => {
+    if (!drag) return;
+    if (drag.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== drag.pointerId) return;
+    endDrag(true, ev);
+  };
+
+  const onWindowPointerCancel = ev => {
+    if (!drag) return;
+    if (drag.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== drag.pointerId) return;
+    endDrag(false, ev);
+  };
+
+  overlayEl?.addEventListener('pointerdown', onOverlayPointerDown);
+  overlayEl?.addEventListener('click', ev => {
+    const delBtn = ev.target.closest('.pm-box-del');
+    if (!delBtn || !overlayEl.contains(delBtn)) return;
+    ev.stopPropagation();
+    deleteZone(parseInt(delBtn.dataset.pmDel, 10));
+  });
+  window.addEventListener('pointermove', onWindowPointerMove);
+  window.addEventListener('pointerup', onWindowPointerUp);
+  window.addEventListener('pointercancel', onWindowPointerCancel);
+
+  cleanupPrivacyDrag = () => {
+    privacySnapGen++;
+    endDrag(false);
+    overlayEl?.removeEventListener('pointerdown', onOverlayPointerDown);
+    window.removeEventListener('pointermove', onWindowPointerMove);
+    window.removeEventListener('pointerup', onWindowPointerUp);
+    window.removeEventListener('pointercancel', onWindowPointerCancel);
+    bgImg?.removeEventListener('load', onBgLoad);
+    bgImg?.removeEventListener('error', onBgError);
+  };
+
+  /* ---------- Controls & 2-Way Table Sync (Zero Snapshot Refetch) ---------- */
+  $('ce-pm-enable')?.addEventListener('change', ev => {
+    st.enabled = ev.currentTarget.checked;
+    stageEl?.classList.toggle('is-mask-disabled', !st.enabled);
+    if (statusBadgeEl) {
+      statusBadgeEl.textContent = st.enabled ? 'Đang BẬT' : 'Đang TẮT';
+      statusBadgeEl.className = 'badge' + (st.enabled ? ' ok' : '');
+    }
+  });
+
+  tbodyEl?.addEventListener('input', ev => {
+    const inp = ev.target.closest('.pm-coord');
+    if (!inp) return;
+    const idx = parseInt(inp.dataset.pmIdx, 10);
+    const field = inp.dataset.pmField;
+    if (!Number.isFinite(idx) || !st.zones[idx] || !field) return;
+    const maxVal = (field === 'x' || field === 'w') ? st.canvasW : st.canvasH;
+    st.zones[idx][field] = clampInt(inp.value, 0, maxVal, 0);
+    const boxEl = overlayEl?.querySelector(`.pm-box[data-zone-idx="${idx}"]`);
+    applyBoxGeometry(boxEl, st.zones[idx], st.canvasW, st.canvasH, idx);
+  });
+
+  tbodyEl?.addEventListener('change', ev => {
+    const inp = ev.target.closest('.pm-coord');
+    if (!inp) return;
+    const idx = parseInt(inp.dataset.pmIdx, 10);
+    if (!Number.isFinite(idx) || !st.zones[idx]) return;
+    st.zones[idx] = normalizeZone(st.zones[idx], st.canvasW, st.canvasH);
+    syncRowInputs(idx, st.zones[idx]);
+    const boxEl = overlayEl?.querySelector(`.pm-box[data-zone-idx="${idx}"]`);
+    applyBoxGeometry(boxEl, st.zones[idx], st.canvasW, st.canvasH, idx);
+  });
+
+  tbodyEl?.addEventListener('focusin', ev => {
+    const row = ev.target.closest('tr[data-pm-row]');
+    if (!row) return;
+    const idx = parseInt(row.dataset.pmRow, 10);
+    overlayEl?.querySelectorAll('.pm-box.is-focused').forEach(b => b.classList.remove('is-focused'));
+    overlayEl?.querySelector(`.pm-box[data-zone-idx="${idx}"]`)?.classList.add('is-focused');
+  });
+
+  tbodyEl?.addEventListener('focusout', () => {
+    overlayEl?.querySelectorAll('.pm-box.is-focused').forEach(b => b.classList.remove('is-focused'));
+  });
+
+  tbodyEl?.addEventListener('click', ev => {
+    const delBtn = ev.target.closest('[data-pm-del]');
+    if (!delBtn || !tbodyEl.contains(delBtn)) return;
+    deleteZone(parseInt(delBtn.dataset.pmDel, 10));
+  });
+
+  addBtn?.addEventListener('click', () => {
+    if (st.zones.length >= st.maxZones) return;
+    st.zones.push(pickSmartDefaultZone(st));
+    syncZonesUI();
+  });
+
+  refreshBtn?.addEventListener('click', () => loadPrivacySnapshot(true));
+
+  bgToggleBtn?.addEventListener('click', () => {
+    bgHidden = !bgHidden;
+    stageEl?.classList.toggle('is-bg-hidden', bgHidden);
+    bgToggleBtn.setAttribute('aria-pressed', bgHidden ? 'false' : 'true');
+    bgToggleBtn.classList.toggle('is-active', !bgHidden);
+    bgToggleBtn.title = bgHidden ? 'Hiện lại ảnh nền camera' : 'Ẩn ảnh nền để xem khung thuần';
+    privacyBgPrefs = {
+      camId: tile.camId,
+      channel: tile.channel,
+      hidden: bgHidden,
+      naturalWidth: privacyBgPrefs?.camId === tile.camId && privacyBgPrefs?.channel === tile.channel ? privacyBgPrefs.naturalWidth : 0,
+      naturalHeight: privacyBgPrefs?.camId === tile.camId && privacyBgPrefs?.channel === tile.channel ? privacyBgPrefs.naturalHeight : 0,
+    };
+  });
+
+  $('ce-pm-save')?.addEventListener('click', () => onSavePrivacyMask(tile));
+
+  loadPrivacySnapshot(false);
 }
 
 async function onSavePrivacyMask(tile) {
@@ -559,9 +1170,11 @@ async function loadLegacyOsd(tile) {
 }
 
 export function reset() {
+  detachPrivacyDrag();
   fullOsdMode = false;
   fullOsdState = null;
   privacyState = null;
+  privacyBgPrefs = null;
   osdCoordMaxX = 704;
   osdCoordMaxY = 576;
   setMsg('');

@@ -3,7 +3,7 @@ id: ten-kenh-osd
 title: "Tên kênh, OSD, Watermark & Che vùng riêng tư"
 section: cameras
 order: 40
-keywords: [tên kênh, đổi tên kênh, OSD, chữ trên hình, overlay, ngày giờ, định dạng ngày, dòng chữ, hiện chữ, sửa tên, chỉnh OSD, tên camera trên hình, watermark, watermark chống giả mạo, tắt logo ezviz, logo, che vùng riêng tư, privacy mask, dahua, kbvision, imou, tvt, secuvision, nvms, ch16, ch04, xiongmai, xmeye, icsee, VideoWidget, 0-8192, 34567, seetong, topsee, 8091, tiandy, raysharp, uniview, uniarch, tp-link, vigi, tapo, onvif, media2, 704x576, hex, xem trước]
+keywords: [tên kênh, đổi tên kênh, OSD, chữ trên hình, overlay, ngày giờ, định dạng ngày, dòng chữ, hiện chữ, sửa tên, chỉnh OSD, tên camera trên hình, watermark, watermark chống giả mạo, tắt logo ezviz, logo, che vùng riêng tư, privacy mask, kéo thả vùng che, ảnh nền, chụp lại ảnh nền, tỉ lệ khung hình, dahua, kbvision, imou, tvt, secuvision, nvms, ch16, ch04, xiongmai, xmeye, icsee, VideoWidget, 0-8192, 34567, seetong, topsee, 8091, tiandy, raysharp, uniview, uniarch, tp-link, vigi, tapo, onvif, media2, 704x576, hex, xem trước]
 ui: "#cameras"
 covers: ["/api/channel-info", "/api/channel-name", "/api/channel-names", "/api/osd", "/api/osd-config", "/api/privacy-mask"]
 related: [anh-chup, kho-camera, doc-cau-hinh, hinh-anh-mau-sac, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
@@ -43,11 +43,23 @@ khác với **Tên** trong [Kho camera](#help/kho-camera).
    - Bấm **Lưu** để ghi xuống camera và tự động làm mới ảnh xem trước.
 3. **Che vùng riêng tư (Privacy Mask — đa hãng, bao gồm Media2 trên ONVIF Đa
    Hãng)**:
-   - Bật công tắc **Che vùng riêng tư**.
-   - Thêm tối đa **4 vùng che** theo tọa độ `{X, Y, Rộng, Cao}` để che khu vực
-     nhạy cảm (màn hình thu ngân, cửa sổ nhà dân, khu vực cá nhân); trên **TVT**
-     có thể chọn màu vùng che (`Đen / Trắng / Xám`).
-   - Bấm **Lưu vùng che** và kiểm tra khung che trên ảnh xem trước bên trái.
+   - Bật công tắc **Bật che vùng riêng tư trên hình**.
+   - Khung bố cục trực quan tự động chụp **ảnh nền trực tiếp** từ camera và tự
+     khớp đúng **tỉ lệ khung hình thực tế** (ví dụ `16:9`, `4:3`, `5:4`...) để
+     bạn căn chỉnh vùng che ngay trên góc nhìn thật trên cả **máy tính (chuột)**
+     lẫn **điện thoại (cảm ứng)**:
+     - **Kéo thả trực tiếp trên vùng trống** của ảnh để vẽ nhanh một vùng che
+       mới, hoặc bấm **+ Thêm vùng** để chèn khung mặc định không chồng lấn.
+     - **Kéo phần thân khung che** để di chuyển vị trí, **kéo 4 chấm góc** để
+       điều chỉnh kích thước, hoặc bấm dấu **`✕`** ngay trên khung để xóa.
+     - Bảng tọa độ `{X, Y, Rộng, Cao}` phía dưới đồng bộ hai chiều tức thì với
+       khung kéo thả để bạn tinh chỉnh từng điểm ảnh khi cần (hỗ trợ tối đa
+       **4 vùng** hoặc nhiều hơn tùy model).
+     - Dùng nút **Chụp lại ảnh nền** để lấy khung hình mới nhất hoặc bấm **Ảnh
+       nền** để ẩn/hiện ảnh nền (nếu camera tạm thời chưa trả về ảnh chụp, bạn
+       vẫn có thể kéo thả và nhập tọa độ vùng che bình thường).
+   - Bấm **Lưu che vùng riêng tư** và kiểm tra khung che trên ảnh xem trước bên
+     trái.
 
 ## Lưu ý
 
@@ -108,6 +120,9 @@ khác với **Tên** trong [Kho camera](#help/kho-camera).
 - Nhập dòng OSD (Dahua) nhưng camera không hiện chữ → kiểm tra lại ô tick
   **Hiện** của đúng dòng đó đã bật chưa.
 - Vẽ vùng che riêng tư nhưng không thấy che trên hình → kiểm tra công tắc tổng
-  **Che vùng riêng tư** đã bật và kích thước `Rộng`/`Cao` lớn hơn `0`; với
-  **TVT**, đảm bảo dùng tài khoản Web Admin (`NVMS-9000 XML`) vì tài khoản
-  ONVIF-only không có quyền sửa vùng che (`403`).
+  **Bật che vùng riêng tư trên hình** đã bật và kích thước `Rộng`/`Cao` lớn hơn
+  `0`; với **TVT**, đảm bảo dùng tài khoản Web Admin (`NVMS-9000 XML`) vì tài
+  khoản ONVIF-only không có quyền sửa vùng che (`403`).
+- Không thấy ảnh nền phía sau khung kéo thả vùng che riêng tư → bấm **Chụp lại
+  ảnh nền** và đảm bảo nút **Ảnh nền** đang bật; khi camera tạm thời chưa trả về
+  ảnh chụp, khung kéo thả và bảng tọa độ vẫn hoạt động bình thường.
