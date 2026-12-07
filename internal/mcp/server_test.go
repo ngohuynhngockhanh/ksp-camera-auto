@@ -192,8 +192,13 @@ func TestServer_ToolsList(t *testing.T) {
 		"kspcam_ai_get_capabilities",
 		"kspcam_ai_get_setting",
 		"kspcam_ai_set_setting",
+		"kspcam_ai_get_linkage",
+		"kspcam_ai_set_linkage",
 		"kspcam_raysharp_raw",
 		"kspcam_events_list",
+		"kspcam_events_status",
+		"kspcam_events_config",
+		"kspcam_events_provision",
 	}
 
 	if len(toolsList.Tools) != len(expectedTools) {

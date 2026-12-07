@@ -57,6 +57,7 @@ type Server struct {
 	redbida                   *redbida.Service
 	traffic                   *traffic.Manager
 	events                    *eventbus.Bus
+	telegramTestAPIBase       string
 	uploadsDir                string
 	uploadsStop               chan struct{}
 	bridge                    *nvrBridge
@@ -115,13 +116,26 @@ func New(cfg config.Config, inv *config.Inventory) (*Server, error) {
 		d.Port = port
 		if err := inv.Upsert(d); err != nil {
 			log.Printf("dahua %s: save fallback port: %v", id, err)
+		} else if s.events != nil {
+			s.events.SyncInventory()
 		}
 	}
 	s.traffic = traffic.NewManager(inv)
+	eventbus.RegisterAllVendorCollectors()
 	s.events = eventbus.New(cfg.Events, inv)
+	s.events.SetOnConfigSave(s.saveEventsConfigToDisk)
+	s.events.SetSnapshotFetcher(s.fetchEventSnapshot)
+	if s.redbida != nil || s.shinobi != nil {
+		s.events.AddHook(s.handleInternalBridgeEventHook)
+	}
 	s.events.Start(context.Background())
 	s.mcp.SetEventBus(s.events)
-	s.antiA = newAntiAGuardian(s, inv, "config.yaml", cfg.AntiA)
+	s.mcp.SetEventProvisioner(s.provisionCameraWebhookMCP)
+	antiACfgPath := cfg.ConfigPath
+	if antiACfgPath == "" {
+		antiACfgPath = "config.yaml"
+	}
+	s.antiA = newAntiAGuardian(s, inv, antiACfgPath, cfg.AntiA)
 	s.antiA.start(context.Background())
 	uploadsDir := defaultUploadsDir
 	if err := os.MkdirAll(uploadsDir, 0755); err != nil {
@@ -298,9 +312,15 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/events/config", api(s.handleEventsConfig))
 	s.mux.Handle("/api/events/list", api(s.handleEventsList))
 	s.mux.Handle("/api/events/stream", api(s.handleEventsStream))
+	s.mux.Handle("/api/events/snapshot", api(s.handleEventsSnapshot))
 	s.mux.Handle("/api/events/poll", api(s.handleEventsPollNow))
+	s.mux.Handle("/api/events/provision", api(s.handleEventsProvision))
+	s.mux.Handle("/api/events/test-sink", api(s.handleEventsTestSink))
 	s.mux.Handle("/api/events/ingest", limitBody(maxEventsIngestBodyBytes, http.HandlerFunc(s.handleEventsIngest)))
 	s.mux.Handle("/api/events/webhook/raysharp", limitBody(8<<20, http.HandlerFunc(s.handleRaysharpWebhook)))
+	s.mux.Handle("/api/events/webhook/hikvision", limitBody(8<<20, http.HandlerFunc(s.handleHikvisionWebhook)))
+	s.mux.Handle("/api/events/webhook/uniview", limitBody(8<<20, http.HandlerFunc(s.handleUniviewWebhook)))
+	s.mux.Handle("/api/events/webhook/onvif", limitBody(8<<20, http.HandlerFunc(s.handleONVIFWebhook)))
 	s.mux.Handle("/api/scheduler/jobs", api(s.handleSchedulerJobs))
 	s.mux.Handle("/api/scheduler/jobs/update", api(s.handleSchedulerJobUpdate))
 	s.mux.Handle("/api/scheduler/jobs/delete", api(s.handleSchedulerJobDelete))
@@ -369,7 +389,7 @@ func viewerAllowed(path, method string) bool {
 		return method == http.MethodGet
 	case "/api/redbida/catalog", "/api/redbida/time-status":
 		return method == http.MethodGet
-	case "/api/events/status", "/api/events/list", "/api/events/stream":
+	case "/api/events/status", "/api/events/list", "/api/events/stream", "/api/events/snapshot":
 		return method == http.MethodGet
 	case "/api/record-schedule", "/api/audio", "/api/osd-config", "/api/privacy-mask", "/api/motion",
 		"/api/exceptions", "/api/ezviz-cloud", "/api/cloud-p2p", "/api/network-advanced", "/api/security", "/api/capabilities",

@@ -15,16 +15,33 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
 )
 
+// EventProvisionResult describes the outcome of 1-click camera webhook
+// provisioning (Hikvision HttpHostNotification, Uniview LAPI Event/Subscription,
+// Raysharp EventPush, or ONVIF WS-BaseNotification).
+type EventProvisionResult struct {
+	OK             bool   `json:"ok"`
+	ID             string `json:"id"`
+	Vendor         string `json:"vendor"`
+	WebhookURL     string `json:"webhook_url"`
+	SubscriptionID string `json:"subscription_id,omitempty"`
+	Termination    string `json:"termination,omitempty"`
+	Message        string `json:"message,omitempty"`
+}
+
+// EventProvisionFunc provisions a camera to push alarm webhooks back to kspcam.
+type EventProvisionFunc func(ctx context.Context, deviceID, callbackHost string, callbackPort int, protocol string) (EventProvisionResult, error)
+
 // Server implements the core Model Context Protocol (MCP) server.
 type Server struct {
-	cfg      *config.Config
-	inv      *config.Inventory
-	shinobi  *shinobi.Client
-	redbida  *redbida.Service
-	registry *Registry
-	events   *eventbus.Bus
-	mu       sync.RWMutex
-	sessions map[string]*Session
+	cfg              *config.Config
+	inv              *config.Inventory
+	shinobi          *shinobi.Client
+	redbida          *redbida.Service
+	registry         *Registry
+	events           *eventbus.Bus
+	eventProvisioner EventProvisionFunc
+	mu               sync.RWMutex
+	sessions         map[string]*Session
 }
 
 // NewServer initializes a new MCP server and registers all standard tools.
@@ -84,6 +101,21 @@ func (s *Server) EventBus() *eventbus.Bus {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.events
+}
+
+// SetEventProvisioner binds the server's tokenized webhook provisioning callback
+// used by the kspcam_events_provision MCP tool.
+func (s *Server) SetEventProvisioner(fn EventProvisionFunc) {
+	s.mu.Lock()
+	s.eventProvisioner = fn
+	s.mu.Unlock()
+}
+
+// EventProvisioner returns the bound webhook provisioning callback (if any).
+func (s *Server) EventProvisioner() EventProvisionFunc {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.eventProvisioner
 }
 
 // Registry returns the underlying Tool Registry.

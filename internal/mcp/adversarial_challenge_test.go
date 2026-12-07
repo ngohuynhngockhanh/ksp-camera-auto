@@ -153,7 +153,7 @@ func TestAdversarialChallenge_RedbidaJSONRPC_AllTools(t *testing.T) {
 		}
 	})
 
-	t.Run("2. tools/list contains all 6 redbida tools and total 88 tools", func(t *testing.T) {
+	t.Run("2. tools/list contains all 6 redbida tools and total 93 tools", func(t *testing.T) {
 		req := JSONRPCRequest{
 			JSONRPC: "2.0",
 			ID:      2,
@@ -167,8 +167,8 @@ func TestAdversarialChallenge_RedbidaJSONRPC_AllTools(t *testing.T) {
 		if !ok {
 			t.Fatalf("invalid result type: %T", resp.Result)
 		}
-		if len(listRes.Tools) != 88 {
-			t.Errorf("expected 88 tools, got %d", len(listRes.Tools))
+		if len(listRes.Tools) != 93 {
+			t.Errorf("expected 93 tools, got %d", len(listRes.Tools))
 		}
 
 		expectedRedbida := []string{

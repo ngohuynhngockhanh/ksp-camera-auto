@@ -1,19 +1,21 @@
-// Package eventbus implements the unified AI & Alarm Event Bus for kspcam.
+// Package eventbus implements the unified EventBus V2 for kspcam.
 //
 // It combines:
-//  1. Active Long-Polling on Raysharp NVRs and AI IP Cameras (/API/Event/Check
-//     with plus_eventchk="eventAiPushPic" and ring-buffer cursor tracking).
-//  2. Inbound HTTP Webhook ingestion (POST /api/events/webhook/raysharp) for
-//     devices configured via /API/AlarmConfig/EventPush or /API/Event/Notification.
-//  3. Automatic deduplication and bounded in-memory retention.
-//  4. Real-time MQTT Event Publishing to configurable MQTT brokers
-//     (topic: <prefix>/<box_id>/<device_id>/<channel>/<event_type>) with
-//     optional Base64 snapshot stripping for low-bandwidth brokers.
-//  5. Direct HTTP/Yamux Event Pushing to kspcam Hub (inut-bida-hub).
+//  1. A pluggable multi-vendor Supervisor & Collector Registry with hot
+//     start/stop, inventory reconciliation, jittered exponential backoff, and
+//     debounced camera_offline/camera_online lifecycle events.
+//  2. Inbound HTTP Webhook & AI sidecar ingestion.
+//  3. Two-stage deduplication & per-(device, channel, event_type) cooldown
+//     that always passes clear ("end") and connectivity transitions.
+//  4. A RAM-safe metadata-only 200-event ring buffer paired with a bounded
+//     JPEG snapshot LRU (default 20 items, hard 3 MiB cap) and an async
+//     2-worker on-demand snapshot capture pool.
+//  5. Bounded drop-oldest async sinks: SSE, MQTT, inut-bida-hub HTTP batch
+//     push, Telegram Bot (sendPhoto/sendMessage), HMAC-SHA256 signed Outbound
+//     Webhooks, and internal Go hooks.
 package eventbus
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,94 +33,130 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/raysharp"
 )
 
-// Event represents a normalized AI or system alarm event emitted by a camera or NVR.
-type Event struct {
-	ID            string         `json:"id"`
-	BoxID         string         `json:"box_id"`
-	DeviceID      string         `json:"device_id"`
-	DeviceName    string         `json:"device_name,omitempty"`
-	Vendor        string         `json:"vendor"`
-	Host          string         `json:"host"`
-	Channel       int            `json:"channel"`                // 1-based channel number (0 for system-level)
-	ChannelKey    string         `json:"channel_key,omitempty"`  // e.g. "CH2"
-	ChannelName   string         `json:"channel_name,omitempty"` // e.g. "Camera"
-	EventType     string         `json:"event_type"`             // e.g. "human_vehicle", "face_detection", "license_plate", "line_crossing", "intrusion", "motion", "disk_nodisk"
-	RawSubType    string         `json:"raw_sub_type,omitempty"`
-	Source        string         `json:"source"` // "longpoll", "webhook", "audit"
-	Timestamp     string         `json:"timestamp"`
-	ReceivedAt    time.Time      `json:"received_at"`
-	SnapshotB64   string         `json:"snapshot_b64,omitempty"`
-	BackgroundB64 string         `json:"background_b64,omitempty"`
-	Metadata      map[string]any `json:"metadata,omitempty"`
-}
-
-// Status summarizes the runtime health and counters of the Event Bus.
-type Status struct {
-	Enabled             bool      `json:"enabled"`
-	BoxID               string    `json:"box_id"`
-	PollIntervalSeconds int       `json:"poll_interval_seconds"`
-	MQTTEnabled         bool      `json:"mqtt_enabled"`
-	MQTTConnected       bool      `json:"mqtt_connected"`
-	MQTTBroker          string    `json:"mqtt_broker"`
-	MQTTTopicPrefix     string    `json:"mqtt_topic_prefix"`
-	MQTTIncludeSnapshot bool      `json:"mqtt_include_snapshot"`
-	HubPushEnabled      bool      `json:"hub_push_enabled"`
-	HubURL              string    `json:"hub_url,omitempty"`
-	TotalEvents         int64     `json:"total_events"`
-	MQTTPublished       int64     `json:"mqtt_published"`
-	HubPushed           int64     `json:"hub_pushed"`
-	RetainedCount       int       `json:"retained_count"`
-	LastEventAt         time.Time `json:"last_event_at,omitempty"`
-}
-
-// Bus manages event polling, webhook ingestion, MQTT publishing, Hub pushing,
-// and local SSE broadcasting.
+// Bus manages multi-vendor event collection, webhook ingestion, two-stage
+// dedup/cooldown, bounded snapshot caching, SSE broadcasting, and async sinks.
 type Bus struct {
-	mu          sync.RWMutex
-	cfg         config.EventsConfig
-	inv         *config.Inventory
-	events      []Event
-	dedup       map[string]time.Time
-	subs        map[chan Event]struct{}
-	mqttClient  mqtt.Client
-	httpClient  *http.Client
-	totalEvents int64
-	mqttPubCnt  int64
-	hubPushCnt  int64
-	lastEventAt time.Time
-	stopCh      chan struct{}
-	stopOnce    sync.Once
+	mu               sync.RWMutex
+	cfg              config.EventsConfig
+	inv              *config.Inventory
+	events           []Event
+	dedup            map[string]time.Time
+	cooldown         map[string]time.Time
+	subs             map[chan Event]struct{}
+	hooks            []func(Event)
+	onConfigSave     func(config.EventsConfig) error
+	snapshotFetcher  SnapshotFetcher
+	localCollectors  map[string]CollectorFunc
+	localFallbackSet bool
+	localFallbackFn  CollectorFunc
+
+	snapshots *snapshotLRU
+
+	mqttClient   mqtt.Client
+	mqttPubFn    func(topic string, payload []byte) error
+	mqttReconfCh chan struct{}
+	httpClient   *http.Client
+
+	telegramAPIBase   string
+	webhookRetryDelay time.Duration
+
+	snapQueue     *dropOldestQueue[snapshotJob]
+	mqttQueue     *dropOldestQueue[Event]
+	hubQueue      *dropOldestQueue[Event]
+	telegramQueue *dropOldestQueue[telegramJob]
+	webhookQueue  *dropOldestQueue[Event]
+	hookQueue     *dropOldestQueue[Event]
+
+	totalEvents  int64
+	mqttPubCnt   int64
+	hubPushCnt   int64
+	telegramSent int64
+	webhookSent  int64
+	lastEventAt  time.Time
+
+	supervisor *Supervisor
+
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+	sinkWG     sync.WaitGroup
+	stopOnce   sync.Once
+
+	nowFn func() time.Time
 }
 
-// New creates a new Event Bus instance.
+// New creates a new Event Bus V2 instance and starts its fixed-size async
+// snapshot and sink worker pools. Call Start(ctx) to launch supervised camera
+// collectors, and Close() to stop all workers cleanly.
 func New(cfg config.EventsConfig, inv *config.Inventory) *Bus {
-	if cfg.BoxID == "" {
-		cfg.BoxID = detectBoxID()
+	cfg = normalizeEventsConfig(cfg, "")
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+
+	b := &Bus{
+		cfg:               cfg,
+		inv:               inv,
+		events:            make([]Event, 0, cfg.MaxRetainedEvents),
+		dedup:             make(map[string]time.Time),
+		cooldown:          make(map[string]time.Time),
+		subs:              make(map[chan Event]struct{}),
+		localCollectors:   make(map[string]CollectorFunc),
+		snapshots:         newSnapshotLRU(cfg.MaxSnapshotCache, DefaultMaxSnapshotBytes),
+		mqttReconfCh:      make(chan struct{}, 1),
+		httpClient:        &http.Client{Timeout: 12 * time.Second},
+		telegramAPIBase:   defaultTelegramAPIBase,
+		webhookRetryDelay: defaultWebhookRetryDelay,
+		snapQueue:         newDropOldestQueue[snapshotJob](snapshotQueueCap),
+		mqttQueue:         newDropOldestQueue[Event](mqttQueueCap),
+		hubQueue:          newDropOldestQueue[Event](hubQueueCap),
+		telegramQueue:     newDropOldestQueue[telegramJob](telegramQueueCap),
+		webhookQueue:      newDropOldestQueue[Event](webhookQueueCap),
+		hookQueue:         newDropOldestQueue[Event](hookQueueCap),
+		baseCtx:           baseCtx,
+		baseCancel:        baseCancel,
+		nowFn:             time.Now,
 	}
-	if cfg.PollIntervalSeconds <= 0 {
-		cfg.PollIntervalSeconds = 2
+	b.supervisor = newSupervisor(b)
+	b.startSnapshotWorkers(baseCtx)
+	b.startSinkWorkers(baseCtx)
+	return b
+}
+
+func normalizeEventsConfig(cfg config.EventsConfig, prevBoxID string) config.EventsConfig {
+	out := cloneEventsConfig(cfg)
+	if strings.TrimSpace(out.BoxID) == "" {
+		if prevBoxID != "" {
+			out.BoxID = prevBoxID
+		} else {
+			out.BoxID = detectBoxID()
+		}
 	}
-	if cfg.MQTTBrokerHost == "" {
-		cfg.MQTTBrokerHost = "127.0.0.1"
+	if out.PollIntervalSeconds <= 0 {
+		out.PollIntervalSeconds = 2
 	}
-	if cfg.MQTTBrokerPort <= 0 {
-		cfg.MQTTBrokerPort = 12369
+	if out.CooldownSeconds <= 0 {
+		out.CooldownSeconds = 5
 	}
-	if cfg.MQTTTopicPrefix == "" {
-		cfg.MQTTTopicPrefix = "kspcam/events"
+	if out.MaxSnapshotCache <= 0 {
+		out.MaxSnapshotCache = DefaultMaxSnapshotCache
 	}
-	if cfg.MaxRetainedEvents <= 0 {
-		cfg.MaxRetainedEvents = 200
+	if strings.TrimSpace(out.MQTTBrokerHost) == "" {
+		out.MQTTBrokerHost = "127.0.0.1"
 	}
-	return &Bus{
-		cfg:        cfg,
-		inv:        inv,
-		events:     make([]Event, 0, cfg.MaxRetainedEvents),
-		dedup:      make(map[string]time.Time),
-		subs:       make(map[chan Event]struct{}),
-		httpClient: &http.Client{Timeout: 8 * time.Second},
-		stopCh:     make(chan struct{}),
+	if out.MQTTBrokerPort <= 0 {
+		out.MQTTBrokerPort = 12369
 	}
+	if strings.TrimSpace(out.MQTTTopicPrefix) == "" {
+		out.MQTTTopicPrefix = "kspcam/events"
+	}
+	if out.TelegramMinIntervalSec <= 0 {
+		out.TelegramMinIntervalSec = defaultTelegramMinSec
+	}
+	if out.WebhookTimeoutSec <= 0 {
+		out.WebhookTimeoutSec = defaultWebhookTimeoutSec
+	}
+	if out.MaxRetainedEvents <= 0 {
+		out.MaxRetainedEvents = 200
+	}
+	return out
 }
 
 func detectBoxID() string {
@@ -143,94 +181,188 @@ func detectBoxID() string {
 	return "kspcam_edge"
 }
 
-// Start launches the background MQTT connection and Raysharp Event/Check poller.
-func (b *Bus) Start(ctx context.Context) {
-	b.mu.Lock()
-	if b.cfg.MQTTEnabled {
-		b.connectMQTTLocked()
+func (b *Bus) now() time.Time {
+	b.mu.RLock()
+	fn := b.nowFn
+	b.mu.RUnlock()
+	if fn != nil {
+		return fn()
 	}
-	enabled := b.cfg.Enabled
-	b.mu.Unlock()
-
-	if enabled {
-		go b.pollLoop(ctx)
-	}
+	return time.Now()
 }
 
-// Close stops background polling and disconnects the MQTT client.
+// RegisterCollector registers a Bus-local vendor collector that takes priority
+// over the global registry for this Bus instance.
+func (b *Bus) RegisterCollector(vendor string, fn CollectorFunc) {
+	key := strings.ToLower(strings.TrimSpace(vendor))
+	if key == "" {
+		return
+	}
+	b.mu.Lock()
+	if fn == nil {
+		delete(b.localCollectors, key)
+	} else {
+		b.localCollectors[key] = fn
+	}
+	b.mu.Unlock()
+}
+
+// RegisterFallbackCollector registers a Bus-local fallback collector that takes
+// priority over the global fallback collector for this Bus instance.
+func (b *Bus) RegisterFallbackCollector(fn CollectorFunc) {
+	b.mu.Lock()
+	b.localFallbackSet = true
+	b.localFallbackFn = fn
+	b.mu.Unlock()
+}
+
+func (b *Bus) resolveCollectors(vendor string) (primary CollectorFunc, fallback CollectorFunc) {
+	key := strings.ToLower(strings.TrimSpace(vendor))
+
+	b.mu.RLock()
+	if fn, ok := b.localCollectors[key]; ok {
+		primary = fn
+	}
+	if b.localFallbackSet {
+		fallback = b.localFallbackFn
+	}
+	hasLocalFallback := b.localFallbackSet
+	b.mu.RUnlock()
+
+	if primary == nil || !hasLocalFallback {
+		globalRegMu.RLock()
+		if primary == nil {
+			primary = globalCollectors[key]
+		}
+		if !hasLocalFallback {
+			fallback = globalFallbackFn
+		}
+		globalRegMu.RUnlock()
+	}
+	return primary, fallback
+}
+
+// Start activates the Supervisor (reconciling collectors against inv.List()
+// whenever Enabled is true or toggled true later) and initiates async MQTT
+// connection if MQTTEnabled is set.
+func (b *Bus) Start(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	b.mu.RLock()
+	mqttEnabled := b.cfg.MQTTEnabled
+	b.mu.RUnlock()
+
+	if mqttEnabled {
+		b.signalMQTTReconfigure()
+	}
+	b.supervisor.Start(ctx)
+}
+
+// Close stops all supervised collectors, async sink workers, snapshot workers,
+// and disconnects any MQTT client cleanly.
 func (b *Bus) Close() {
 	b.stopOnce.Do(func() {
-		close(b.stopCh)
-		b.mu.Lock()
-		if b.mqttClient != nil && b.mqttClient.IsConnected() {
-			b.mqttClient.Disconnect(250)
-		}
-		b.mu.Unlock()
+		b.supervisor.Stop()
+		b.baseCancel()
+		b.sinkWG.Wait()
+		b.disconnectMQTTClient()
 	})
 }
 
-func (b *Bus) connectMQTTLocked() {
-	if b.mqttClient != nil && b.mqttClient.IsConnected() {
-		return
-	}
-	brokerURL := fmt.Sprintf("tcp://%s:%d", b.cfg.MQTTBrokerHost, b.cfg.MQTTBrokerPort)
-	opts := mqtt.NewClientOptions().
-		AddBroker(brokerURL).
-		SetClientID(fmt.Sprintf("kspcam-events-%s-%d", b.cfg.BoxID, time.Now().UnixNano()%100000)).
-		SetCleanSession(true).
-		SetAutoReconnect(true).
-		SetConnectTimeout(5 * time.Second)
-	if b.cfg.MQTTUsername != "" {
-		opts.SetUsername(b.cfg.MQTTUsername)
-		opts.SetPassword(b.cfg.MQTTPassword)
-	}
-	cl := mqtt.NewClient(opts)
-	tok := cl.Connect()
-	tok.WaitTimeout(3 * time.Second)
-	b.mqttClient = cl
-}
-
-// UpdateConfig dynamically updates the Event Bus configuration.
-func (b *Bus) UpdateConfig(cfg config.EventsConfig) {
+// SetOnConfigSave registers a persistence callback invoked whenever SetConfig
+// or UpdateConfig updates the Event Bus configuration.
+func (b *Bus) SetOnConfigSave(fn func(config.EventsConfig) error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if cfg.BoxID == "" {
-		cfg.BoxID = b.cfg.BoxID
-	}
-	if cfg.PollIntervalSeconds <= 0 {
-		cfg.PollIntervalSeconds = 2
-	}
-	if cfg.MQTTBrokerHost == "" {
-		cfg.MQTTBrokerHost = "127.0.0.1"
-	}
-	if cfg.MQTTBrokerPort <= 0 {
-		cfg.MQTTBrokerPort = 12369
-	}
-	if cfg.MQTTTopicPrefix == "" {
-		cfg.MQTTTopicPrefix = "kspcam/events"
-	}
-	if cfg.MaxRetainedEvents <= 0 {
-		cfg.MaxRetainedEvents = 200
-	}
-	b.cfg = cfg
-	if b.mqttClient != nil && b.mqttClient.IsConnected() {
-		b.mqttClient.Disconnect(100)
-		b.mqttClient = nil
-	}
-	if cfg.MQTTEnabled {
-		b.connectMQTTLocked()
-	}
+	b.onConfigSave = fn
+	b.mu.Unlock()
 }
 
-// GetConfig returns a copy of the current EventsConfig.
+// SetConfig atomically updates the Event Bus configuration, resizes the
+// snapshot LRU, reconfigures MQTT asynchronously, reconciles the Supervisor
+// (supporting hot enable/disable after boot), and invokes the configured
+// persistence callback if set.
+func (b *Bus) SetConfig(cfg config.EventsConfig) error {
+	b.mu.Lock()
+	prev := b.cfg
+	next := normalizeEventsConfig(cfg, prev.BoxID)
+
+	// Preserve existing secrets when callers submit the masked sentinel "***".
+	if next.TelegramBotToken == "***" {
+		next.TelegramBotToken = prev.TelegramBotToken
+	}
+	if next.WebhookSecret == "***" {
+		next.WebhookSecret = prev.WebhookSecret
+	}
+	if next.HubSecret == "***" {
+		next.HubSecret = prev.HubSecret
+	}
+	if next.MQTTPassword == "***" {
+		next.MQTTPassword = prev.MQTTPassword
+	}
+
+	mqttChanged := prev.MQTTEnabled != next.MQTTEnabled ||
+		prev.MQTTBrokerHost != next.MQTTBrokerHost ||
+		prev.MQTTBrokerPort != next.MQTTBrokerPort ||
+		prev.MQTTUsername != next.MQTTUsername ||
+		prev.MQTTPassword != next.MQTTPassword
+
+	b.cfg = next
+	if len(b.events) > next.MaxRetainedEvents {
+		b.events = append([]Event(nil), b.events[len(b.events)-next.MaxRetainedEvents:]...)
+	}
+	saveFn := b.onConfigSave
+	savedCopy := cloneEventsConfig(next)
+	b.mu.Unlock()
+
+	b.snapshots.UpdateLimits(next.MaxSnapshotCache, 0)
+	if mqttChanged {
+		b.signalMQTTReconfigure()
+	}
+	b.supervisor.Reconcile()
+
+	if saveFn != nil {
+		return saveFn(savedCopy)
+	}
+	return nil
+}
+
+// UpdateConfig dynamically updates the Event Bus configuration (backward-compatible
+// wrapper around SetConfig).
+func (b *Bus) UpdateConfig(cfg config.EventsConfig) {
+	_ = b.SetConfig(cfg)
+}
+
+// SyncInventory reconciles supervised camera collectors against the latest
+// inventory snapshot (adding new cameras, stopping removed/disabled ones, and
+// restarting devices whose host, port, vendor, credentials, or proxy changed).
+func (b *Bus) SyncInventory() {
+	b.supervisor.Reconcile()
+}
+
+// GetConfig returns a deep copy of the current EventsConfig.
 func (b *Bus) GetConfig() config.EventsConfig {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	return b.cfg
+	return cloneEventsConfig(b.cfg)
+}
+
+// CollectorStatuses returns a sorted snapshot of supervised collector health.
+func (b *Bus) CollectorStatuses() []CollectorStatus {
+	return b.supervisor.CollectorStatuses()
+}
+
+// Status returns the current runtime status, counters, snapshot cache stats,
+// and supervised collector statuses of the Event Bus.
+func (b *Bus) Status() Status {
+	return b.GetStatus()
 }
 
 // GetStatus returns the current status and metrics of the Event Bus.
 func (b *Bus) GetStatus() Status {
+	snapCount, snapBytes := b.snapshots.Stats()
+	collectors := b.supervisor.CollectorStatuses()
+
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	mqttConn := b.mqttClient != nil && b.mqttClient.IsConnected()
@@ -238,6 +370,11 @@ func (b *Bus) GetStatus() Status {
 		Enabled:             b.cfg.Enabled,
 		BoxID:               b.cfg.BoxID,
 		PollIntervalSeconds: b.cfg.PollIntervalSeconds,
+		CooldownSeconds:     b.cfg.CooldownSeconds,
+		CaptureSnapshots:    b.cfg.CaptureSnapshots,
+		MaxSnapshotCache:    b.cfg.MaxSnapshotCache,
+		SnapshotCacheCount:  snapCount,
+		SnapshotCacheBytes:  snapBytes,
 		MQTTEnabled:         b.cfg.MQTTEnabled,
 		MQTTConnected:       mqttConn,
 		MQTTBroker:          fmt.Sprintf("%s:%d", b.cfg.MQTTBrokerHost, b.cfg.MQTTBrokerPort),
@@ -245,16 +382,22 @@ func (b *Bus) GetStatus() Status {
 		MQTTIncludeSnapshot: b.cfg.MQTTIncludeSnapshot,
 		HubPushEnabled:      b.cfg.HubPushEnabled,
 		HubURL:              b.cfg.HubURL,
+		TelegramEnabled:     b.cfg.TelegramEnabled,
+		TelegramSent:        b.telegramSent,
+		WebhookEnabled:      b.cfg.WebhookEnabled,
+		WebhookURL:          b.cfg.WebhookURL,
+		WebhookSent:         b.webhookSent,
 		TotalEvents:         b.totalEvents,
 		MQTTPublished:       b.mqttPubCnt,
 		HubPushed:           b.hubPushCnt,
 		RetainedCount:       len(b.events),
 		LastEventAt:         b.lastEventAt,
+		Collectors:          collectors,
 	}
 }
 
-// ListEvents returns retained events (newest first), optionally filtered by
-// deviceID and eventType, up to limit.
+// ListEvents returns retained metadata-only events (newest first), optionally
+// filtered by deviceID and eventType, up to limit.
 func (b *Bus) ListEvents(deviceID, eventType string, limit int) []Event {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -267,7 +410,7 @@ func (b *Bus) ListEvents(deviceID, eventType string, limit int) []Event {
 		if deviceID != "" && !strings.EqualFold(ev.DeviceID, deviceID) {
 			continue
 		}
-		if eventType != "" && !strings.EqualFold(ev.EventType, eventType) {
+		if eventType != "" && !matchesEventTypeFilter(ev.EventType, []string{eventType}) {
 			continue
 		}
 		out = append(out, ev)
@@ -281,22 +424,70 @@ func (b *Bus) Subscribe() (chan Event, func()) {
 	b.mu.Lock()
 	b.subs[ch] = struct{}{}
 	b.mu.Unlock()
+	var once sync.Once
 	unsub := func() {
-		b.mu.Lock()
-		delete(b.subs, ch)
-		close(ch)
-		b.mu.Unlock()
+		once.Do(func() {
+			b.mu.Lock()
+			delete(b.subs, ch)
+			close(ch)
+			b.mu.Unlock()
+		})
 	}
 	return ch, unsub
 }
 
-// Publish records an event, deduplicates bursts, broadcasts to SSE subscribers,
-// publishes to MQTT, and pushes to Hub.
+func cooldownForType(cfg config.EventsConfig, canon string) time.Duration {
+	baseSec := cfg.CooldownSeconds
+	if baseSec <= 0 {
+		baseSec = 5
+	}
+	if canon == EventMotion {
+		return time.Duration(baseSec) * time.Second
+	}
+	// AI/rules default to 2s when CooldownSeconds is unset or default 5s, and
+	// scale proportionally when customized.
+	if cfg.CooldownSeconds <= 0 || cfg.CooldownSeconds == 5 {
+		return 2 * time.Second
+	}
+	aiSec := (baseSec * 2) / 5
+	if aiSec < 1 {
+		aiSec = 1
+	}
+	return time.Duration(aiSec) * time.Second
+}
+
+// Publish validates, deduplicates (Stage 1 exact + Stage 2 per-type cooldown),
+// caches any embedded snapshot in the bounded 3 MiB LRU (clearing raw base64
+// on the retained ring copy), broadcasts to SSE subscribers, triggers async
+// on-demand snapshot capture if needed, and enqueues non-blockingly onto all
+// enabled async sinks.
 func (b *Bus) Publish(ev Event) bool {
-	now := time.Now().UTC()
+	now := b.now().UTC()
 	if ev.ReceivedAt.IsZero() {
 		ev.ReceivedAt = now
 	}
+	ev.DeviceID = strings.TrimSpace(ev.DeviceID)
+	ev.DeviceName = strings.TrimSpace(ev.DeviceName)
+	ev.Vendor = strings.TrimSpace(ev.Vendor)
+	ev.Host = strings.TrimSpace(ev.Host)
+	ev.EventType = strings.TrimSpace(ev.EventType)
+	if ev.EventType == "" {
+		ev.EventType = "unknown"
+	}
+	ev.State = NormalizeEventState(ev.State)
+	canon := NormalizeEventType(ev.EventType)
+
+	// Extract raw snapshot bytes outside b.mu so base64 decoding never holds
+	// the main bus lock.
+	var snapBytes []byte
+	if len(ev.SnapshotBytes) > 0 {
+		snapBytes = ev.SnapshotBytes
+	} else if ev.SnapshotB64 != "" {
+		if decoded, ok := decodeSnapshotB64(ev.SnapshotB64); ok {
+			snapBytes = decoded
+		}
+	}
+
 	b.mu.Lock()
 	if ev.BoxID == "" {
 		ev.BoxID = b.cfg.BoxID
@@ -304,12 +495,31 @@ func (b *Bus) Publish(ev Event) bool {
 	if ev.Timestamp == "" {
 		ev.Timestamp = now.Format(time.RFC3339)
 	}
-	dedupKey := fmt.Sprintf("%s|%s|%d|%s|%s", ev.DeviceID, ev.Host, ev.Channel, ev.EventType, ev.Timestamp)
+
+	// Stage 1: exact (device_id, host, channel, event_type, state, timestamp) dedup.
+	dedupKey := fmt.Sprintf("%s|%s|%d|%s|%s|%s", ev.DeviceID, ev.Host, ev.Channel, ev.EventType, ev.State, ev.Timestamp)
 	if last, seen := b.dedup[dedupKey]; seen && now.Sub(last) < 5*time.Second {
 		b.mu.Unlock()
 		return false
 	}
-	// Prune old dedup entries
+
+	// Stage 2: per-(device_id, channel, canonical_event_type) cooldown.
+	// ALWAYS pass "end" clear transitions and camera_offline/camera_online.
+	bypassCooldown := ev.State == StateEnd || canon == EventCameraOffline || canon == EventCameraOnline
+	devKey := ev.DeviceID
+	if devKey == "" {
+		devKey = ev.Host
+	}
+	cdKey := fmt.Sprintf("%s|%d|%s", devKey, ev.Channel, canon)
+	if !bypassCooldown {
+		cdWindow := cooldownForType(b.cfg, canon)
+		if last, seen := b.cooldown[cdKey]; seen && now.Sub(last) < cdWindow {
+			b.mu.Unlock()
+			return false
+		}
+	}
+
+	// Prune stale dedup and cooldown maps to keep RAM bounded.
 	if len(b.dedup) > 1000 {
 		for k, t := range b.dedup {
 			if now.Sub(t) > 30*time.Second {
@@ -317,115 +527,97 @@ func (b *Bus) Publish(ev Event) bool {
 			}
 		}
 	}
+	if len(b.cooldown) > 2000 {
+		for k, t := range b.cooldown {
+			if now.Sub(t) > 5*time.Minute {
+				delete(b.cooldown, k)
+			}
+		}
+	}
+
 	b.dedup[dedupKey] = now
+	if !bypassCooldown {
+		b.cooldown[cdKey] = now
+	}
 
 	if ev.ID == "" {
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d", dedupKey, now.UnixNano())))
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d", dedupKey, now.UnixNano(), b.totalEvents+1)))
 		ev.ID = "ev_" + hex.EncodeToString(sum[:8])
 	}
 
+	// Store snapshot bytes in the RAM-capped LRU (leaf lock; never calls back into Bus).
+	if len(snapBytes) > 0 && b.snapshots.Put(ev.ID, snapBytes) {
+		ev.HasSnapshot = true
+		ev.SnapshotURL = "/api/events/snapshot?id=" + ev.ID
+	}
+
+	// Retained ring buffer copy MUST NEVER store raw SnapshotB64 / BackgroundB64.
+	ringEv := ev
+	ringEv.SnapshotB64 = ""
+	ringEv.BackgroundB64 = ""
+	ringEv.SnapshotBytes = nil
+
+	// Live SSE copy preserves caller-supplied SnapshotB64 for backward compat
+	// while also exposing HasSnapshot & SnapshotURL.
+	sseEv := ev
+	sseEv.SnapshotBytes = nil
+
 	b.totalEvents++
 	b.lastEventAt = now
-	b.events = append(b.events, ev)
+	b.events = append(b.events, ringEv)
 	if len(b.events) > b.cfg.MaxRetainedEvents {
 		b.events = b.events[len(b.events)-b.cfg.MaxRetainedEvents:]
 	}
 
 	for ch := range b.subs {
 		select {
-		case ch <- ev:
+		case ch <- sseEv:
 		default:
 		}
 	}
 
 	cfg := b.cfg
-	mqttCl := b.mqttClient
+	fetcher := b.snapshotFetcher
+	hasHooks := len(b.hooks) > 0
 	b.mu.Unlock()
 
+	// On-demand async snapshot capture (bounded 2-worker pool, 3s timeout).
+	var snapReady <-chan struct{}
+	if !ev.HasSnapshot && cfg.CaptureSnapshots && fetcher != nil &&
+		ev.State != StateEnd && canon != EventCameraOffline && ev.DeviceID != "" {
+		snapReady = b.enqueueSnapshotCapture(ringEv)
+	}
+
+	// Non-blocking bounded drop-oldest async sink fan-out.
 	if cfg.MQTTEnabled {
-		b.publishMQTT(cfg, mqttCl, ev)
+		mqttEv := ringEv
+		if cfg.MQTTIncludeSnapshot {
+			mqttEv.SnapshotB64 = ev.SnapshotB64
+		}
+		b.mqttQueue.Push(mqttEv)
 	}
-	if cfg.HubPushEnabled && cfg.HubURL != "" {
-		go b.pushToHub(cfg, ev)
+	if cfg.HubPushEnabled && strings.TrimSpace(cfg.HubURL) != "" {
+		hubEv := ringEv
+		// Preserve compact SnapshotB64 if caller provided one; background frames stay stripped.
+		if len(ev.SnapshotB64) > 0 && len(ev.SnapshotB64) <= 256*1024 {
+			hubEv.SnapshotB64 = ev.SnapshotB64
+		}
+		b.hubQueue.Push(hubEv)
 	}
+	if cfg.TelegramEnabled && strings.TrimSpace(cfg.TelegramBotToken) != "" && strings.TrimSpace(cfg.TelegramChatID) != "" {
+		b.telegramQueue.Push(telegramJob{
+			ev:        ringEv,
+			snapReady: snapReady,
+		})
+	}
+	if cfg.WebhookEnabled && strings.TrimSpace(cfg.WebhookURL) != "" {
+		b.webhookQueue.Push(ringEv)
+	}
+	if hasHooks {
+		b.hookQueue.Push(ringEv)
+	}
+
 	return true
-}
-
-func (b *Bus) publishMQTT(cfg config.EventsConfig, cl mqtt.Client, ev Event) {
-	if cl == nil || !cl.IsConnected() {
-		b.mu.Lock()
-		b.connectMQTTLocked()
-		cl = b.mqttClient
-		b.mu.Unlock()
-		if cl == nil || !cl.IsConnected() {
-			return
-		}
-	}
-	outEv := ev
-	if !cfg.MQTTIncludeSnapshot {
-		outEv.SnapshotB64 = ""
-		outEv.BackgroundB64 = ""
-	}
-	data, err := json.Marshal(outEv)
-	if err != nil {
-		return
-	}
-	prefix := strings.TrimSuffix(cfg.MQTTTopicPrefix, "/")
-	devSlug := sanitizeTopicSegment(ev.DeviceID)
-	if devSlug == "" {
-		devSlug = sanitizeTopicSegment(ev.Host)
-	}
-	topic := fmt.Sprintf("%s/%s/%s/ch%d/%s", prefix, sanitizeTopicSegment(ev.BoxID), devSlug, ev.Channel, sanitizeTopicSegment(ev.EventType))
-	tok := cl.Publish(topic, 0, false, data)
-	if tok.WaitTimeout(2*time.Second) && tok.Error() == nil {
-		b.mu.Lock()
-		b.mqttPubCnt++
-		b.mu.Unlock()
-	}
-}
-
-func sanitizeTopicSegment(s string) string {
-	s = strings.TrimSpace(s)
-	var out strings.Builder
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' {
-			out.WriteRune(r)
-		} else {
-			out.WriteByte('_')
-		}
-	}
-	return out.String()
-}
-
-func (b *Bus) pushToHub(cfg config.EventsConfig, ev Event) {
-	url := strings.TrimRight(cfg.HubURL, "/") + "/api/agent/events"
-	body, err := json.Marshal(map[string]any{
-		"box_id": cfg.BoxID,
-		"events": []Event{ev},
-	})
-	if err != nil {
-		return
-	}
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Box-ID", cfg.BoxID)
-	if cfg.HubSecret != "" {
-		req.Header.Set("X-Box-Secret", cfg.HubSecret)
-		req.Header.Set("X-Hub-Key", cfg.HubSecret)
-	}
-	resp, err := b.httpClient.Do(req)
-	if err != nil {
-		return
-	}
-	resp.Body.Close()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		b.mu.Lock()
-		b.hubPushCnt++
-		b.mu.Unlock()
-	}
 }
 
 // IngestRaysharpWebhook parses an inbound Raysharp HTTP webhook payload (from
@@ -457,7 +649,6 @@ func (b *Bus) IngestRaysharpWebhook(remoteHost string, rawBody []byte) ([]Event,
 	var emitted []Event
 	// Case 1: Event/Check / AlarmList style webhook
 	if _, hasAlarmList := dataMap["alarm_list"]; hasAlarmList || dataMap["ai_snap_picture"] != nil {
-		// Reuse raysharp CheckEventItem parser via roundtrip
 		var env struct {
 			AlarmList     json.RawMessage `json:"alarm_list"`
 			AISnapPicture *struct {
@@ -563,18 +754,32 @@ func (b *Bus) fromCheckItem(devID, devName, host, source string, item raysharp.C
 	}
 }
 
-// PollOnce actively polls all Raysharp devices in the inventory once via
+// PollOnce actively polls all enabled Raysharp devices in the inventory once via
 // POST /API/Event/Check and publishes any detected events.
 func (b *Bus) PollOnce(ctx context.Context, cursors map[string]*raysharp.EventCheckCursor) int {
 	if b.inv == nil {
 		return 0
 	}
+	cfg := b.GetConfig()
+	disabled := make(map[string]struct{}, len(cfg.DisabledDevices))
+	for _, raw := range cfg.DisabledDevices {
+		if k := strings.ToLower(strings.TrimSpace(raw)); k != "" {
+			disabled[k] = struct{}{}
+		}
+	}
+
 	devs := b.inv.List()
 	seenHosts := make(map[string]bool)
 	emitted := 0
 
 	for _, d := range devs {
 		if d.Vendor != config.VendorRaysharp || d.Host == "" {
+			continue
+		}
+		if _, dis := disabled[strings.ToLower(strings.TrimSpace(d.ID))]; dis {
+			continue
+		}
+		if _, dis := disabled[strings.ToLower(strings.TrimSpace(d.Host))]; dis {
 			continue
 		}
 		hostKey := fmt.Sprintf("%s:%d", d.Host, d.Port)
@@ -603,31 +808,4 @@ func (b *Bus) PollOnce(ctx context.Context, cursors map[string]*raysharp.EventCh
 		}
 	}
 	return emitted
-}
-
-func (b *Bus) pollLoop(ctx context.Context) {
-	cursors := make(map[string]*raysharp.EventCheckCursor)
-	for {
-		b.mu.RLock()
-		enabled := b.cfg.Enabled
-		interval := time.Duration(b.cfg.PollIntervalSeconds) * time.Second
-		b.mu.RUnlock()
-		if interval < time.Second {
-			interval = 2 * time.Second
-		}
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-b.stopCh:
-			return
-		case <-time.After(interval):
-			if !enabled {
-				continue
-			}
-			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			b.PollOnce(pCtx, cursors)
-			cancel()
-		}
-	}
 }

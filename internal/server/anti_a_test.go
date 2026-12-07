@@ -97,6 +97,7 @@ func TestAntiAGuardian_HTTPHandlers(t *testing.T) {
 	inv, _ := config.LoadInventory(invFile)
 
 	cfg := config.Default()
+	cfg.ConfigPath = filepath.Join(tmpDir, "config.yaml")
 	cfg.AntiA = config.AntiAConfig{
 		Enabled:         true,
 		IntervalMinutes: 30,

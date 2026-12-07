@@ -305,23 +305,62 @@ type AntiAConfig struct {
 	GOP              int    `yaml:"gop,omitempty"`
 }
 
-// EventsConfig configures the real-time AI/Alarm Event Bus (Long-Polling +
-// Inbound Webhook + MQTT Event Publisher + Hub HTTP/Yamux Pusher).
+// EventsConfig configures the real-time AI/Alarm Event Bus (Multi-Vendor
+// Collectors + Inbound Webhooks + Snapshot LRU + Bounded Async Sinks:
+// SSE, MQTT, Hub, Telegram, Outbound Webhook, and internal Go hooks).
 type EventsConfig struct {
-	Enabled             bool   `yaml:"enabled"`
-	BoxID               string `yaml:"box_id"`
-	PollIntervalSeconds int    `yaml:"poll_interval_seconds"` // Default 2
-	MQTTEnabled         bool   `yaml:"mqtt_enabled"`
-	MQTTBrokerHost      string `yaml:"mqtt_broker_host"`
-	MQTTBrokerPort      int    `yaml:"mqtt_broker_port"`
-	MQTTUsername        string `yaml:"mqtt_username,omitempty"`
-	MQTTPassword        string `yaml:"mqtt_password,omitempty"`
-	MQTTTopicPrefix     string `yaml:"mqtt_topic_prefix"`     // Default "kspcam/events"
-	MQTTIncludeSnapshot bool   `yaml:"mqtt_include_snapshot"` // Include Base64 thumbnail in MQTT JSON
-	HubPushEnabled      bool   `yaml:"hub_push_enabled"`
-	HubURL              string `yaml:"hub_url,omitempty"`
-	HubSecret           string `yaml:"hub_secret,omitempty"`
-	MaxRetainedEvents   int    `yaml:"max_retained_events"` // Default 200
+	Enabled                bool     `yaml:"enabled"`
+	BoxID                  string   `yaml:"box_id"`
+	PollIntervalSeconds    int      `yaml:"poll_interval_seconds"`        // Default 2
+	CooldownSeconds        int      `yaml:"cooldown_seconds,omitempty"`   // Default 5 (motion=5s, AI=2s)
+	CaptureSnapshots       bool     `yaml:"capture_snapshots"`            // Default true
+	MaxSnapshotCache       int      `yaml:"max_snapshot_cache,omitempty"` // Default 20 (hard cap 3 MiB)
+	MQTTEnabled            bool     `yaml:"mqtt_enabled"`
+	MQTTBrokerHost         string   `yaml:"mqtt_broker_host"`
+	MQTTBrokerPort         int      `yaml:"mqtt_broker_port"`
+	MQTTUsername           string   `yaml:"mqtt_username,omitempty"`
+	MQTTPassword           string   `yaml:"mqtt_password,omitempty"`
+	MQTTTopicPrefix        string   `yaml:"mqtt_topic_prefix"`     // Default "kspcam/events"
+	MQTTIncludeSnapshot    bool     `yaml:"mqtt_include_snapshot"` // Include Base64 thumbnail in MQTT JSON
+	HubPushEnabled         bool     `yaml:"hub_push_enabled"`
+	HubURL                 string   `yaml:"hub_url,omitempty"`
+	HubSecret              string   `yaml:"hub_secret,omitempty"`
+	TelegramEnabled        bool     `yaml:"telegram_enabled,omitempty"`
+	TelegramBotToken       string   `yaml:"telegram_bot_token,omitempty"` // Encrypted at rest via enc:
+	TelegramChatID         string   `yaml:"telegram_chat_id,omitempty"`
+	TelegramEventTypes     []string `yaml:"telegram_event_types,omitempty"`
+	TelegramMinIntervalSec int      `yaml:"telegram_min_interval_sec,omitempty"` // Default 10
+	TelegramIncludePhoto   bool     `yaml:"telegram_include_photo"`              // Default true
+	WebhookEnabled         bool     `yaml:"webhook_enabled,omitempty"`
+	WebhookURL             string   `yaml:"webhook_url,omitempty"`
+	WebhookSecret          string   `yaml:"webhook_secret,omitempty"` // Encrypted at rest via enc:
+	WebhookEventTypes      []string `yaml:"webhook_event_types,omitempty"`
+	WebhookTimeoutSec      int      `yaml:"webhook_timeout_sec,omitempty"` // Default 5
+	DisabledDevices        []string `yaml:"disabled_devices,omitempty"`    // Optional per-device opt-out list
+	MaxRetainedEvents      int      `yaml:"max_retained_events"`           // Default 200
+}
+
+func (e *EventsConfig) UnmarshalYAML(value *yaml.Node) error {
+	type rawEvents EventsConfig
+	raw := rawEvents{
+		Enabled:                true,
+		PollIntervalSeconds:    2,
+		CooldownSeconds:        5,
+		CaptureSnapshots:       true,
+		MaxSnapshotCache:       20,
+		MQTTBrokerHost:         "127.0.0.1",
+		MQTTBrokerPort:         12369,
+		MQTTTopicPrefix:        "kspcam/events",
+		TelegramMinIntervalSec: 10,
+		TelegramIncludePhoto:   true,
+		WebhookTimeoutSec:      5,
+		MaxRetainedEvents:      200,
+	}
+	if err := value.Decode(&raw); err != nil {
+		return err
+	}
+	*e = EventsConfig(raw)
+	return nil
 }
 
 // BridgeConfig configures the internal NVR / Cam-SD Playback Bridge (:2028)
@@ -473,15 +512,23 @@ func Default() Config {
 			BitrateKbps:     1280,
 		},
 		Events: EventsConfig{
-			Enabled:             true,
-			PollIntervalSeconds: 2,
-			MQTTEnabled:         false,
-			MQTTBrokerHost:      "127.0.0.1",
-			MQTTBrokerPort:      12369,
-			MQTTTopicPrefix:     "kspcam/events",
-			MQTTIncludeSnapshot: false,
-			HubPushEnabled:      false,
-			MaxRetainedEvents:   200,
+			Enabled:                true,
+			PollIntervalSeconds:    2,
+			CooldownSeconds:        5,
+			CaptureSnapshots:       true,
+			MaxSnapshotCache:       20,
+			MQTTEnabled:            false,
+			MQTTBrokerHost:         "127.0.0.1",
+			MQTTBrokerPort:         12369,
+			MQTTTopicPrefix:        "kspcam/events",
+			MQTTIncludeSnapshot:    false,
+			HubPushEnabled:         false,
+			TelegramEnabled:        false,
+			TelegramMinIntervalSec: 10,
+			TelegramIncludePhoto:   true,
+			WebhookEnabled:         false,
+			WebhookTimeoutSec:      5,
+			MaxRetainedEvents:      200,
 		},
 		Bridge: BridgeConfig{
 			Enabled:        true,
@@ -553,15 +600,127 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// Save writes the Config to path as YAML atomically, encrypting Proxy.URL at rest.
+func encryptEventsForDisk(e EventsConfig) EventsConfig {
+	out := e
+	if len(e.TelegramEventTypes) > 0 {
+		out.TelegramEventTypes = append([]string(nil), e.TelegramEventTypes...)
+	}
+	if len(e.WebhookEventTypes) > 0 {
+		out.WebhookEventTypes = append([]string(nil), e.WebhookEventTypes...)
+	}
+	if len(e.DisabledDevices) > 0 {
+		out.DisabledDevices = append([]string(nil), e.DisabledDevices...)
+	}
+	encryptField := func(s string) string {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			return ""
+		}
+		if enc, err := Encrypt(trimmed); err == nil {
+			return enc
+		}
+		return s
+	}
+	out.TelegramBotToken = encryptField(out.TelegramBotToken)
+	out.WebhookSecret = encryptField(out.WebhookSecret)
+	out.HubSecret = encryptField(out.HubSecret)
+	out.MQTTPassword = encryptField(out.MQTTPassword)
+	return out
+}
+
+func decryptEventsSecrets(e *EventsConfig) {
+	if e == nil {
+		return
+	}
+	decryptField := func(name string, val *string) {
+		if strings.HasPrefix(*val, encPrefix) {
+			if pt, err := Decrypt(*val); err == nil {
+				*val = pt
+			} else {
+				log.Printf("config: failed to decrypt events.%s: %v (clearing secret)", name, err)
+				*val = ""
+			}
+		}
+	}
+	decryptField("telegram_bot_token", &e.TelegramBotToken)
+	decryptField("webhook_secret", &e.WebhookSecret)
+	decryptField("hub_secret", &e.HubSecret)
+	decryptField("mqtt_password", &e.MQTTPassword)
+}
+
+// Save writes the Config to path as YAML atomically, encrypting Proxy.URL and
+// Events secrets at rest.
 func (c *Config) Save(path string) error {
 	out := *c
 	out.Proxy = encryptProxyForDisk(out.Proxy)
+	out.Events = encryptEventsForDisk(out.Events)
 	data, err := yaml.Marshal(&out)
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
 	return writeFileAtomic(path, data, 0o640)
+}
+
+// SaveEventsConfig atomically updates ONLY the top-level "events" section in
+// path, preserving all other fields and comments in config.yaml verbatim and
+// encrypting Events secrets at rest. If path does not yet exist, fallback is
+// written with Events set to e.
+func SaveEventsConfig(path string, e EventsConfig, fallback Config) error {
+	encEvents := encryptEventsForDisk(e)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			fb := fallback
+			fb.Events = e
+			return fb.Save(path)
+		}
+		return fmt.Errorf("read config %s: %w", path, err)
+	}
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if doc.Kind == 0 || len(doc.Content) == 0 {
+		fb := fallback
+		fb.Events = e
+		return fb.Save(path)
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return fmt.Errorf("config %s root is not a YAML mapping", path)
+	}
+
+	evBytes, err := yaml.Marshal(&encEvents)
+	if err != nil {
+		return fmt.Errorf("marshal events config: %w", err)
+	}
+	var evDoc yaml.Node
+	if err := yaml.Unmarshal(evBytes, &evDoc); err != nil || len(evDoc.Content) == 0 {
+		return fmt.Errorf("encode events yaml node: %w", err)
+	}
+	evValNode := evDoc.Content[0]
+
+	replaced := false
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == "events" {
+			root.Content[i+1] = evValNode
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		root.Content = append(root.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "events"},
+			evValNode,
+		)
+	}
+
+	outBytes, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("marshal config %s: %w", path, err)
+	}
+	return writeFileAtomic(path, outBytes, 0o640)
 }
 
 // SaveProxyConfig atomically updates ONLY the top-level "proxy" section in path,
@@ -650,6 +809,7 @@ func Load(path string) (Config, error) {
 			cfg.Proxy.URL = ""
 		}
 	}
+	decryptEventsSecrets(&cfg.Events)
 	if !filepath.IsAbs(cfg.Scheduler.SchedulesFile) {
 		if dir := filepath.Dir(path); dir != "" && dir != "." {
 			cfg.Scheduler.SchedulesFile = filepath.Join(dir, cfg.Scheduler.SchedulesFile)
@@ -766,6 +926,12 @@ func (c *Config) applyDefaults() {
 	if c.Events.PollIntervalSeconds <= 0 {
 		c.Events.PollIntervalSeconds = d.Events.PollIntervalSeconds
 	}
+	if c.Events.CooldownSeconds <= 0 {
+		c.Events.CooldownSeconds = d.Events.CooldownSeconds
+	}
+	if c.Events.MaxSnapshotCache <= 0 {
+		c.Events.MaxSnapshotCache = d.Events.MaxSnapshotCache
+	}
 	if c.Events.MQTTBrokerHost == "" {
 		c.Events.MQTTBrokerHost = d.Events.MQTTBrokerHost
 	}
@@ -774,6 +940,12 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Events.MQTTTopicPrefix == "" {
 		c.Events.MQTTTopicPrefix = d.Events.MQTTTopicPrefix
+	}
+	if c.Events.TelegramMinIntervalSec <= 0 {
+		c.Events.TelegramMinIntervalSec = d.Events.TelegramMinIntervalSec
+	}
+	if c.Events.WebhookTimeoutSec <= 0 {
+		c.Events.WebhookTimeoutSec = d.Events.WebhookTimeoutSec
 	}
 	if c.Events.MaxRetainedEvents <= 0 {
 		c.Events.MaxRetainedEvents = d.Events.MaxRetainedEvents

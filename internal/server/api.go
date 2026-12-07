@@ -336,6 +336,9 @@ func (s *Server) handleCamerasUpsert(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if s.events != nil {
+		s.events.SyncInventory()
+	}
 	// Upsert derives the ID (host:port) for new entries; mirror that so we
 	// echo back the saved device rather than an empty lookup.
 	if d.ID == "" {
@@ -395,6 +398,9 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		if saved, ok := s.inv.Get(d.ID); ok {
 			added = append(added, toView(saved))
 		}
+	}
+	if len(added) > 0 && s.events != nil {
+		s.events.SyncInventory()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"added": added, "skipped": res.Skipped})
 }
@@ -664,6 +670,9 @@ func (s *Server) handleCamerasDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if s.events != nil {
+		s.events.SyncInventory()
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -686,6 +695,9 @@ func (s *Server) handleCamerasDeleteBulk(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if deleted > 0 && s.events != nil {
+		s.events.SyncInventory()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "deleted": deleted, "skipped": skipped,
