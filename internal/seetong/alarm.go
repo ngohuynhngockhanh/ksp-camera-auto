@@ -36,34 +36,123 @@ type MotionUpdate struct {
 }
 
 // AlarmReport represents one pushed ALARM_REPORT_MESSAGE / CMD_REPORT_ALARM
-// event (e.g. Alarm_code="40" Alarm_data="HumanFormAlarmOn").
+// event (e.g. Alarm_code="14" Alarm_flag="1|0" Alarm_data="motion detect" or
+// Alarm_code="40" Alarm_data="HumanFormAlarmOn").
 type AlarmReport struct {
-	Channel   int    `json:"channel"`
-	AlarmCode string `json:"alarmCode"`
-	AlarmData string `json:"alarmData"`
-	Timestamp string `json:"timestamp,omitempty"`
-	RawXML    string `json:"rawXml,omitempty"`
+	Channel      int    `json:"channel"`
+	AlarmCode    string `json:"alarmCode"`
+	AlarmFlag    string `json:"alarmFlag,omitempty"`
+	AlarmLevel   string `json:"alarmLevel,omitempty"`
+	AlarmData    string `json:"alarmData"`
+	AlarmAbsTime string `json:"alarmAbsTime,omitempty"`
+	AlarmTime    string `json:"alarmTime,omitempty"`
+	State        string `json:"state,omitempty"` // "start" or "end"
+	Timestamp    string `json:"timestamp,omitempty"`
+	RawXML       string `json:"rawXml,omitempty"`
 }
+
+// AlarmEvent is an alias for AlarmReport used by the shared :8091 mux
+// subscriber API (SubscribeAlarmsShared).
+type AlarmEvent = AlarmReport
 
 // IsHumanForm reports whether this alarm is a human-detection event (Alarm_code="40"
 // or HumanFormAlarmOn/Off).
 func (a AlarmReport) IsHumanForm() bool {
-	return a.AlarmCode == "40" || strings.Contains(strings.ToLower(a.AlarmData), "humanform")
+	if strings.TrimSpace(a.AlarmCode) == "40" {
+		return true
+	}
+	low := strings.ToLower(strings.TrimSpace(a.AlarmData))
+	return strings.Contains(low, "humanform") || strings.Contains(low, "human") || strings.Contains(low, "person")
 }
 
-// IsMotion reports whether this alarm is a motion-detection event.
+// IsMotion reports whether this alarm is a motion-detection event (Alarm_code="14"
+// or "motion detect").
 func (a AlarmReport) IsMotion() bool {
+	if strings.TrimSpace(a.AlarmCode) == "14" {
+		return true
+	}
 	return strings.Contains(strings.ToLower(a.AlarmData), "motion")
 }
 
-// IsActive reports whether this alarm indicates an active/start edge ("...On")
-// rather than a clear/end edge ("...Off").
-func (a AlarmReport) IsActive() bool {
+// IsVehicle reports whether this alarm is a vehicle-detection event.
+func (a AlarmReport) IsVehicle() bool {
 	low := strings.ToLower(strings.TrimSpace(a.AlarmData))
-	if strings.HasSuffix(low, "off") || low == "0" || low == "stop" {
+	return strings.Contains(low, "vehicle") || strings.Contains(low, "car")
+}
+
+// IsRegionDetection reports whether this alarm is a perimeter/region intrusion event.
+func (a AlarmReport) IsRegionDetection() bool {
+	low := strings.ToLower(strings.TrimSpace(a.AlarmData))
+	return strings.Contains(low, "region") || strings.Contains(low, "intrusion") || strings.Contains(low, "perimeter")
+}
+
+// IsCrossBoundary reports whether this alarm is a line-crossing / tripwire event.
+func (a AlarmReport) IsCrossBoundary() bool {
+	low := strings.ToLower(strings.TrimSpace(a.AlarmData))
+	return strings.Contains(low, "crossboundary") || strings.Contains(low, "cross_boundary") ||
+		strings.Contains(low, "linecross") || strings.Contains(low, "tripwire")
+}
+
+// IsActive reports whether this alarm indicates an active/start edge rather than
+// a clear/end edge. Alarm_flag="0" ALWAYS indicates a clear/end transition
+// (fixing false active states on motion detect clear frames). Explicit "...Off" /
+// "stop" / "end" tokens in Alarm_data also report inactive.
+func (a AlarmReport) IsActive() bool {
+	flag := strings.ToLower(strings.TrimSpace(a.AlarmFlag))
+	low := strings.ToLower(strings.TrimSpace(a.AlarmData))
+	if flag == "0" || flag == "false" || flag == "off" || flag == "end" || flag == "stop" {
 		return false
 	}
-	return low != ""
+	if strings.HasSuffix(low, "off") || low == "0" || low == "stop" || low == "end" || low == "clear" {
+		return false
+	}
+	if flag == "1" || flag == "true" || flag == "on" || flag == "start" {
+		return true
+	}
+	return low != "" || strings.TrimSpace(a.AlarmCode) != ""
+}
+
+// NormalizedState returns "start" for active alarms and "end" for clear edges.
+func (a AlarmReport) NormalizedState() string {
+	if a.IsActive() {
+		return "start"
+	}
+	return "end"
+}
+
+// CanonicalEventType maps Seetong's Alarm_code and Alarm_data to a canonical
+// vendor-neutral event category ("human", "vehicle", "intrusion", "line_cross",
+// "motion", "tamper", "audio", "io_alarm", or fallback lowercased token).
+func (a AlarmReport) CanonicalEventType() string {
+	low := strings.ToLower(strings.TrimSpace(a.AlarmData))
+	switch {
+	case a.IsCrossBoundary():
+		return "line_cross"
+	case a.IsRegionDetection():
+		return "intrusion"
+	case a.IsVehicle():
+		return "vehicle"
+	case a.IsHumanForm():
+		return "human"
+	case a.IsMotion():
+		return "motion"
+	case strings.Contains(low, "tamper") || strings.Contains(low, "shelter") || strings.Contains(low, "blind"):
+		return "tamper"
+	case strings.Contains(low, "audio") || strings.Contains(low, "sound"):
+		return "audio"
+	case strings.Contains(low, "io") || strings.Contains(low, "input"):
+		return "io_alarm"
+	case strings.Contains(low, "videoloss") || strings.Contains(low, "video_loss"):
+		return "videoloss"
+	default:
+		if low != "" {
+			return low
+		}
+		if code := strings.TrimSpace(a.AlarmCode); code != "" {
+			return "alarm_" + code
+		}
+		return "unknown"
+	}
 }
 
 // GetMotionConfig queries GET 802 and parses <MotionDetectAlarm>.
@@ -216,18 +305,70 @@ func parseAlarmFromNodes(nodes []*xmlElem, channel int, raw string) (*AlarmRepor
 		return nil, fmt.Errorf("seetong: alarm report missing <ALARM_INFO>")
 	}
 	code := strings.TrimSpace(info.AttrOr("Alarm_code", info.AttrOr("AlarmCode", "")))
+	flag := strings.TrimSpace(info.AttrOr("Alarm_flag", info.AttrOr("AlarmFlag", "")))
+	level := strings.TrimSpace(info.AttrOr("Alarm_level", info.AttrOr("AlarmLevel", "")))
 	data := strings.TrimSpace(info.AttrOr("Alarm_data", info.AttrOr("AlarmData", "")))
+	absTime := strings.TrimSpace(info.AttrOr("Alarm_absTime", info.AttrOr("AlarmAbsTime", "")))
 	ts := strings.TrimSpace(info.AttrOr("Time", info.AttrOr("Alarm_time", "")))
+
+	alarmTime := ""
+	if timeEl := findElem(nodes, "ALARM_TIME", "AlarmTime"); timeEl != nil {
+		alarmTime = parseAlarmTimeElem(timeEl)
+	}
+	if ts == "" {
+		if alarmTime != "" {
+			ts = alarmTime
+		} else if absTime != "" {
+			ts = absTime
+		}
+	}
+
 	if chStr, ok := info.Attr("Channel"); ok {
 		if n := info.AttrInt("Channel", channel); chStr != "" {
 			channel = n
 		}
 	}
-	return &AlarmReport{
-		Channel:   channel,
-		AlarmCode: code,
-		AlarmData: data,
-		Timestamp: ts,
-		RawXML:    raw,
-	}, nil
+	rep := &AlarmReport{
+		Channel:      channel,
+		AlarmCode:    code,
+		AlarmFlag:    flag,
+		AlarmLevel:   level,
+		AlarmData:    data,
+		AlarmAbsTime: absTime,
+		AlarmTime:    alarmTime,
+		Timestamp:    ts,
+		RawXML:       raw,
+	}
+	rep.State = rep.NormalizedState()
+	return rep, nil
+}
+
+func parseAlarmTimeElem(el *xmlElem) string {
+	if el == nil {
+		return ""
+	}
+	for _, k := range []string{"Time", "DateTime", "Alarm_time", "AbsTime"} {
+		if v := strings.TrimSpace(el.AttrOr(k, "")); v != "" {
+			return v
+		}
+	}
+	year := el.AttrInt("Year", el.AttrInt("year", 0))
+	month := el.AttrInt("Month", el.AttrInt("month", 0))
+	day := el.AttrInt("Day", el.AttrInt("day", 0))
+	if year > 0 && month >= 1 && month <= 12 && day >= 1 && day <= 31 {
+		hour := el.AttrInt("Hour", el.AttrInt("hour", 0))
+		minute := el.AttrInt("Minute", el.AttrInt("Min", el.AttrInt("minute", 0)))
+		second := el.AttrInt("Second", el.AttrInt("Sec", el.AttrInt("second", 0)))
+		if hour < 0 || hour > 23 {
+			hour = 0
+		}
+		if minute < 0 || minute > 59 {
+			minute = 0
+		}
+		if second < 0 || second > 59 {
+			second = 0
+		}
+		return fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d", year, month, day, hour, minute, second)
+	}
+	return strings.TrimSpace(el.Text)
 }

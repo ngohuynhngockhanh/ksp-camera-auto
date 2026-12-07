@@ -812,6 +812,8 @@ func TestForceIFrameIPCAndNVRAndEphemeralConcurrentMakeKeyFrame(t *testing.T) {
 	if len(gotIPC) != 1 || gotIPC[0] != `<REQUEST_PARAM Camera="0" Stream="1"/>` {
 		t.Fatalf("unexpected IPC CTRL 1032 XML: %v", gotIPC)
 	}
+	// Release Step 1's pooled :8091 lease so Step 3 exercises a fresh dial through opts.DialContext.
+	_ = ipcCli.Close()
 
 	// 2. Direct Client.ForceIFrame NVR (channel > 0)
 	nvrCli := New("127.0.0.1", nvrSrv.port, rpTestUser(), rpTestCred(), 2*time.Second)

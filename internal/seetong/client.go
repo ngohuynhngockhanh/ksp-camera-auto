@@ -69,6 +69,15 @@ const (
 	CodeGetAlarmAll   = "800"
 	CodeGetMotion     = "802"
 
+	// Smart AI, Light & Active Deterrence GET codes (live-verified on TR38Y22 & TR38Y51)
+	CodeGetLightConfig      = "1300"
+	CodeGetSmartPerimeter   = "1402"
+	CodeGetVehiclePerimeter = "1412"
+	CodeGetVehicleDetect    = "1415"
+	CodeGetHumanFormDetect  = "1417"
+	CodeGetLightAudioAlarm  = "1492"
+	CodeGetSmartDetection   = "1498"
+
 	// SET codes (SYSTEM_CONFIG_SET_MESSAGE)
 	CodeSetTime        = "222"
 	CodeSetUsers       = "223"
@@ -84,7 +93,18 @@ const (
 	CodeSetMask        = "529"
 	CodeSetStreamAcc   = "620"
 	CodeSetRecord      = "720"
+	CodeSetAlarmAll    = "820"
 	CodeSetMotion      = "822"
+
+	// Smart AI, Light & Active Deterrence SET codes (live-verified lossless RMW on TR38Y22 & TR38Y51).
+	// Note: VehicleDetection (1415->1414) and HumanFormDetection (1417->1416) use SET = GET - 1!
+	CodeSetLightConfig      = "1301"
+	CodeSetSmartPerimeter   = "1403"
+	CodeSetVehiclePerimeter = "1413"
+	CodeSetVehicleDetect    = "1414"
+	CodeSetHumanFormDetect  = "1416"
+	CodeSetLightAudioAlarm  = "1493"
+	CodeSetSmartDetection   = "1499"
 
 	// CTRL codes (SYSTEM_CONTROL_MESSAGE)
 	CodeCtrlSetTime      = "1005"
@@ -103,9 +123,10 @@ const (
 	CodeReportAlarm    = "CMD_REPORT_ALARM"
 )
 
-// Client manages one authenticated persistent TCP 8091 control session to a
-// Seetong / Topsee IP camera, serialized by a mutex to respect the device's
-// single-session comm_server behavior.
+// Client manages an authenticated TCP 8091 control handle to a Seetong /
+// Topsee IP camera, backed by SharedPool so short-lived config/PTZ/ForceIFrame
+// RPCs transparently share the single persistent :8091 comm_server session with
+// any active EventBus alarm subscribers.
 type Client struct {
 	host         string
 	port         int
@@ -113,18 +134,21 @@ type Client struct {
 	username     string
 	password     string
 	timeout      time.Duration
+	pool         *SharedPool
 	dialContext  func(ctx context.Context, network, addr string) (net.Conn, error)
 	onAlarm      func(AlarmReport)
 	snapshotFunc func(ctx context.Context, host, rtspURL string) ([]byte, error)
 
 	mu        sync.Mutex
-	conn      net.Conn
+	lease     *muxConn
 	sessionID string
 	userGroup string
 }
 
-// New creates a lazy Client for a Seetong/Topsee camera. New never touches the
-// network; the first RPC dials and authenticates on TCP port (default 8091).
+// New creates a lazy Client for a Seetong/Topsee camera bound to
+// DefaultSharedPool(). New never touches the network; the first RPC dials and
+// authenticates on TCP port (default 8091) or transparently reuses an active
+// shared session for the same (host, port, credentials).
 func New(host string, port int, username, password string, timeout time.Duration) *Client {
 	if port <= 0 {
 		port = DefaultPort
@@ -139,6 +163,7 @@ func New(host string, port int, username, password string, timeout time.Duration
 		username: username,
 		password: password,
 		timeout:  timeout,
+		pool:     DefaultSharedPool(),
 	}
 }
 
@@ -202,42 +227,44 @@ func (c *Client) UserGroup() string {
 	return c.userGroup
 }
 
-// Close cleanly closes any open TCP 8091 session so the camera's comm_server
-// immediately releases the session slot.
+// Close cleanly releases this Client's lease on the shared TCP 8091 session.
+// When zero RPC leases and zero alarm subscribers remain, the underlying TCP
+// socket is closed immediately so the camera's comm_server releases its slot.
 func (c *Client) Close() error {
 	c.mu.Lock()
-	conn := c.conn
-	c.conn = nil
+	lease := c.lease
+	c.lease = nil
 	c.sessionID = ""
 	c.userGroup = ""
 	c.mu.Unlock()
-	if conn != nil {
-		return conn.Close()
+	if lease != nil {
+		lease.releaseRPC()
 	}
 	return nil
 }
 
-// Connect dials and authenticates on TCP 8091 if not already connected.
+// Connect dials and authenticates on TCP 8091 (or reuses an active pooled
+// session) if this Client does not already hold a live lease.
 func (c *Client) Connect(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	_, alarms, _, err := c.ensureLease(ctx, false)
 	c.mu.Lock()
-	alarms, err := c.ensureLoggedInLocked(ctx)
 	handler := c.onAlarm
 	c.mu.Unlock()
 	dispatchAlarms(handler, alarms)
 	return err
 }
 
-// Login forces a fresh TCP 8091 dial and USER_AUTH_MESSAGE handshake.
+// Login acquires a fresh TCP 8091 USER_AUTH_MESSAGE session (retiring any idle
+// unsubscribed pooled connection first).
 func (c *Client) Login(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	_, alarms, _, err := c.ensureLease(ctx, true)
 	c.mu.Lock()
-	c.resetConnLocked()
-	alarms, err := c.ensureLoggedInLocked(ctx)
 	handler := c.onAlarm
 	c.mu.Unlock()
 	dispatchAlarms(handler, alarms)
@@ -253,49 +280,54 @@ func (c *Client) RoundTrip(ctx context.Context, msgType, msgCode, bodyXML string
 }
 
 // RoundTripChannel sends one framed XML message on the given channel and waits
-// for the matching reply Envelope.
+// for the matching reply Envelope over the shared :8091 session.
 func (c *Client) RoundTripChannel(ctx context.Context, msgType, msgCode string, channel int, bodyXML string) (*Envelope, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
 	c.mu.Lock()
+	timeout := c.timeout
+	c.mu.Unlock()
+
 	var alarms []AlarmReport
 	var env *Envelope
 	var err error
 
 	for attempt := 0; attempt < 2; attempt++ {
-		reused := c.conn != nil && c.sessionID != ""
+		var mc *muxConn
 		var loginAlarms []AlarmReport
-		loginAlarms, err = c.ensureLoggedInLocked(ctx)
+		var reused bool
+		mc, loginAlarms, reused, err = c.ensureLease(ctx, false)
 		alarms = append(alarms, loginAlarms...)
 		if err != nil {
 			if attempt == 0 && reused && isReconnectableErr(err) && ctx.Err() == nil {
-				c.resetConnLocked()
 				continue
 			}
 			break
 		}
 
 		var rpcAlarms []AlarmReport
-		env, rpcAlarms, err = c.exchangeLocked(ctx, msgType, msgCode, channel, bodyXML)
+		env, rpcAlarms, err = mc.roundTrip(ctx, timeout, msgType, msgCode, channel, bodyXML)
 		alarms = append(alarms, rpcAlarms...)
 		if err == nil {
 			break
 		}
 		if errors.Is(err, ErrEncryptedFrame) || errors.Is(err, ErrInvalidMagic) || errors.Is(err, ErrFrameTooLarge) {
-			c.resetConnLocked()
+			c.dropLease(mc, true)
 			break
 		}
 		if attempt == 0 && isReconnectableErr(err) && ctx.Err() == nil {
-			c.resetConnLocked()
+			c.dropLease(mc, true)
 			continue
 		}
 		if isReconnectableErr(err) {
-			c.resetConnLocked()
+			c.dropLease(mc, true)
 		}
 		break
 	}
 
+	c.mu.Lock()
 	handler := c.onAlarm
 	c.mu.Unlock()
 
@@ -324,169 +356,69 @@ func (c *Client) doOK(ctx context.Context, msgType, msgCode string, channel int,
 	return env, nil
 }
 
-func (c *Client) resetConnLocked() {
-	if c.conn != nil {
-		_ = c.conn.Close()
-		c.conn = nil
+func (c *Client) ensureLease(ctx context.Context, forceFresh bool) (*muxConn, []AlarmReport, bool, error) {
+	c.mu.Lock()
+	if !forceFresh && c.lease != nil && !c.lease.isDead() {
+		mc := c.lease
+		c.mu.Unlock()
+		return mc, nil, true, nil
 	}
+	old := c.lease
+	c.lease = nil
 	c.sessionID = ""
 	c.userGroup = ""
-}
+	pool := c.pool
+	host := c.host
+	port := c.port
+	user := c.username
+	pass := c.password
+	timeout := c.timeout
+	dialer := c.dialContext
+	c.mu.Unlock()
 
-func (c *Client) ensureLoggedInLocked(ctx context.Context) ([]AlarmReport, error) {
-	if c.conn != nil && c.sessionID != "" {
-		return nil, nil
+	if old != nil {
+		old.releaseRPC()
 	}
-	if c.host == "" {
-		return nil, fmt.Errorf("seetong: empty host")
-	}
-
-	c.resetConnLocked()
-
-	addr := net.JoinHostPort(c.host, strconv.Itoa(c.port))
-	dialFn := c.dialContext
-	if dialFn == nil {
-		dialFn = proxy.DialContextWithTimeoutFunc(c.timeout)
+	if pool == nil {
+		pool = DefaultSharedPool()
 	}
 
-	dialCtx := ctx
-	var cancel context.CancelFunc
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		dialCtx, cancel = context.WithTimeout(ctx, c.timeout)
-		defer cancel()
-	}
-
-	conn, err := dialFn(dialCtx, "tcp", addr)
+	mc, alarms, reused, err := pool.acquireRPC(ctx, host, port, user, pass, timeout, dialer, forceFresh)
 	if err != nil {
-		return nil, fmt.Errorf("seetong: dial %s: %w", addr, err)
-	}
-	if tc, ok := conn.(*net.TCPConn); ok {
-		_ = tc.SetNoDelay(true)
-	}
-	c.conn = conn
-
-	authBody := fmt.Sprintf(`<USER_AUTH_PARAM Username="%s" Password="%s" AuthMethod="1"/>`,
-		EscapeXMLAttr(c.username), EscapeXMLAttr(c.password))
-	// Notice wantCode == "" on login: cameras may reply with Msg_code="0",
-	// "CMD_USER_AUTH", or "" while pushing unsolicited ALARM_REPORT_MESSAGE
-	// frames before USER_AUTH_RESPONSE.
-	env, alarms, err := c.exchangeLocked(ctx, MsgTypeUserAuth, CodeUserAuth, 0, authBody, true)
-	if err != nil {
-		c.resetConnLocked()
-		if errors.Is(err, ErrAuthFailed) {
-			return alarms, err
-		}
-		return alarms, fmt.Errorf("seetong: login %s: %w", addr, err)
+		return nil, alarms, false, err
 	}
 
-	if env.FlagInt() < 0 {
-		c.resetConnLocked()
-		return alarms, fmt.Errorf("%w: flag=%d", ErrAuthFailed, env.FlagInt())
+	c.mu.Lock()
+	if !forceFresh && c.lease != nil && !c.lease.isDead() {
+		existing := c.lease
+		c.mu.Unlock()
+		mc.releaseRPC()
+		return existing, alarms, true, nil
 	}
-
-	elems, parseErr := parseXMLFragment(env.Body.InnerXML)
-	if parseErr != nil {
-		c.resetConnLocked()
-		return alarms, fmt.Errorf("%w: malformed auth response: %v", ErrAuthFailed, parseErr)
-	}
-	respEl := findElem(elems, "USER_AUTH_RESPONSE")
-	sessionID := ""
-	group := ""
-	if respEl != nil {
-		sessionID = strings.TrimSpace(respEl.AttrOr("Sessionid", ""))
-		group = strings.TrimSpace(respEl.AttrOr("Group", ""))
-		if res := strings.ToLower(strings.TrimSpace(respEl.AttrOr("Result", ""))); res == "fail" || res == "failed" || res == "error" || res == "false" {
-			c.resetConnLocked()
-			return alarms, fmt.Errorf("%w: result=%s", ErrAuthFailed, res)
-		}
-	}
-	if sessionID == "" {
-		sessionID = strings.TrimSpace(env.Header.SessionID)
-	}
-	if sessionID == "" || sessionID == "0" {
-		c.resetConnLocked()
-		return alarms, fmt.Errorf("%w: empty session id", ErrAuthFailed)
-	}
-
-	c.sessionID = sessionID
-	c.userGroup = group
-	return alarms, nil
+	c.lease = mc
+	c.sessionID = mc.sessionID
+	c.userGroup = mc.userGroup
+	c.mu.Unlock()
+	return mc, alarms, reused, nil
 }
 
-// exchangeLocked writes one framed request and reads until the matching reply.
-// matchAnyCode (used for login) matches any Msg_code on wantType.
-func (c *Client) exchangeLocked(ctx context.Context, msgType, msgCode string, channel int, bodyXML string, matchAnyCode ...bool) (*Envelope, []AlarmReport, error) {
-	conn := c.conn
-	if conn == nil {
-		return nil, nil, io.EOF
+func (c *Client) dropLease(mc *muxConn, retire bool) {
+	if mc == nil {
+		return
 	}
-
-	deadline := time.Now().Add(c.timeout)
-	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
-		deadline = dl
+	if retire {
+		mc.retire()
 	}
-	_ = conn.SetDeadline(deadline)
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = conn.SetDeadline(time.Now())
-	})
-	defer func() {
-		stopCancel()
-		_ = conn.SetDeadline(time.Time{})
-	}()
-
-	req := BuildEnvelope(msgType, msgCode, channel, 0, c.sessionID, bodyXML)
-	if err := WriteFrame(conn, req); err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		return nil, nil, err
+	c.mu.Lock()
+	if c.lease == mc {
+		c.lease = nil
+		c.sessionID = ""
+		c.userGroup = ""
+		c.mu.Unlock()
+		mc.releaseRPC()
+		return
 	}
-
-	wantCode := msgCode
-	if len(matchAnyCode) > 0 && matchAnyCode[0] {
-		wantCode = ""
-	}
-	return c.recvUntilLocked(ctx, msgType, wantCode)
-}
-
-// recvUntilLocked reads frames until a reply matching (wantType, wantCode)
-// arrives, transparently skipping unsolicited ALARM_REPORT_MESSAGE and
-// AUXPTZ_HEARTBEAT_MESSAGE frames (including those sent prior to login reply).
-func (c *Client) recvUntilLocked(ctx context.Context, wantType, wantCode string) (*Envelope, []AlarmReport, error) {
-	var alarms []AlarmReport
-
-	for i := 0; i < maxUnsolicitedSkip; i++ {
-		raw, err := ReadFrame(c.conn)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, alarms, ctx.Err()
-			}
-			return nil, alarms, err
-		}
-		env, err := DecodeEnvelope(raw)
-		if err != nil {
-			return nil, alarms, err
-		}
-
-		// Unsolicited alarm push (e.g. HumanFormAlarmOn) — record and continue.
-		if isUnsolicitedAlarm(env) {
-			if rep, perr := parseAlarmFromEnvelope(env); perr == nil && rep != nil {
-				alarms = append(alarms, *rep)
-			}
-			continue
-		}
-		// Unsolicited heartbeat push — skip cleanly.
-		if strings.EqualFold(env.Header.MsgType, MsgTypeHeartbeat) {
-			continue
-		}
-
-		typeMatch := wantType == "" || strings.EqualFold(env.Header.MsgType, wantType)
-		codeMatch := wantCode == "" || strings.EqualFold(env.Header.MsgCode, wantCode)
-		if typeMatch && codeMatch {
-			return env, alarms, nil
-		}
-	}
-	return nil, alarms, fmt.Errorf("seetong: exceeded %d unsolicited frames waiting for %s/%s", maxUnsolicitedSkip, wantType, wantCode)
+	c.mu.Unlock()
 }
 
 func isUnsolicitedAlarm(env *Envelope) bool {

@@ -2073,6 +2073,54 @@ func (s *seetongCamera) GetDeviceCapabilities(ctx context.Context) (DeviceCapabi
 		hasSmartIR = picCaps.HasOverexposureCtrl
 	}
 
+	// Dynamically probe live Local AI, Active Deterrence, and Auto-Tracking
+	// capabilities (TR38Y22 vs TR38Y51 feature asymmetry). Every probe is
+	// best-effort so older firmware or minimal mocks never fail GetDeviceCapabilities.
+	supportsSMD := false
+	hasVehicleDetect := false
+	hasSmartPerimeter := false
+	hasVehiclePerimeter := false
+	supportsSmartTrack := false
+	supportsDetLight := false
+	supportsDetSpeaker := false
+
+	if hf, herr := s.client.GetHumanFormDetection(ctx); herr == nil && hf != nil {
+		supportsSMD = true
+	}
+	if vd, verr := s.client.GetVehicleDetection(ctx); verr == nil && vd != nil {
+		hasVehicleDetect = true
+	}
+	if sp, serr := s.client.GetSmartPerimeter(ctx); serr == nil && sp != nil {
+		hasSmartPerimeter = true
+		if sp.Region.HasTrackEnable || sp.CrossBoundary.HasTrackEnable {
+			supportsSmartTrack = true
+		}
+	}
+	if vp, vperr := s.client.GetVehiclePerimeter(ctx); vperr == nil && vp != nil {
+		hasVehiclePerimeter = true
+	}
+	if lc, lerr := s.client.GetLightConfig(ctx); lerr == nil && lc != nil {
+		supportsDetLight = true
+	}
+	if la, laerr := s.client.GetLightAudioAlarm(ctx); laerr == nil && la != nil {
+		supportsDetSpeaker = true
+	}
+	if ac, aerr := s.client.GetAlarmConfig(ctx); aerr == nil && ac != nil && ac.HasDriveAway {
+		supportsDetLight = true
+		supportsDetSpeaker = true
+	}
+
+	eventTypes := []string{"MotionDetect", "HumanForm"}
+	if hasSmartPerimeter {
+		eventTypes = append(eventTypes, "RegionDetection", "CrossBoundary")
+	}
+	if hasVehicleDetect {
+		eventTypes = append(eventTypes, "VehicleDetect")
+	}
+	if hasVehiclePerimeter {
+		eventTypes = append(eventTypes, "VehicleRegion", "VehicleCrossBoundary")
+	}
+
 	return DeviceCapabilitiesInfo{
 		Resolutions:               resolutions,
 		VideoCodecs:               videoCodecs,
@@ -2086,14 +2134,14 @@ func (s *seetongCamera) GetDeviceCapabilities(ctx context.Context) (DeviceCapabi
 		ShowStringNumber:          1,
 		PTZSupported:              true,
 		MaxPresets:                255,
-		EventTypes:                []string{"MotionDetect", "HumanForm"},
+		EventTypes:                eventTypes,
 		QuotaRatioSupported:       false,
 		Vendor:                    "seetong",
 		MaxPTZSpeed:               8,
-		SupportsDeterrenceLight:   false,
-		SupportsDeterrenceSpeaker: false,
-		SupportsSMD:               false,
-		SupportsImouSmartTrack:    false,
+		SupportsDeterrenceLight:   supportsDetLight,
+		SupportsDeterrenceSpeaker: supportsDetSpeaker,
+		SupportsSMD:               supportsSMD,
+		SupportsImouSmartTrack:    supportsSmartTrack,
 		SupportsImouLensMask:      false,
 		SupportsSMART:             false,
 		SupportsNVRChannels:       false,
