@@ -2426,3 +2426,74 @@ func (c *Client) DeleteMask(ctx context.Context, token string) error {
 	_, err := c.callService(ctx, NSMedia2, body, true, true)
 	return err
 }
+
+func normalizeSyncPointError(err error) error {
+	if err == nil || errors.Is(err, ErrUnsupported) {
+		return err
+	}
+	var se *SOAPError
+	if errors.As(err, &se) {
+		combined := strings.ToLower(se.Subcode + " " + se.Reason + " " + se.Body)
+		if strings.Contains(combined, "methodnotsupported") ||
+			strings.Contains(combined, "method not supported") ||
+			strings.Contains(combined, "actionnotsupported") ||
+			strings.Contains(combined, "action not supported") ||
+			strings.Contains(combined, "optionalactionnotimplemented") ||
+			strings.Contains(combined, "notimplemented") ||
+			strings.Contains(combined, "not supported") ||
+			strings.Contains(combined, "unsupported") {
+			return fmt.Errorf("%w: %w", ErrUnsupported, err)
+		}
+	}
+	return err
+}
+
+// SetSynchronizationPoint requests an immediate intra-frame (IDR keyframe) on
+// the active stream for 0-based channel ch0 and stream index (0=main, 1=sub...).
+// It resolves the profile token via cached topology (GetProfiles), tries ONVIF
+// Media2 (tr2:SetSynchronizationPoint) first when available, and falls back to
+// ONVIF Media1 (trt:SetSynchronizationPoint). SOAP ActionNotSupported and
+// MethodNotSupported faults are mapped cleanly to ErrUnsupported.
+func (c *Client) SetSynchronizationPoint(ctx context.Context, ch0, stream int) error {
+	if c == nil {
+		return fmt.Errorf("%w: nil client", ErrInvalidParam)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	_, slot, err := c.ResolveStream(ctx, ch0, stream)
+	if err != nil {
+		return err
+	}
+	profToken := strings.TrimSpace(slot.ProfileToken)
+	if profToken == "" {
+		return fmt.Errorf("%w: channel %d stream %d has no profile token", ErrUnsupported, ch0, stream)
+	}
+
+	if c.HasService(ctx, NSMedia2) {
+		body := fmt.Sprintf(`<tr2:SetSynchronizationPoint><tr2:ProfileToken>%s</tr2:ProfileToken></tr2:SetSynchronizationPoint>`,
+			xmlEscapeText(profToken))
+		_, m2Err := c.callService(ctx, NSMedia2, body, true, false)
+		if m2Err == nil {
+			return nil
+		}
+		m2Err = normalizeSyncPointError(m2Err)
+		if errors.Is(m2Err, ErrAuthFailed) || errors.Is(m2Err, ErrAccountLocked) || errors.Is(m2Err, ErrAuthorityDenied) {
+			return m2Err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+
+	body1 := fmt.Sprintf(`<trt:SetSynchronizationPoint><trt:ProfileToken>%s</trt:ProfileToken></trt:SetSynchronizationPoint>`,
+		xmlEscapeText(profToken))
+	if _, err := c.callService(ctx, NSMedia1, body1, true, false); err != nil {
+		return normalizeSyncPointError(err)
+	}
+	return nil
+}

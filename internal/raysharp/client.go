@@ -17,6 +17,7 @@ import (
 	"crypto/md5"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -186,20 +187,40 @@ type Client struct {
 	cookie    string
 	csrfToken string
 	devType   string
+	streamKI  string
+	dialCtx   func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // New creates a new Raysharp client. Like hik.Dial, it does not dial the
 // network immediately; authentication occurs lazily on first Call or explicitly
 // via Login().
 func New(host string, port int, username, password string, timeout time.Duration) *Client {
+	return NewWithTLS(host, port, false, username, password, timeout)
+}
+
+// NewWithTLS creates a new Raysharp client over HTTP (useHTTPS=false, default
+// port 80) or HTTPS (useHTTPS=true, default port 443 with self-signed TLS
+// support for embedded camera certificates).
+func NewWithTLS(host string, port int, useHTTPS bool, username, password string, timeout time.Duration) *Client {
 	if port <= 0 {
-		port = 80
+		if useHTTPS {
+			port = 443
+		} else {
+			port = 80
+		}
 	}
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
 	scheme := "http"
-	base := fmt.Sprintf("%s://%s:%d", scheme, host, port)
+	if useHTTPS {
+		scheme = "https"
+	}
+	tr := proxy.HTTPTransportWithTimeout(nil, timeout)
+	if useHTTPS {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // self-signed camera certs
+	}
+	base := fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(strings.TrimSpace(host), strconv.Itoa(port)))
 	return &Client{
 		baseURL:  base,
 		host:     host,
@@ -209,7 +230,7 @@ func New(host string, port int, username, password string, timeout time.Duration
 		timeout:  timeout,
 		httpClient: &http.Client{
 			Timeout:   timeout,
-			Transport: proxy.HTTPTransportWithTimeout(nil, timeout),
+			Transport: tr,
 		},
 	}
 }
@@ -219,8 +240,14 @@ func (c *Client) SetDialContext(dialFn func(ctx context.Context, network, addr s
 	if c == nil || dialFn == nil {
 		return
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.dialCtx = dialFn
 	tr := proxy.HTTPTransportWithTimeout(nil, c.timeout)
 	tr.DialContext = dialFn
+	if strings.HasPrefix(strings.ToLower(c.baseURL), "https://") {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // self-signed camera certs
+	}
 	c.httpClient = &http.Client{
 		Timeout:   c.timeout,
 		Transport: tr,
@@ -234,6 +261,10 @@ func NewWithBaseURL(baseURL, username, password string, timeout time.Duration) *
 		timeout = 10 * time.Second
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
+	tr := proxy.HTTPTransportWithTimeout(nil, timeout)
+	if strings.HasPrefix(strings.ToLower(baseURL), "https://") {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // self-signed camera certs
+	}
 	return &Client{
 		baseURL:    baseURL,
 		host:       "127.0.0.1",
@@ -241,7 +272,7 @@ func NewWithBaseURL(baseURL, username, password string, timeout time.Duration) *
 		username:   username,
 		password:   password,
 		timeout:    timeout,
-		httpClient: &http.Client{Timeout: timeout, Transport: proxy.HTTPTransportWithTimeout(nil, timeout)},
+		httpClient: &http.Client{Timeout: timeout, Transport: tr},
 	}
 }
 
@@ -472,16 +503,60 @@ func (c *Client) extractSessionLocked(resp *http.Response, body []byte) error {
 	if csrf != "" {
 		c.csrfToken = strings.TrimSpace(strings.Split(csrf, ",")[0])
 	}
-	if c.csrfToken == "" && len(env.Data) > 0 {
+	if len(env.Data) > 0 {
 		var ld struct {
 			Token string `json:"token"`
+			KI    string `json:"KI"`
+			KILow string `json:"ki"`
 		}
-		if json.Unmarshal(env.Data, &ld) == nil && ld.Token != "" {
-			c.csrfToken = ld.Token
+		if json.Unmarshal(env.Data, &ld) == nil {
+			if c.csrfToken == "" && ld.Token != "" {
+				c.csrfToken = ld.Token
+			}
+			if ld.KI != "" {
+				c.streamKI = strings.TrimSpace(ld.KI)
+			} else if ld.KILow != "" {
+				c.streamKI = strings.TrimSpace(ld.KILow)
+			}
+		}
+	}
+	if c.streamKI == "" {
+		if hdrKI := strings.TrimSpace(resp.Header.Get("KI")); hdrKI != "" {
+			c.streamKI = hdrKI
+		} else if hdrXKI := strings.TrimSpace(resp.Header.Get("X-KI")); hdrXKI != "" {
+			c.streamKI = hdrXKI
 		}
 	}
 	c.loggedIn = true
 	return nil
+}
+
+// BaseURL returns the configured scheme://host:port base URL.
+func (c *Client) BaseURL() string {
+	if c == nil {
+		return ""
+	}
+	return c.baseURL
+}
+
+// SessionCredentials returns a thread-safe snapshot of the active session's
+// Cookie, X-csrftoken, optional stream encryption KI material, and login state.
+func (c *Client) SessionCredentials() (cookie, csrfToken, streamKI string, loggedIn bool) {
+	if c == nil {
+		return "", "", "", false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cookie, c.csrfToken, c.streamKI, c.loggedIn
+}
+
+func (c *Client) dialContextFunc() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.dialCtx
 }
 
 // DeviceType returns the device_type reported during login (e.g. "N10256-16HDD" or "IPC").
@@ -716,6 +791,7 @@ func (c *Client) Close() error {
 	c.loggedIn = false
 	c.cookie = ""
 	c.csrfToken = ""
+	c.streamKI = ""
 	c.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

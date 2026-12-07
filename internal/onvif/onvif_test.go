@@ -1136,3 +1136,182 @@ func TestDahuaServiceLayoutMedia1FallbackNetworkAndPTZ(t *testing.T) {
 		t.Fatalf("RemovePTZPreset: %v", err)
 	}
 }
+
+func TestSetSynchronizationPointMedia2FallbackAndUnsupported(t *testing.T) {
+	const (
+		profMain = "prof_main_0"
+		profSub  = "prof_sub_1"
+		vscTok   = "vsc_0"
+		vecMain  = "vec_0"
+		vecSub   = "vec_1"
+	)
+
+	profilesMedia2XML := func() string {
+		return soapOK(fmt.Sprintf(
+			`<tr2:GetProfilesResponse>`+
+				`<tr2:Profiles %s="%s"><tr2:Name>Main</tr2:Name><tr2:Configurations>`+
+				`<tr2:VideoSource %s="%s"><tt:SourceToken>vs_0</tt:SourceToken></tr2:VideoSource>`+
+				`<tr2:VideoEncoder %s="%s"><tt:Name>V0</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>1920</tt:Width><tt:Height>1080</tt:Height></tt:Resolution></tr2:VideoEncoder>`+
+				`</tr2:Configurations></tr2:Profiles>`+
+				`<tr2:Profiles %s="%s"><tr2:Name>Sub</tr2:Name><tr2:Configurations>`+
+				`<tr2:VideoSource %s="%s"><tt:SourceToken>vs_0</tt:SourceToken></tr2:VideoSource>`+
+				`<tr2:VideoEncoder %s="%s"><tt:Name>V1</tt:Name><tt:Encoding>H265</tt:Encoding><tt:Resolution><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:Resolution></tr2:VideoEncoder>`+
+				`</tr2:Configurations></tr2:Profiles>`+
+				`</tr2:GetProfilesResponse>`,
+			"token", profMain, "token", vscTok, "token", vecMain,
+			"token", profSub, "token", vscTok, "token", vecSub,
+		))
+	}
+
+	t.Run("Media2_DirectSuccess", func(t *testing.T) {
+		var mu sync.Mutex
+		var m2Bodies []string
+		var m1Hits int
+
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			txt := string(raw)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.Contains(txt, "GetSystemDateAndTime"):
+				w.WriteHeader(http.StatusNotFound)
+			case strings.Contains(txt, "GetServices"):
+				fmt.Fprintf(w, soapOK(`<tds:GetServicesResponse>`+
+					`<tds:Service><tds:Namespace>%s</tds:Namespace><tds:XAddr>%s/onvif/Media2</tds:XAddr></tds:Service>`+
+					`<tds:Service><tds:Namespace>%s</tds:Namespace><tds:XAddr>%s/onvif/media_service</tds:XAddr></tds:Service>`+
+					`</tds:GetServicesResponse>`), NSMedia2, srv.URL, NSMedia1, srv.URL)
+			case r.URL.Path == "/onvif/Media2" && strings.Contains(txt, "GetProfiles"):
+				_, _ = w.Write([]byte(profilesMedia2XML()))
+			case r.URL.Path == "/onvif/Media2" && strings.Contains(txt, "SetSynchronizationPoint"):
+				m2Bodies = append(m2Bodies, txt)
+				_, _ = w.Write([]byte(soapOK(`<tr2:SetSynchronizationPointResponse/>`)))
+			case r.URL.Path == "/onvif/media_service" && strings.Contains(txt, "SetSynchronizationPoint"):
+				m1Hits++
+				_, _ = w.Write([]byte(soapOK(`<trt:SetSynchronizationPointResponse/>`)))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		cl, err := NewWithBaseURL(srv.URL, testFixtureUser, testFixtureCred, 5*time.Second)
+		if err != nil {
+			t.Fatalf("NewWithBaseURL: %v", err)
+		}
+		defer cl.Close()
+
+		ctx := context.Background()
+		if err := cl.SetSynchronizationPoint(ctx, 0, 0); err != nil {
+			t.Fatalf("Media2 SetSynchronizationPoint main: %v", err)
+		}
+		if err := cl.SetSynchronizationPoint(ctx, 0, 1); err != nil {
+			t.Fatalf("Media2 SetSynchronizationPoint sub: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if m1Hits != 0 || len(m2Bodies) != 2 {
+			t.Fatalf("expected 2 Media2 calls and 0 Media1 calls, got m2=%d m1=%d", len(m2Bodies), m1Hits)
+		}
+		if !strings.Contains(m2Bodies[0], "<tr2:ProfileToken>"+profMain+"</tr2:ProfileToken>") {
+			t.Fatalf("unexpected Media2 main payload: %s", m2Bodies[0])
+		}
+		if !strings.Contains(m2Bodies[1], "<tr2:ProfileToken>"+profSub+"</tr2:ProfileToken>") {
+			t.Fatalf("unexpected Media2 sub payload: %s", m2Bodies[1])
+		}
+	})
+
+	t.Run("Media2_FaultFallbackToMedia1", func(t *testing.T) {
+		var mu sync.Mutex
+		var m2Hits, m1Hits int
+		var lastM1Body string
+
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			txt := string(raw)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.Contains(txt, "GetSystemDateAndTime"):
+				w.WriteHeader(http.StatusNotFound)
+			case strings.Contains(txt, "GetServices"):
+				fmt.Fprintf(w, soapOK(`<tds:GetServicesResponse>`+
+					`<tds:Service><tds:Namespace>%s</tds:Namespace><tds:XAddr>%s/onvif/Media2</tds:XAddr></tds:Service>`+
+					`<tds:Service><tds:Namespace>%s</tds:Namespace><tds:XAddr>%s/onvif/media_service</tds:XAddr></tds:Service>`+
+					`</tds:GetServicesResponse>`), NSMedia2, srv.URL, NSMedia1, srv.URL)
+			case r.URL.Path == "/onvif/Media2" && strings.Contains(txt, "GetProfiles"):
+				_, _ = w.Write([]byte(profilesMedia2XML()))
+			case r.URL.Path == "/onvif/Media2" && strings.Contains(txt, "SetSynchronizationPoint"):
+				m2Hits++
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(soapFault("ter:ActionNotSupported", "SetSynchronizationPoint not supported in Media2")))
+			case r.URL.Path == "/onvif/media_service" && strings.Contains(txt, "SetSynchronizationPoint"):
+				m1Hits++
+				lastM1Body = txt
+				_, _ = w.Write([]byte(soapOK(`<trt:SetSynchronizationPointResponse/>`)))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		cl, err := NewWithBaseURL(srv.URL, testFixtureUser, testFixtureCred, 5*time.Second)
+		if err != nil {
+			t.Fatalf("NewWithBaseURL: %v", err)
+		}
+		defer cl.Close()
+
+		if err := cl.SetSynchronizationPoint(context.Background(), 0, 1); err != nil {
+			t.Fatalf("Media2->Media1 fallback failed: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if m2Hits != 1 || m1Hits != 1 {
+			t.Fatalf("expected m2=1 m1=1, got m2=%d m1=%d", m2Hits, m1Hits)
+		}
+		if !strings.Contains(lastM1Body, "<trt:SetSynchronizationPoint><trt:ProfileToken>"+profSub+"</trt:ProfileToken></trt:SetSynchronizationPoint>") {
+			t.Fatalf("unexpected Media1 fallback payload: %s", lastM1Body)
+		}
+	})
+
+	for _, faultCode := range []string{"ter:ActionNotSupported", "ter:MethodNotSupported"} {
+		t.Run("UnsupportedFault_"+faultCode, func(t *testing.T) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				txt := string(raw)
+				switch {
+				case strings.Contains(txt, "GetSystemDateAndTime"):
+					w.WriteHeader(http.StatusNotFound)
+				case strings.Contains(txt, "GetServices"):
+					fmt.Fprintf(w, soapOK(`<tds:GetServicesResponse>`+
+						`<tds:Service><tds:Namespace>%s</tds:Namespace><tds:XAddr>%s/onvif/Media2</tds:XAddr></tds:Service>`+
+						`<tds:Service><tds:Namespace>%s</tds:Namespace><tds:XAddr>%s/onvif/media_service</tds:XAddr></tds:Service>`+
+						`</tds:GetServicesResponse>`), NSMedia2, srv.URL, NSMedia1, srv.URL)
+				case r.URL.Path == "/onvif/Media2" && strings.Contains(txt, "GetProfiles"):
+					_, _ = w.Write([]byte(profilesMedia2XML()))
+				case strings.Contains(txt, "SetSynchronizationPoint"):
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(soapFault(faultCode, "operation unsupported")))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			cl, err := NewWithBaseURL(srv.URL, testFixtureUser, testFixtureCred, 5*time.Second)
+			if err != nil {
+				t.Fatalf("NewWithBaseURL: %v", err)
+			}
+			defer cl.Close()
+
+			err = cl.SetSynchronizationPoint(context.Background(), 0, 0)
+			if !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("expected ErrUnsupported for %s, got %v", faultCode, err)
+			}
+		})
+	}
+}
