@@ -571,17 +571,17 @@ End-to-end codebase & live-tail auditing identified 7 realtime offload traps plu
     | `camera01` | Local-7 `>24h` (`300.0s`) | **`1.13s`** (`1.06s`) / `10.18s` | **`34.04×`** (`300/300s`, `150`) | `56.83 MB` / **`22.96 MB/s`** | **`0`** |
   - **Alarms & Public Playwright E2E (`http://store-mtp.video.io.vn`):** MQTT `/data/alarms` confirmed **`0` `CAMERA_DIE`**, **`0` `SD_PROBLEM`**, **`0` `NO_CAMERA_PROCESS`**, **`0` `NO_FRPC_PROCESS`** (`disable_alarm_camera=false`). Restarted stale 14-day `inut-frpc-config.service` (0 config changes) restoring all 6 proxies to `HTTP 200 OK`; Playwright Desktop & Mobile **`0/0/0`** PASS on `camera03` (`tab 2`), `camera13` (`tab 12`), and fresh-context `camera01` (`tab 0` Local-7 VIP: `871` clips, `tapShown=false`, `0` `/videos-hls/` on local load, local HTTP `206` + hybrid `#500` `v_nvr_` HTTP `200`).
 
-### 12.5 Updated Golden Binary SHA-256 Reference Table (`2026-12-06`)
+### 12.5 Updated Golden Binary SHA-256 Reference Table (`2026-12-07`)
 
-All binaries static (`CGO_ENABLED=0`, `-buildvcs=false`), stripped (`-ldflags="-s -w"`), incorporating Fixes **#1–#16** plus the **8 Realtime Hybrid Offload Hardening Fixes (`S-1..S-3`, `K-1..K-2`, `R-1..R-3`)**:
+All binaries static (`CGO_ENABLED=0`, `-buildvcs=false`), stripped (`-ldflags="-s -w"`), incorporating Fixes **#1–#17** (`kspcam` updated `2026-12-07` with Fix #17; `go-shinobi-ksp` & `redbida-go` unchanged from `2026-12-06`) plus the **8 Realtime Hybrid Offload Hardening Fixes (`S-1..S-3`, `K-1..K-2`, `R-1..R-3`)**:
 
 | Component | Target Arch | Artifact Name | SHA-256 |
 |---|---|---|---|
 | **`go-shinobi-ksp`** | `linux/arm64` | `go-shinobi-ksp-arm64` | `25df6d18e55f974e4f921471c29ae316848a37ebcfbddb6ee2644d3c27faaf43` |
 | **`go-shinobi-ksp`** | `linux/arm` (`GOARM=7`) | `go-shinobi-ksp-armv7` | `cbe2cdb035e301c64b18719f73f61553dbcf62d8806a8888000cfb70cd480841` |
-| **`kspcam`** | `linux/arm64` | `kspcam-arm64` | `d539b6bbb5817a3b149dbff8940c515033bfccbec364013c13d31812d1da9a1e` |
-| **`kspcam`** | `linux/arm` (`GOARM=7`) | `kspcam-armv7` | `dfd407db3c89519a18d55bf0f742b520eb8e3c54d5d6af0295818668cd70504e` |
-| **`kspcam`** | `linux/amd64` | `kspcam-amd64` | `7c26dbcc05a28a0ce69ffa8630e1c188a8a60ab663fa30351c4f2c42c96aad55` |
+| **`kspcam`** | `linux/arm64` | `kspcam-arm64` | `810586a7aeed8cbb6cedaf392c422516912d66e67a07a7038374998ed3bc7317` |
+| **`kspcam`** | `linux/arm` (`GOARM=7`) | `kspcam-armv7` | `69a0c68de17c678fd1cdc1d097ddc247da24e1a455628251e54fa9670188a88d` |
+| **`kspcam`** | `linux/amd64` | `kspcam-amd64` | `501e6c7ce3853985fa0f02b119a3cd597e22587e434f870ca09c14acca504531` |
 | **`redbida-go`** | `linux/arm64` | `redbida-go-arm64` | `600aad125e84357d9b84fd0224deea2eb6b659e0010694d68c7ad5ade4075dbd` |
 | **`redbida-go`** | `linux/arm` (`GOARM=7`) | `redbida-go-armv7` | `78ab7d1376cb38c4e077d68772743c71eba316f17e448f1ce9314c7b602ebad4` |
 
@@ -724,8 +724,8 @@ Following the §13 ASAP Billiards baseline, a fleet-wide read-only hardware grou
 
 ### 14.4 Remaining Onsite / Physical / 2-Step Confirmation Action List & Future Code Backlog
 
-1. **2-Step User Confirmation / SD Card Replacement (Untouched Per Safety Rules):**
-   - **TOP ONE HP (`77.88.207.13`) — `camera15` (`192.168.1.115:8000`) & `camera03` (`192.168.1.103:8000`):** `camera15` `SD-0` reports `state="Unformatted"` (`62.53 GB`, `isError=true`, `isNeedFormat=true`); `camera03` `SD-0` is `100%` full (`62.53/62.53 GB`, `0` recs in last 90d, last recorded `2026-03-04` — likely wear-locked read-only or overwrite disabled). Neither card was formatted; requires 2-step confirmation or onsite microSD replacement.
+1. **2-Step User Confirmation / SD Card Replacement:**
+   - **RESOLVED (`2026-12-07`, Fix #17 — see §14.5):** **TOP ONE HP (`77.88.207.13`) — `camera15` (`192.168.1.115:8000`) & `camera03` (`192.168.1.103:8000`)** both received explicit 2-step user confirmation and were formatted cleanly via pure-Go `hik8000` `POST /api/storage` (`state=Success`, `502 MiB / 0.8%` used; `camera03` confirmed NOT wear-locked and immediately resumed live recording).
 2. **Venue Credential Follow-Up (Zero Password Guessing):**
    - **CLB Bida 49 (`77.88.205.29`) — `camera09` (`.253`) & `camera10` (`.252`):** Live RTSP works (`HTTP 200`, Box-SD active), but `hik8000 :8000` returns `status=3 NET_DVR_PASSWORD_ERROR` (even when testing in-memory RTSP verification codes; `cameras.yaml` restored untouched). Venue owner/technician must provide the real EZVIZ `:8000` admin password or reset the device password to unlock `[Cam-SD]`.
 3. **Physical Wi-Fi / AP / Ethernet Remediation & Offline Cameras:**
@@ -735,7 +735,24 @@ Following the §13 ASAP Billiards baseline, a fleet-wide read-only hardware grou
    - **The Sun (`77.88.205.16`):** `7` Wi-Fi cameras (`01..07`) benefit from AP separation/Ethernet onsite; `camera09` (`.1.81`) & `camera11` (`.100.203`) remain physically offline.
    - **Other Offline / Noisy-Wi-Fi Notes (Untouched):** `QA Pickleball` (`204.160`: Ethernet or better AP eliminates `cam02` cold 72h listing near `5s`, warm `830 ms`); offline cameras untouched at `99 CS6-3` (`205.99`: `cam02` `.8`, `cam08` `.100`), `NguyenSa` (`204.154`: `Camera02` `.201`), `99 CS6-2` (`205.96`: `cam09` `.87`); `Chấn Hoàng` (`202.214`) `70` historical PM2 restarts diagnosed as 4/day scheduled `sysworker`+watchdog cycles (`0` OOM/crash; `change_ok` flags preserved).
 4. **Future `kspcam` Code Backlog:**
-   - **`hik8000` Pre-2000 Timestamp Stub Filter:** Filter pre-2000 `1970-01-01` corrupt stub (`duration=1796510359s`, `276,995 B`, `type='ps'`) returned on `TOP ONE HP` `camera06` (`192.168.1.106:8000`).
+   - **DONE (`2026-12-07`, Fix #17 — see §14.5):** **`hik8000` Pre-2000 Timestamp Stub Filter** (verified `2 → 0` stubs on `TOP ONE HP` `camera06`).
    - **Dahua/Imou Low-Bitrate (`B/s`) Corrupt Stub Filter:** Complement Fix #16 (`span > 12h && Length < 1 MiB`) with a bytes/sec floor to filter `9` shorter `25,340s` (`7.04h`) `8.7–9.7 KB` (`~0.36 B/s`) stubs remaining on `The Sun` `camera10`.
+
+### 14.5 Fix #17 (`2026-12-07`) — Pure-Go Hikvision/EZVIZ Storage Format (`hik8000` `0x00030C00`/`0x00030C01` + ISAPI `:80` `FormatHDD` + Web UI Maint Format + `hik8000` Pre-2000 Stub Filter)
+
+Implemented pure-Go (`CGO_ENABLED=0`) remote storage formatting for Hikvision and EZVIZ cameras/NVRs plus pre-2000 corrupt-stub filtering in `kspcam` (golden `2026-12-07` SHAs in §12.5: `arm64` `810586a7aeed`, `armv7` `69a0c68de17c`, `amd64` `501e6c7ce385`):
+
+1. **Pure-Go `hik8000` Binary Disk Format (`internal/hik8000/binary_format.go`, `frame.go`, `login.go`):**
+   - Decodes login reply `SupportExt[32]` (wire offset `0x5C..0x7B`); uses `CmdFormatDiskV50` (`0x00030C01`, 48B `INTER_FORMAT_HDD`) when `SupportExt[8] & 0x80` is advertised, with automatic fallback to `CmdFormatDisk` (`0x00030C00`, 4B `BE32(diskNo)` matching exact `HDInfo.HDNo` from `CmdGetHDCfg` `0x00111050`).
+   - Streams long-link progress frames (`0x1C` progress, `0x1D` success, `0x0C` `NET_DVR_NODISK`, `0x10` `NET_DVR_DISK_ERROR`) with 30s per-read deadline, 3m default overall timeout, `ctx` cancellation, and guaranteed socket close.
+2. **ISAPI `:80` `FormatHDD` + Web UI Maint Format (`internal/isapi/storage.go`, `internal/hik/storage.go`, `internal/camera/camera.go`, `hik8000_adapter.go`, `internal/server/api.go`, `web/static/js/views/detail/maint.js`):**
+   - Implemented `PUT /ISAPI/ContentMgmt/Storage/hdd/<id>/format` + `formatStatus` polling, exact `HDNo`/ID resolution (no off-by-one) with binary/ISAPI dispatch & fallback, `handleStorageFormat` minimum `timeoutSeconds >= 120`, and enabled the danger-confirmed Format button for `hikvision` in Web UI Maint (disabling the button while in-flight).
+3. **`hik8000` Pre-2000 Stub Filter (`internal/hik8000/playback.go`, `internal/camera/hik8000_adapter.go`):**
+   - Drops corrupt pre-2000 (`Start.Year() < 2000 || End.Year() < 2000`) stub entries in `parseFileBatch` (with defensive guard in `binaryFindRecordings`).
+4. **Live E2E Verification — TOP ONE Hải Phòng (`77.88.207.13`, `inut_207_13`, `kspcam-arm64` `810586a7aeed`, user 2-step confirmed for `camera15` & `camera03` only):**
+   - **`camera06` Pre-2000 Stub Filter:** `2` pre-2000 `1970-01-01` stubs (`8s` + `1796510359s`) → **`0`** (`833 → 831` real clips; earliest `2026-12-01 16:57:35`).
+   - **`camera15` (`192.168.1.115:8000`, `SD-0` `Unformatted`, `62.53 GB`):** `POST /api/storage` HTTP `200` in **`46.51s`** → `state=Success`, `usedBytes=502 MiB (0.8%)`, `~62.01 GB` free, `isError=false`, `isNeedFormat=false` (formatted & ready for next motion/event trigger).
+   - **`camera03` (`192.168.1.103:8000`, `SD-0` `100%` full stuck since `2026-03-04`):** `POST /api/storage` HTTP `200` in **`49.03s`** → `state=Success`, `usedBytes=502 MiB (0.8%)`, wiped `2,000` stale clips, immediately began recording live `2026-12-07 07:56:39..08:01:54` (`315s`, `35.27 MB`, `ch01_00000000000000013`), verified CMAF-HLS (`avc1`) + MP4 `h264 1920x1080` **`0` decode errors**.
+   - **Safety Invariants:** **`16/16`** healthy formatted `SD-0` (`15/16` active recent `2026-12-06..07` recordings up from `14/16`), **`16/16`** live HLS HTTP `200`, `/media/usb1` (`99/117G`, `85%`) untouched, **`0`** `go-shinobi-ksp` restarts, **`0`** MQTT alarms, and embedded Web UI `maint.js` verified live without the old Hikvision/EZVIZ disable guard.
 
 
