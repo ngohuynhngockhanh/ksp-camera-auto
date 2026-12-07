@@ -783,4 +783,377 @@ test.describe('Phase 2 Realtime WebSocket Live Player', () => {
     }
     expect(pageErrors).toEqual([]);
   });
+
+  test('MSE stability: inspects fMP4 keyframes, suppresses duplicate 0x01 init, protects 8s GOP from trim eviction, and avoids mid-GOP hard-seeks', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    function withTfdtSec(baseBuf, sec) {
+      const out = Buffer.from(baseBuf);
+      out.writeBigUInt64BE(BigInt(Math.round(sec * 90000)), 60);
+      return out;
+    }
+
+    let serverWs = null;
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      serverWs = ws;
+      ws.send(JSON.stringify({
+        type: 'meta',
+        codec: 'H.265',
+        codecString: 'hvc1.1.6.L150.0',
+        width: 2304,
+        height: 1296,
+        fps: 25,
+        stream: 0,
+        channel: 0,
+        transport: 'tiandy-3001',
+      }));
+      ws.send(tagFrame(0x01, FMP4_INIT));
+      ws.send(tagFrame(0x02, withTfdtSec(FMP4_KEY, 0)));
+      ws.send(tagFrame(0x02, withTfdtSec(FMP4_KEY, 8)));
+      ws.send(tagFrame(0x02, withTfdtSec(FMP4_KEY, 16)));
+    });
+
+    await openApp(page, { hash: 'cameras/cam/cam-1/osd' });
+
+    // 1. Verify inspectFmp4Chunk parses keyframe/delta flags and 90kHz tfdt accurately.
+    const inspected = await page.evaluate(async ([keyB64, pB64]) => {
+      const { inspectFmp4Chunk } = await import('/js/components/live-player.js');
+      const toU8 = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      return {
+        key: inspectFmp4Chunk(toU8(keyB64)),
+        delta: inspectFmp4Chunk(toU8(pB64)),
+      };
+    }, [FMP4_KEY.toString('base64'), FMP4_P.toString('base64')]);
+    expect(inspected.key).toEqual({ isVideo: true, isKey: true, ptsSec: 0 });
+    expect(inspected.delta.isVideo).toBe(true);
+    expect(inspected.delta.isKey).toBe(false);
+    expect(inspected.delta.ptsSec).toBeCloseTo(0.04, 4);
+
+    // 2. Instrument MediaSource/SourceBuffer + <video> buffered/currentTime to test
+    //    duplicate init suppression, 8s GOP trim protection, and gentle playbackRate catchup.
+    await page.evaluate(() => {
+      window.__mseLog = { msCreated: 0, appends: 0, removes: [], seeks: [] };
+      const v = document.getElementById('cd-live-video');
+      window.__mockState = { cur: 3.5, ranges: [[0, 6.0]] };
+      Object.defineProperty(v, 'buffered', {
+        configurable: true,
+        get() {
+          const r = window.__mockState.ranges;
+          return { length: r.length, start: i => r[i][0], end: i => r[i][1] };
+        },
+      });
+      Object.defineProperty(v, 'currentTime', {
+        configurable: true,
+        get() { return window.__mockState.cur; },
+        set(val) { window.__mseLog.seeks.push(val); window.__mockState.cur = val; },
+      });
+      v.play = () => Promise.resolve();
+
+      class MockSourceBuffer extends EventTarget {
+        constructor() { super(); this.updating = false; }
+        appendBuffer() {
+          window.__mseLog.appends++;
+          this.updating = true;
+          queueMicrotask(() => {
+            this.updating = false;
+            this.dispatchEvent(new Event('updateend'));
+          });
+        }
+        remove(start, end) {
+          window.__mseLog.removes.push([start, end]);
+          if (window.__mockState.ranges.length) {
+            window.__mockState.ranges[0][0] = Math.max(window.__mockState.ranges[0][0], end);
+          }
+          this.updating = true;
+          queueMicrotask(() => {
+            this.updating = false;
+            this.dispatchEvent(new Event('updateend'));
+          });
+        }
+      }
+      class MockMediaSource extends EventTarget {
+        constructor() {
+          super();
+          this.readyState = 'closed';
+          window.__mseLog.msCreated++;
+          queueMicrotask(() => {
+            this.readyState = 'open';
+            this.dispatchEvent(new Event('sourceopen'));
+          });
+        }
+        static isTypeSupported() { return true; }
+        addSourceBuffer() { return new MockSourceBuffer(); }
+        endOfStream() { this.readyState = 'ended'; }
+      }
+      window.MediaSource = MockMediaSource;
+      window.ManagedMediaSource = undefined;
+      URL.createObjectURL = () => 'blob:mock-ms';
+      URL.revokeObjectURL = () => {};
+      Object.defineProperty(v, 'src', { configurable: true, get: () => '', set: () => {} });
+    });
+
+    await page.getByTestId('live-start').click();
+    await expect(page.locator('#cd-live-video')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.__mseLog.appends)).toBe(4); // 1 init + 3 keys
+
+    // At lag=2.5s (cur=3.5, end=6.0) inside an 8s GOP: must speed up playbackRate smoothly (1.2),
+    // NEVER hard-seek into mid-GOP P-frames!
+    const lagCheck = await page.evaluate(() => ({
+      seeks: window.__mseLog.seeks.slice(),
+      rate: document.getElementById('cd-live-video').playbackRate,
+    }));
+    expect(lagCheck.seeks).toEqual([]);
+    expect(lagCheck.rate).toBe(1.2);
+
+    // Duplicate identical 0x01 init mid-stream must be suppressed (0 new MediaSources, 0 extra appends).
+    serverWs.send(tagFrame(0x01, FMP4_INIT));
+    await page.waitForTimeout(100);
+    const dupCheck = await page.evaluate(() => ({
+      msCreated: window.__mseLog.msCreated,
+      appends: window.__mseLog.appends,
+    }));
+    expect(dupCheck.msCreated).toBe(1);
+    expect(dupCheck.appends).toBe(4);
+
+    // Simulate 8s GOP trim at cur=24.5 with buf=[0, 25.0] and active GOP keyframe at 16.0s:
+    // sb.remove MUST NOT evict the active keyframe at 16.0s (cut must be < 16.0, keeping >=12s).
+    await page.evaluate(() => {
+      window.__mockState.ranges = [[0, 25.0]];
+      window.__mockState.cur = 24.5;
+    });
+    serverWs.send(tagFrame(0x02, withTfdtSec(FMP4_P, 24.8)));
+    await expect.poll(() => page.evaluate(() => window.__mseLog.removes.length)).toBeGreaterThanOrEqual(1);
+    const removes = await page.evaluate(() => window.__mseLog.removes);
+    expect(removes[0][0]).toBe(0);
+    expect(removes[0][1]).toBeLessThan(12.6); // strictly <= cur - 12 and strictly before 16.0s active IDR!
+
+    await page.getByTestId('live-stop').click();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('post-active MSE <video> decode error recovers in-place with keyframe request, and persistent startup decode error exits cleanly without black screen', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    const clientCmds = [];
+    let serverWs = null;
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      serverWs = ws;
+      ws.send(JSON.stringify({
+        type: 'meta',
+        codec: 'H.265',
+        codecString: 'hvc1.1.6.L150.0',
+        width: 640,
+        height: 360,
+        fps: 20,
+        stream: 1,
+        channel: 0,
+        transport: 'seetong-tps-555',
+      }));
+      ws.send(tagFrame(0x01, FMP4_INIT));
+      ws.send(tagFrame(0x02, FMP4_KEY));
+      ws.onMessage(msg => {
+        if (typeof msg === 'string') clientCmds.push(JSON.parse(msg));
+      });
+    });
+
+    // Use Seetong (WS-only, non-MJPEG) to verify both mid-stream recovery and clean startup failure exit.
+    await openApp(page, {
+      hash: 'cameras/cam/st-recover/osd',
+      overrides: {
+        '/api/cameras': [
+          { id: 'st-recover', name: 'Seetong Cam', host: '192.168.1.151', port: 80, vendor: 'seetong', username: 'admin', password: 'x' },
+        ],
+      },
+    });
+
+    await page.evaluate(() => {
+      window.__msCount = 0;
+      window.__appendedPayloads = [];
+      const v = document.getElementById('cd-live-video');
+      v.play = () => Promise.resolve();
+      // Disable WebCodecs to mirror plain http:// browser environment.
+      window.VideoDecoder = undefined;
+      class MockSourceBuffer extends EventTarget {
+        constructor() { super(); this.updating = false; }
+        appendBuffer(buf) {
+          window.__appendedPayloads.push(buf.byteLength);
+          this.updating = true;
+          queueMicrotask(() => {
+            this.updating = false;
+            this.dispatchEvent(new Event('updateend'));
+          });
+        }
+      }
+      class MockMediaSource extends EventTarget {
+        constructor() {
+          super();
+          this.readyState = 'closed';
+          window.__msCount++;
+          queueMicrotask(() => {
+            this.readyState = 'open';
+            this.dispatchEvent(new Event('sourceopen'));
+          });
+        }
+        static isTypeSupported() { return true; }
+        addSourceBuffer() { return new MockSourceBuffer(); }
+        endOfStream() { this.readyState = 'ended'; }
+      }
+      window.MediaSource = MockMediaSource;
+      window.ManagedMediaSource = undefined;
+      URL.createObjectURL = () => 'blob:mock-ms';
+      URL.revokeObjectURL = () => {};
+      Object.defineProperty(v, 'src', { configurable: true, get: () => '', set: () => {} });
+    });
+
+    await page.getByTestId('live-start').click();
+    const video = page.locator('#cd-live-video');
+    await expect(video).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.__appendedPayloads.length)).toBe(2); // init + key
+
+    // 1. Mark playback healthy (loadeddata), then fire mid-stream <video> 'error':
+    //    must rebuild MediaSource in-place, request keyframe, drop orphan P-frame, and accept next IDR!
+    await video.evaluate(v => {
+      Object.defineProperty(v, 'readyState', { configurable: true, get: () => 4 });
+      v.dispatchEvent(new Event('playing'));
+      v.dispatchEvent(new Event('error'));
+    });
+
+    await expect.poll(() => page.evaluate(() => window.__msCount)).toBe(2);
+    await expect.poll(() => clientCmds.filter(c => c.cmd === 'keyframe').length).toBeGreaterThanOrEqual(1);
+    const countAfterReset = await page.evaluate(() => window.__appendedPayloads.length);
+
+    // Send orphan P-frame before keyframe: MUST be dropped while mseNeedKey=true!
+    serverWs.send(tagFrame(0x02, FMP4_P));
+    await page.waitForTimeout(80);
+    expect(await page.evaluate(() => window.__appendedPayloads.length)).toBe(countAfterReset);
+
+    // Send fresh IDR keyframe: MUST be appended and keep video visible!
+    serverWs.send(tagFrame(0x02, FMP4_KEY));
+    await expect.poll(() => page.evaluate(() => window.__appendedPayloads.length)).toBe(countAfterReset + 1);
+    await expect(video).toBeVisible();
+
+    await page.getByTestId('live-stop').click();
+
+    // 2. Persistent Frame-1 decode error on http:// (no WebCodecs, before any frame decodes):
+    //    must NOT hang on a pitch-black visible <video>; must exit cleanly with Vietnamese status!
+    await page.evaluate(() => {
+      const v = document.getElementById('cd-live-video');
+      Object.defineProperty(v, 'readyState', { configurable: true, get: () => 0 });
+    });
+    await page.getByTestId('live-start').click();
+    await expect(video).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.__msCount)).toBe(3);
+
+    // First decode error triggers 1 MSE rebuild; second immediate decode error exits cleanly.
+    await video.evaluate(v => v.dispatchEvent(new Event('error')));
+    await expect.poll(() => page.evaluate(() => window.__msCount)).toBe(4);
+    await video.evaluate(v => v.dispatchEvent(new Event('error')));
+
+    await expect(video).toBeHidden();
+    await expect(page.getByTestId('live-start')).toBeVisible();
+    await expect(page.locator('#cd-live-status')).toContainText('giải mã');
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('WebCodecs mode=raw enforces decodeQueueSize backpressure and auto-recovers on mid-stream VideoDecoder error', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    const clientCmds = [];
+    let serverWs = null;
+    await page.routeWebSocket(/\/api\/live\/ws/, ws => {
+      const mode = new URL(ws.url()).searchParams.get('mode');
+      if (mode === 'fmp4') {
+        ws.send(JSON.stringify({
+          type: 'meta',
+          codec: 'H.265',
+          codecString: 'hvc1.1.6.L150.0',
+          fps: 25,
+          stream: 1,
+          channel: 0,
+          transport: 'tiandy-3001',
+        }));
+        ws.send(tagFrame(0x01, FMP4_INIT));
+        return;
+      }
+      serverWs = ws;
+      ws.send(JSON.stringify({
+        type: 'meta',
+        codec: 'H.265',
+        fps: 25,
+        stream: 1,
+        channel: 0,
+        transport: 'tiandy-3001',
+      }));
+      ws.send(tagFrame(0x10, Buffer.from(JSON.stringify({
+        videoCodec: 'hvc1.1.6.L150.0',
+        width: 640,
+        height: 360,
+      }))));
+      ws.send(rawFrame(0x11, Buffer.from([0x00, 0x00, 0x00, 0x01, 0x26, 0x01])));
+      ws.onMessage(msg => {
+        if (typeof msg === 'string') clientCmds.push(JSON.parse(msg));
+      });
+    });
+
+    await openApp(page, { hash: 'cameras/cam/cam-1/osd' });
+
+    await page.evaluate(() => {
+      if (window.MediaSource) window.MediaSource.isTypeSupported = () => false;
+      if (window.ManagedMediaSource) window.ManagedMediaSource.isTypeSupported = () => false;
+      window.__wcLog = { instances: [], decodedTypes: [] };
+      class MockVideoDecoder {
+        constructor({ output, error }) {
+          this._output = output;
+          this._error = error;
+          this.state = 'unconfigured';
+          this.decodeQueueSize = 0;
+          window.__wcLog.instances.push(this);
+        }
+        static async isConfigSupported() { return { supported: true }; }
+        configure() { this.state = 'configured'; }
+        decode(chunk) {
+          window.__wcLog.decodedTypes.push(chunk.type);
+          const frame = document.createElement('canvas');
+          frame.width = 640; frame.height = 360;
+          frame.displayWidth = 640; frame.displayHeight = 360;
+          frame.close = () => {};
+          this._output(frame);
+        }
+        close() { this.state = 'closed'; }
+      }
+      window.VideoDecoder = MockVideoDecoder;
+      window.EncodedVideoChunk = class MockEncodedVideoChunk {
+        constructor(init) { Object.assign(this, init); }
+      };
+    });
+
+    await page.getByTestId('live-start').click();
+    const canvas = page.locator('#cd-live-canvas');
+    await expect(canvas).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.__wcLog.decodedTypes.length)).toBe(1);
+
+    // 1. Backpressure: decodeQueueSize > 8 must drop delta frame and request keyframe.
+    await page.evaluate(() => { window.__wcLog.instances[0].decodeQueueSize = 12; });
+    serverWs.send(rawFrame(0x12, Buffer.from([0x00, 0x00, 0x00, 0x01, 0x02, 0x01])));
+    await page.waitForTimeout(80);
+    expect(await page.evaluate(() => window.__wcLog.decodedTypes)).toEqual(['key']);
+    expect(clientCmds.some(c => c.cmd === 'keyframe')).toBe(true);
+
+    // 2. Mid-stream VideoDecoder error must reconfigure cleanly and resume on next keyframe!
+    await page.evaluate(() => {
+      const dec = window.__wcLog.instances[0];
+      dec.state = 'closed';
+      dec._error(new Error('simulated decode error'));
+    });
+    await expect.poll(() => page.evaluate(() => window.__wcLog.instances.length)).toBe(2);
+    serverWs.send(rawFrame(0x11, Buffer.from([0x00, 0x00, 0x00, 0x01, 0x26, 0x01])));
+    await expect.poll(() => page.evaluate(() => window.__wcLog.decodedTypes.length)).toBe(2);
+    await expect(canvas).toBeVisible();
+
+    await page.getByTestId('live-stop').click();
+    expect(pageErrors).toEqual([]);
+  });
 });
