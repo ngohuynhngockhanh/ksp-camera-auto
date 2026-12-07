@@ -1390,8 +1390,10 @@ func (t *tiandyAdapter) GetSecurityConfig(ctx context.Context) (SecurityConfigIn
 	if err != nil {
 		return SecurityConfigInfo{}, wrapTiandyErr("GetDeviceInfo", err)
 	}
+	sshSup := false
 	info := SecurityConfigInfo{
-		DeviceName: di.DeviceName,
+		DeviceName:   di.DeviceName,
+		SSHSupported: &sshSup,
 	}
 	if info.DeviceName == "" {
 		info.DeviceName = di.Model
@@ -1432,19 +1434,37 @@ func (t *tiandyAdapter) SetSecurityConfig(ctx context.Context, req SecurityConfi
 	if req.RTSPAuth != nil && (*req.RTSPAuth < 0 || *req.RTSPAuth > 3) {
 		return SecurityConfigInfo{}, fmt.Errorf("rtspAuth %d out of range [0..3]: %w", *req.RTSPAuth, ErrInvalidParam)
 	}
+	if req.SSHEnabled != nil && *req.SSHEnabled {
+		// Live-verified on Tiandy TC-C130N (FW NVSS_V26.2) and TC-C14XN (FW NVSS_V26.1):
+		// Tiandy IPC firmware does not ship an SSH daemon (port 22) or any SSH CGI/ISAPI/NVSS
+		// control (/CGI/System/SSHCtrl, /ISAPI/Security/SSH all return statusCode=4 notSupport).
+		// Reject explicit SSH enable honestly instead of silently returning sshEnabled=false.
+		return SecurityConfigInfo{}, fmt.Errorf("camera Tiandy (firmware NVSS) không hỗ trợ dịch vụ SSH: %w", ErrUnsupported)
+	}
 	if req.WebAuth != nil || req.RTSPAuth != nil {
 		pa, err := t.client.GetProtocolAuthType(ctx)
 		if err != nil {
 			return SecurityConfigInfo{}, wrapTiandyErr("GetProtocolAuthType", err)
 		}
+		authDirty := false
 		if req.WebAuth != nil {
-			pa.HTTP = tiandyCodeToWebAuth(*req.WebAuth)
+			wantHTTP := tiandyCodeToWebAuth(*req.WebAuth)
+			if !strings.EqualFold(strings.TrimSpace(pa.HTTP), wantHTTP) {
+				pa.HTTP = wantHTTP
+				authDirty = true
+			}
 		}
 		if req.RTSPAuth != nil {
-			pa.RTSP = tiandyCodeToRTSPAuth(*req.RTSPAuth)
+			wantRTSP := tiandyCodeToRTSPAuth(*req.RTSPAuth)
+			if !strings.EqualFold(strings.TrimSpace(pa.RTSP), wantRTSP) {
+				pa.RTSP = wantRTSP
+				authDirty = true
+			}
 		}
-		if err := t.client.SetProtocolAuthType(ctx, pa); err != nil {
-			return SecurityConfigInfo{}, wrapTiandyErr("SetProtocolAuthType", err)
+		if authDirty {
+			if err := t.client.SetProtocolAuthType(ctx, pa); err != nil {
+				return SecurityConfigInfo{}, wrapTiandyErr("SetProtocolAuthType", err)
+			}
 		}
 	}
 	if req.AccessFilterEnabled != nil {
@@ -1452,14 +1472,35 @@ func (t *tiandyAdapter) SetSecurityConfig(ctx context.Context, req SecurityConfi
 		if err != nil {
 			return SecurityConfigInfo{}, wrapTiandyErr("GetIPFilter", err)
 		}
-		ipf.Enabled = *req.AccessFilterEnabled
-		if err := t.client.SetIPFilter(ctx, ipf); err != nil {
-			return SecurityConfigInfo{}, wrapTiandyErr("SetIPFilter", err)
+		if ipf.Enabled != *req.AccessFilterEnabled {
+			ipf.Enabled = *req.AccessFilterEnabled
+			if !ipf.Enabled {
+				ipf.PermissionType = "unset"
+			} else if ipf.PermissionType == "" || strings.EqualFold(ipf.PermissionType, "unset") {
+				if len(ipf.Addresses) == 0 {
+					ipf.PermissionType = "deny"
+				} else {
+					ipf.PermissionType = "allow"
+				}
+			}
+			if err := t.client.SetIPFilter(ctx, ipf); err != nil {
+				return SecurityConfigInfo{}, wrapTiandyErr("SetIPFilter", err)
+			}
 		}
 	}
 	if req.TelnetEnabled != nil {
-		if err := t.client.SetTelnetCtrl(ctx, *req.TelnetEnabled); err != nil {
-			return SecurityConfigInfo{}, wrapTiandyErr("SetTelnetCtrl", err)
+		wantTelnet := *req.TelnetEnabled
+		curTelnet, curErr := t.client.GetTelnetCtrl(ctx)
+		if curErr != nil || curTelnet != wantTelnet {
+			if err := t.client.SetTelnetCtrl(ctx, wantTelnet); err != nil {
+				return SecurityConfigInfo{}, wrapTiandyErr("SetTelnetCtrl", err)
+			}
+			// Read-back verify: hardened Tiandy NVSS_V26.1/V26.2 IPC firmwares reply
+			// HTTP 200 statusCode=1 OK to PUT /CGI/System/TelnetCtrl while leaving
+			// <enable>false</enable> and port 23 closed. Surface that honestly!
+			if afterTelnet, rerr := t.client.GetTelnetCtrl(ctx); rerr == nil && afterTelnet != wantTelnet {
+				return SecurityConfigInfo{}, fmt.Errorf("firmware Tiandy đã khóa dịch vụ Telnet (không thể chuyển sang %v): %w", wantTelnet, ErrUnsupported)
+			}
 		}
 	}
 	if req.ONVIFEnabled != nil || req.CGIEnabled != nil {
@@ -1467,20 +1508,25 @@ func (t *tiandyAdapter) SetSecurityConfig(ctx context.Context, req SecurityConfi
 		if err != nil {
 			return SecurityConfigInfo{}, wrapTiandyErr("GetPlatforms", err)
 		}
+		platDirty := false
 		for i := range plats {
 			switch strings.ToLower(strings.TrimSpace(plats[i].Name)) {
 			case "onvif":
-				if req.ONVIFEnabled != nil {
+				if req.ONVIFEnabled != nil && plats[i].Enabled != *req.ONVIFEnabled {
 					plats[i].Enabled = *req.ONVIFEnabled
+					platDirty = true
 				}
 			case "cgi":
-				if req.CGIEnabled != nil {
+				if req.CGIEnabled != nil && plats[i].Enabled != *req.CGIEnabled {
 					plats[i].Enabled = *req.CGIEnabled
+					platDirty = true
 				}
 			}
 		}
-		if err := t.client.SetPlatforms(ctx, plats); err != nil {
-			return SecurityConfigInfo{}, wrapTiandyErr("SetPlatforms", err)
+		if platDirty {
+			if err := t.client.SetPlatforms(ctx, plats); err != nil {
+				return SecurityConfigInfo{}, wrapTiandyErr("SetPlatforms", err)
+			}
 		}
 	}
 	if req.RecycleRecord != nil {

@@ -410,6 +410,7 @@ type SecurityConfigInfo struct {
 	RTSPAuth             int      `json:"rtspAuth"`
 	TelnetEnabled        bool     `json:"telnetEnabled"`
 	SSHEnabled           bool     `json:"sshEnabled"`
+	SSHSupported         *bool    `json:"sshSupported,omitempty"`
 	LoginLockEnabled     bool     `json:"loginLockEnabled"`
 	StreamEncryptEnabled bool     `json:"streamEncryptEnabled"`
 	AntiAttackEnabled    bool     `json:"antiAttackEnabled"`

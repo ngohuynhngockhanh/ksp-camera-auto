@@ -732,3 +732,128 @@ func TestLogoOverlayGetModifyPutPreservesV262XML(t *testing.T) {
 		t.Fatalf("expected getCount>=3 putCount=2, got get=%d put=%d lastPut=%s", getCount, putCount, lastPutXML)
 	}
 }
+
+func TestTelnetProtocolAuthIPFilterAndPlatformV262XML(t *testing.T) {
+	var (
+		mu              sync.Mutex
+		lastTelnetBody  string
+		lastAuthBody    string
+		lastIPFilter    string
+		lastPlatformXML string
+		telnetEn        = false
+		httpBasic       = false
+		rtspBasic       = false
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		b, _ := io.ReadAll(r.Body)
+		switch r.URL.Path {
+		case "/CGI/System/TelnetCtrl":
+			if r.Method == http.MethodGet {
+				_, _ = fmt.Fprintf(w, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<telnetCtrl>\r\n<enable>%t</enable>\r\n</telnetCtrl>\r\n", telnetEn)
+				return
+			}
+			lastTelnetBody = string(b)
+			if !strings.Contains(lastTelnetBody, "<telnetCtrl>") {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `<ResponseStatus><statusCode>5</statusCode><subStatusCode>badXmlFormat</subStatusCode></ResponseStatus>`)
+				return
+			}
+			telnetEn = xmlField(b, "enable") == "true"
+			_, _ = io.WriteString(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+		case "/CGI/System/Network/ProtocolAuthType":
+			if r.Method == http.MethodGet {
+				_, _ = fmt.Fprintf(w, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<ProtocolAuthType><protocolList><protocol><name>http</name><digest>true</digest><basic>%t</basic></protocol><protocol><name>rtsp</name><digest>true</digest><basic>%t</basic></protocol></protocolList></ProtocolAuthType>", httpBasic, rtspBasic)
+				return
+			}
+			lastAuthBody = string(b)
+			if !strings.Contains(lastAuthBody, "<protocolList>") {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			httpBasic = strings.Contains(lastAuthBody, "<name>http</name><digest>true</digest><basic>true</basic>")
+			rtspBasic = strings.Contains(lastAuthBody, "<name>rtsp</name><digest>true</digest><basic>true</basic>")
+			_, _ = io.WriteString(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+		case "/ISAPI/System/Network/ipFilter":
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><IPFilter><enabled>false</enabled><permissionType>unset</permissionType><IPFilterAddressList max="16"><IPFilterAddress><id>0</id><permissionType>allow</permissionType><addressFilterType>mask</addressFilterType><AddressMask><ipAddress>10.1.1.254</ipAddress><bitMask>24</bitMask></AddressMask></IPFilterAddress></IPFilterAddressList></IPFilter>`)
+				return
+			}
+			lastIPFilter = string(b)
+			_, _ = io.WriteString(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+		case "/CGI/System/Platform":
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><PlatformList><Platform><platformName>onvif</platformName><enabled>true</enabled><supportH265>true</supportH265></Platform><Platform><platformName>cgi</platformName><enabled>true</enabled></Platform></PlatformList>`)
+				return
+			}
+			lastPlatformXML = string(b)
+			_, _ = io.WriteString(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	h, p := hostPortFromServer(t, srv)
+	cl := NewWithPort(h, p, testFixtureUser, testFixtureCred, 5*time.Second)
+	defer cl.Close()
+	ctx := context.Background()
+
+	// 1. TelnetCtrl uses lowercase <telnetCtrl> root tag.
+	if err := cl.SetTelnetCtrl(ctx, true); err != nil {
+		t.Fatalf("SetTelnetCtrl(true): %v", err)
+	}
+	if got, err := cl.GetTelnetCtrl(ctx); err != nil || !got {
+		t.Fatalf("GetTelnetCtrl = (%v, %v), want (true, nil)", got, err)
+	}
+
+	// 2. ProtocolAuthType parses & writes live <protocolList><protocol> XML.
+	pa, err := cl.GetProtocolAuthType(ctx)
+	if err != nil || pa.HTTP != "digest" || pa.RTSP != "digest" {
+		t.Fatalf("GetProtocolAuthType = %+v err=%v, want digest/digest", pa, err)
+	}
+	pa.RTSP = "digest/basic"
+	if err := cl.SetProtocolAuthType(ctx, pa); err != nil {
+		t.Fatalf("SetProtocolAuthType: %v", err)
+	}
+	pa2, err := cl.GetProtocolAuthType(ctx)
+	if err != nil || pa2.HTTP != "digest" || pa2.RTSP != "digest/basic" {
+		t.Fatalf("GetProtocolAuthType after PUT = %+v err=%v", pa2, err)
+	}
+
+	// 3. IPFilter parses <AddressMask><ipAddress> and preserves AddressMask on PUT.
+	ipf, err := cl.GetIPFilter(ctx)
+	if err != nil || ipf.Enabled || ipf.PermissionType != "unset" || len(ipf.Addresses) != 1 || ipf.Addresses[0] != "10.1.1.254" {
+		t.Fatalf("GetIPFilter = %+v err=%v", ipf, err)
+	}
+	ipf.Enabled = true
+	if err := cl.SetIPFilter(ctx, ipf); err != nil {
+		t.Fatalf("SetIPFilter: %v", err)
+	}
+	// Empty-list enable with permissionType="unset" defaults safely to "deny".
+	if err := cl.SetIPFilter(ctx, IPFilterConfig{Enabled: true, PermissionType: "unset"}); err != nil {
+		t.Fatalf("SetIPFilter(empty): %v", err)
+	}
+
+	// 4. Platforms preserves <supportH265>.
+	plats, _, err := cl.GetPlatforms(ctx)
+	if err != nil || len(plats) != 2 || plats[0].SupportH265 != "true" {
+		t.Fatalf("GetPlatforms = %+v err=%v", plats, err)
+	}
+	if err := cl.SetPlatforms(ctx, plats); err != nil {
+		t.Fatalf("SetPlatforms: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(lastTelnetBody, "<telnetCtrl><enable>true</enable></telnetCtrl>") {
+		t.Errorf("SetTelnetCtrl body = %q", lastTelnetBody)
+	}
+	if !strings.Contains(lastIPFilter, "<permissionType>deny</permissionType>") {
+		t.Errorf("SetIPFilter empty-list body = %q, want permissionType=deny", lastIPFilter)
+	}
+	if !strings.Contains(lastPlatformXML, "<supportH265>true</supportH265>") {
+		t.Errorf("SetPlatforms stripped <supportH265>: %q", lastPlatformXML)
+	}
+}

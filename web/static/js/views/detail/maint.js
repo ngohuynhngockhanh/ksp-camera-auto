@@ -641,7 +641,8 @@ function renderSecurityBody(c, sec) {
     const loginLock = !!(sec.loginLockEnabled ?? sec.lockLoginEnable);
     const onvif = !!(sec.onvifEnabled ?? sec.onvifEnable);
     const cgi = !!(sec.cgiEnabled ?? sec.cgiEnable);
-    const ssh = !!(sec.sshEnabled ?? sec.sshEnable);
+    const sshSupported = sec.sshSupported !== false;
+    const ssh = sshSupported && !!(sec.sshEnabled ?? sec.sshEnable);
     const telnet = !!(sec.telnetEnabled ?? sec.telnetEnable);
     const accessFilter = !!(sec.accessFilterEnabled ?? sec.accessFilterEnable);
     const limited = !!sec.authorityLimited;
@@ -708,9 +709,10 @@ function renderSecurityBody(c, sec) {
         </div>
         <div class="pf-row">
           <label class="pf-toggle-row" for="sec-ssh">
-            <input type="checkbox" id="sec-ssh" ${ssh ? 'checked' : ''}>
+            <input type="checkbox" id="sec-ssh" ${ssh ? 'checked' : ''} ${sshSupported ? '' : 'disabled'}>
             <span class="pf-toggle-label">Mở dịch vụ SSH</span>
           </label>
+          ${sshSupported ? '' : '<div class="muted" data-testid="maint-sec-ssh-hint" style="margin-top:4px;font-size:0.75rem">Không hỗ trợ trên firmware Tiandy NVSS</div>'}
         </div>
         <div class="pf-row">
           <label class="pf-toggle-row" for="sec-telnet">
@@ -748,17 +750,20 @@ function renderSecurityBody(c, sec) {
       setBusy(btn, true, 'Đang lưu...');
       setInlineMsg('sec-msg', '');
       try {
-        const res = await api.post('api/security', {
+        const payload = {
           id: c.id,
           deviceName: ($('sec-device-name')?.value || '').trim(),
           loginLockEnabled: !!$('sec-login-lock')?.checked,
           onvifEnabled: !!$('sec-onvif')?.checked,
           cgiEnabled: !!$('sec-cgi')?.checked,
-          sshEnabled: !!$('sec-ssh')?.checked,
           telnetEnabled: !!$('sec-telnet')?.checked,
           accessFilterEnabled: !!$('sec-access-filter')?.checked,
           timeoutSeconds: store.timeoutSec(),
-        });
+        };
+        if (sshSupported) {
+          payload.sshEnabled = !!$('sec-ssh')?.checked;
+        }
+        const res = await api.post('api/security', payload);
         if (!isActiveCam(c)) return;
         showToast('Đã lưu cấu hình bảo mật.', 'ok');
         if (res && res.security) {

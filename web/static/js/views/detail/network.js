@@ -805,7 +805,8 @@ function renderDahuaNetSecurityBody(cam, sec) {
   const loginLock = !!(sec.loginLockEnabled ?? sec.lockLoginEnable);
   const onvif = !!(sec.onvifEnabled ?? sec.onvifEnable);
   const cgi = !!(sec.cgiEnabled ?? sec.cgiEnable);
-  const ssh = !!(sec.sshEnabled ?? sec.sshEnable);
+  const sshSupported = sec.sshSupported !== false;
+  const ssh = sshSupported && !!(sec.sshEnabled ?? sec.sshEnable);
   const telnet = !!(sec.telnetEnabled ?? sec.telnetEnable);
   const accessFilter = !!(sec.accessFilterEnabled ?? sec.accessFilterEnable);
   const limited = !!sec.authorityLimited;
@@ -881,9 +882,10 @@ function renderDahuaNetSecurityBody(cam, sec) {
       </div>
       <div class="pf-row">
         <label class="pf-toggle-row" for="net-sec-ssh">
-          <input type="checkbox" id="net-sec-ssh" data-testid="net-sec-ssh" ${ssh ? 'checked' : ''}>
+          <input type="checkbox" id="net-sec-ssh" data-testid="net-sec-ssh" ${ssh ? 'checked' : ''} ${sshSupported ? '' : 'disabled'}>
           <span class="pf-toggle-label">Mở dịch vụ SSH</span>
         </label>
+        ${sshSupported ? '' : '<div class="muted" data-testid="net-sec-ssh-hint" style="margin-top:4px;font-size:0.75rem">Không hỗ trợ trên firmware Tiandy NVSS</div>'}
       </div>
       <div class="pf-row">
         <label class="pf-toggle-row" for="net-sec-telnet">
@@ -938,17 +940,20 @@ function renderDahuaNetSecurityBody(cam, sec) {
     setBusy(btn, true, 'Đang lưu...');
     setInlineMsg('net-sec-msg', '');
     try {
-      const res = await api.post('api/security', {
+      const payload = {
         id: cam.id,
         deviceName: ($('net-sec-device-name')?.value || '').trim(),
         loginLockEnabled: !!$('net-sec-login-lock')?.checked,
         onvifEnabled: !!$('net-sec-onvif')?.checked,
         cgiEnabled: !!$('net-sec-cgi')?.checked,
-        sshEnabled: !!$('net-sec-ssh')?.checked,
         telnetEnabled: !!$('net-sec-telnet')?.checked,
         accessFilterEnabled: !!$('net-sec-access-filter')?.checked,
         timeoutSeconds: store.timeoutSec(),
-      });
+      };
+      if (sshSupported) {
+        payload.sshEnabled = !!$('net-sec-ssh')?.checked;
+      }
+      const res = await api.post('api/security', payload);
       if (!isActiveCam(cam)) return;
       showToast('Đã lưu cấu hình bảo mật dịch vụ.', 'ok');
       if (res && res.security) {

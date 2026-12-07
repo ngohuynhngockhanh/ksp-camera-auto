@@ -743,10 +743,11 @@ func (c *Client) GetUPnPPortsStatus(ctx context.Context) ([]UPnPPortStatus, erro
 // PlatformEntry mirrors one <Platform> element in GET/PUT /CGI/System/Platform
 // (controls p2p, onvif, rtsp, cgi).
 type PlatformEntry struct {
-	Name    string `xml:"platformName"`
-	Enabled bool   `xml:"enabled"`
-	Status  string `xml:"status"`
-	Domain  string `xml:"serverAddr"`
+	Name        string `xml:"platformName"`
+	Enabled     bool   `xml:"enabled"`
+	Status      string `xml:"status"`
+	Domain      string `xml:"serverAddr"`
+	SupportH265 string `xml:"supportH265"`
 }
 
 // GetPlatforms reads /CGI/System/Platform.
@@ -771,6 +772,9 @@ func (c *Client) SetPlatforms(ctx context.Context, items []PlatformEntry) error 
 	for _, it := range items {
 		b.WriteString(`<Platform>`)
 		fmt.Fprintf(&b, `<platformName>%s</platformName><enabled>%t</enabled>`, xmlEscape(it.Name), it.Enabled)
+		if it.SupportH265 != "" {
+			fmt.Fprintf(&b, `<supportH265>%s</supportH265>`, xmlEscape(it.SupportH265))
+		}
 		if it.Domain != "" {
 			fmt.Fprintf(&b, `<serverAddr>%s</serverAddr>`, xmlEscape(it.Domain))
 		}
@@ -796,7 +800,7 @@ func (c *Client) GetInternetStatus(ctx context.Context) (bool, string, error) {
 // IPFilterConfig mirrors GET/PUT /ISAPI/System/Network/ipFilter.
 type IPFilterConfig struct {
 	Enabled        bool
-	PermissionType string // "allow" | "deny"
+	PermissionType string // "allow" | "deny" | "unset"
 	Addresses      []string
 	RawXML         string
 }
@@ -808,7 +812,8 @@ func (c *Client) GetIPFilter(ctx context.Context) (IPFilterConfig, error) {
 		return IPFilterConfig{}, err
 	}
 	type addrEntry struct {
-		IP string `xml:"ipV4Address"`
+		IP     string `xml:"ipV4Address"`
+		MaskIP string `xml:"AddressMask>ipAddress"`
 	}
 	var parsed struct {
 		Enabled        string      `xml:"enabled"`
@@ -818,7 +823,7 @@ func (c *Client) GetIPFilter(ctx context.Context) (IPFilterConfig, error) {
 	_ = xml.Unmarshal(data, &parsed)
 	addrs := make([]string, 0, len(parsed.List))
 	for _, a := range parsed.List {
-		if s := strings.TrimSpace(a.IP); s != "" {
+		if s := firstNonEmpty(strings.TrimSpace(a.IP), strings.TrimSpace(a.MaskIP)); s != "" {
 			addrs = append(addrs, s)
 		}
 	}
@@ -832,16 +837,32 @@ func (c *Client) GetIPFilter(ctx context.Context) (IPFilterConfig, error) {
 
 // SetIPFilter writes /ISAPI/System/Network/ipFilter.
 func (c *Client) SetIPFilter(ctx context.Context, cfg IPFilterConfig) error {
-	perm := cfg.PermissionType
-	if perm == "" {
-		perm = "allow"
+	perm := strings.TrimSpace(cfg.PermissionType)
+	if !cfg.Enabled {
+		if perm == "" {
+			perm = "unset"
+		}
+	} else if perm == "" || strings.EqualFold(perm, "unset") {
+		// Live Tiandy Web6 rejects enabling permissionType="allow" with an empty
+		// address list (it would lock out all clients); use "deny" when empty.
+		if len(cfg.Addresses) == 0 {
+			perm = "deny"
+		} else {
+			perm = "allow"
+		}
 	}
+	useAddrMask := strings.Contains(cfg.RawXML, "<AddressMask")
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><IPFilter>`)
 	fmt.Fprintf(&b, `<enabled>%t</enabled><permissionType>%s</permissionType><IPFilterAddressList>`, cfg.Enabled, xmlEscape(perm))
 	for i, ip := range cfg.Addresses {
-		fmt.Fprintf(&b, `<IPFilterAddress><id>%d</id><permissionType>%s</permissionType><ipV4Address>%s</ipV4Address></IPFilterAddress>`,
-			i+1, xmlEscape(perm), xmlEscape(ip))
+		if useAddrMask {
+			fmt.Fprintf(&b, `<IPFilterAddress><id>%d</id><permissionType>%s</permissionType><addressFilterType>mask</addressFilterType><AddressMask><ipAddress>%s</ipAddress><bitMask>24</bitMask></AddressMask></IPFilterAddress>`,
+				i, xmlEscape(perm), xmlEscape(ip))
+		} else {
+			fmt.Fprintf(&b, `<IPFilterAddress><id>%d</id><permissionType>%s</permissionType><ipV4Address>%s</ipV4Address></IPFilterAddress>`,
+				i+1, xmlEscape(perm), xmlEscape(ip))
+		}
 	}
 	b.WriteString(`</IPFilterAddressList></IPFilter>`)
 	_, err := c.Do(ctx, http.MethodPut, "/ISAPI/System/Network/ipFilter", []byte(b.String()))
@@ -855,7 +876,36 @@ type ProtocolAuthType struct {
 	RawXML string
 }
 
+func formatTiandyProtoAuthFlags(digest, basic bool) string {
+	switch {
+	case digest && basic:
+		return "digest/basic"
+	case digest:
+		return "digest"
+	case basic:
+		return "basic"
+	default:
+		return "none"
+	}
+}
+
+func parseTiandyProtoAuthFlags(mode string) (digest, basic bool) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "none", "off", "0":
+		return false, false
+	case "basic":
+		return false, true
+	case "digest/basic", "basic/digest", "both":
+		return true, true
+	default:
+		return true, false
+	}
+}
+
 // GetProtocolAuthType reads /CGI/System/Network/ProtocolAuthType.
+// Supports both live Tiandy NVSS_V26.x nested <protocolList><protocol> XML
+// (<name>http|rtsp</name><digest>true</digest><basic>false</basic>) and legacy
+// flat <http>/<rtsp> XML.
 func (c *Client) GetProtocolAuthType(ctx context.Context) (ProtocolAuthType, error) {
 	data, err := c.Do(ctx, http.MethodGet, "/CGI/System/Network/ProtocolAuthType", nil)
 	if err != nil {
@@ -863,6 +913,29 @@ func (c *Client) GetProtocolAuthType(ctx context.Context) (ProtocolAuthType, err
 	}
 	httpAuth := firstNonEmpty(xmlField(data, "http"), xmlField(data, "webAuth"), xmlField(data, "HTTP"))
 	rtspAuth := firstNonEmpty(xmlField(data, "rtsp"), xmlField(data, "rtspAuth"), xmlField(data, "RTSP"))
+	type protoEntry struct {
+		Name   string `xml:"name"`
+		Digest string `xml:"digest"`
+		Basic  string `xml:"basic"`
+	}
+	var parsed struct {
+		List []protoEntry `xml:"protocolList>protocol"`
+	}
+	if xml.Unmarshal(data, &parsed) == nil && len(parsed.List) > 0 {
+		for _, p := range parsed.List {
+			mode := formatTiandyProtoAuthFlags(parseBoolLoose(p.Digest), parseBoolLoose(p.Basic))
+			switch strings.ToLower(strings.TrimSpace(p.Name)) {
+			case "http":
+				if httpAuth == "" {
+					httpAuth = mode
+				}
+			case "rtsp":
+				if rtspAuth == "" {
+					rtspAuth = mode
+				}
+			}
+		}
+	}
 	return ProtocolAuthType{
 		HTTP:   httpAuth,
 		RTSP:   rtspAuth,
@@ -873,7 +946,39 @@ func (c *Client) GetProtocolAuthType(ctx context.Context) (ProtocolAuthType, err
 // SetProtocolAuthType writes /CGI/System/Network/ProtocolAuthType.
 func (c *Client) SetProtocolAuthType(ctx context.Context, cfg ProtocolAuthType) error {
 	var body string
-	if strings.TrimSpace(cfg.RawXML) != "" {
+	if strings.TrimSpace(cfg.RawXML) != "" && strings.Contains(cfg.RawXML, "<protocolList") {
+		type protoEntry struct {
+			Name   string `xml:"name"`
+			Digest string `xml:"digest"`
+			Basic  string `xml:"basic"`
+		}
+		var parsed struct {
+			List []protoEntry `xml:"protocolList>protocol"`
+		}
+		if xml.Unmarshal([]byte(cfg.RawXML), &parsed) == nil && len(parsed.List) > 0 {
+			var b strings.Builder
+			b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><ProtocolAuthType><protocolList>`)
+			for _, p := range parsed.List {
+				d := parseBoolLoose(p.Digest)
+				bas := parseBoolLoose(p.Basic)
+				switch strings.ToLower(strings.TrimSpace(p.Name)) {
+				case "http":
+					if cfg.HTTP != "" {
+						d, bas = parseTiandyProtoAuthFlags(cfg.HTTP)
+					}
+				case "rtsp":
+					if cfg.RTSP != "" {
+						d, bas = parseTiandyProtoAuthFlags(cfg.RTSP)
+					}
+				}
+				fmt.Fprintf(&b, `<protocol><name>%s</name><digest>%t</digest><basic>%t</basic></protocol>`,
+					xmlEscape(p.Name), d, bas)
+			}
+			b.WriteString(`</protocolList></ProtocolAuthType>`)
+			body = b.String()
+		}
+	}
+	if body == "" && strings.TrimSpace(cfg.RawXML) != "" {
 		body = cfg.RawXML
 		if cfg.HTTP != "" {
 			if strings.Contains(body, "<http") {
@@ -889,7 +994,8 @@ func (c *Client) SetProtocolAuthType(ctx context.Context, cfg ProtocolAuthType) 
 				body = xmlSetTag(body, "RTSP", cfg.RTSP)
 			}
 		}
-	} else {
+	}
+	if body == "" {
 		httpA := firstNonEmpty(cfg.HTTP, "digest")
 		rtspA := firstNonEmpty(cfg.RTSP, "digest")
 		body = fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><ProtocolAuthType><http>%s</http><rtsp>%s</rtsp></ProtocolAuthType>`,
@@ -909,9 +1015,13 @@ func (c *Client) GetTelnetCtrl(ctx context.Context) (bool, error) {
 	return parseBoolLoose(v), nil
 }
 
-// SetTelnetCtrl writes /CGI/System/TelnetCtrl.
+// SetTelnetCtrl writes /CGI/System/TelnetCtrl using Tiandy Web6's exact
+// lowercase <telnetCtrl> root element. Note that hardened production IPC
+// firmwares (e.g. NVSS_V26.1 / NVSS_V26.2) may reply HTTP 200 statusCode=1 OK
+// while keeping Telnet locked disabled; callers should read back GetTelnetCtrl
+// to confirm the device actually applied the change.
 func (c *Client) SetTelnetCtrl(ctx context.Context, enable bool) error {
-	body := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><TelnetCtrl><enable>%t</enable></TelnetCtrl>`, enable)
+	body := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><telnetCtrl><enable>%t</enable></telnetCtrl>`, enable)
 	_, err := c.Do(ctx, http.MethodPut, "/CGI/System/TelnetCtrl", []byte(body))
 	return err
 }

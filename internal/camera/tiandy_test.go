@@ -1628,3 +1628,165 @@ func TestTiandySetOSDConfigSkipsUnchangedLogoAndToleratesBadXmlFormat(t *testing
 		t.Fatalf("expected 1 PUT /Logo (gracefully ignored) and 2 PUT /overlays, got logoPuts=%d osdPuts=%d", logoPuts, osdPuts)
 	}
 }
+
+func TestTiandySetSecurityConfigHonestSSHAndLockedTelnet(t *testing.T) {
+	// Emulates live Tiandy TC-C130N (FW NVSS_V26.2) / TC-C14XN (FW NVSS_V26.1):
+	//  - No SSH endpoint/daemon exists.
+	//  - PUT /CGI/System/TelnetCtrl replies HTTP 200 statusCode=1 OK, yet GET keeps <enable>false</enable>.
+	//  - GET /ISAPI/System/Network/ipFilter starts at enabled=false, permissionType=unset, empty list.
+	//  - GET /CGI/System/Network/ProtocolAuthType returns nested <protocolList><protocol> XML.
+	var (
+		mu             sync.Mutex
+		telnetPuts     int
+		ipFilterPuts   int
+		platformPuts   int
+		authPuts       int
+		ipFilterEn     = false
+		ipFilterPerm   = "unset"
+		onvifEn        = true
+		cgiEn          = true
+		lastIPFilterPM string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		b, _ := io.ReadAll(r.Body)
+		bodyStr := string(b)
+		switch r.URL.Path {
+		case "/CGI/System/deviceInfo":
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><DeviceInfo><model>TC-C130N</model><deviceName></deviceName></DeviceInfo>`)
+		case "/CGI/System/Network/ProtocolAuthType":
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><ProtocolAuthType><protocolList><protocol><name>http</name><digest>true</digest><basic>false</basic></protocol><protocol><name>rtsp</name><digest>true</digest><basic>false</basic></protocol></protocolList></ProtocolAuthType>`)
+				return
+			}
+			authPuts++
+			_, _ = io.WriteString(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+		case "/ISAPI/System/Network/ipFilter":
+			if r.Method == http.MethodGet {
+				_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><IPFilter><enabled>%t</enabled><permissionType>%s</permissionType><IPFilterAddressList max="16"/></IPFilter>`, ipFilterEn, ipFilterPerm)
+				return
+			}
+			ipFilterPuts++
+			ipFilterEn = extractTag(bodyStr, "enabled") == "true"
+			ipFilterPerm = extractTag(bodyStr, "permissionType")
+			lastIPFilterPM = ipFilterPerm
+			_, _ = io.WriteString(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+		case "/CGI/System/TelnetCtrl":
+			if r.Method == http.MethodGet {
+				// Hardened firmware always reads back false even after PUT returns 200 OK.
+				_, _ = io.WriteString(w, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<telnetCtrl>\r\n<enable>false</enable>\r\n</telnetCtrl>\r\n")
+				return
+			}
+			telnetPuts++
+			_, _ = io.WriteString(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+		case "/CGI/System/Platform":
+			if r.Method == http.MethodGet {
+				_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><PlatformList><Platform><platformName>onvif</platformName><enabled>%t</enabled><supportH265>true</supportH265></Platform><Platform><platformName>cgi</platformName><enabled>%t</enabled></Platform></PlatformList>`, onvifEn, cgiEn)
+				return
+			}
+			platformPuts++
+			_, _ = io.WriteString(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+		case "/CGI/ContentMgmt/Storage/Policy":
+			_, _ = io.WriteString(w, `<StoragePolicy><overWrite>true</overWrite></StoragePolicy>`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	h, pStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	port, _ := strconv.Atoi(pStr)
+	dev := config.Device{
+		ID:       "tiandy-v262-sec",
+		Name:     "TC-C130N-219",
+		Vendor:   config.VendorTiandy,
+		Host:     h,
+		Port:     port,
+		Username: tiandyTestUser,
+	}
+	setDeviceTestCred(&dev, tiandyTestFixtureCred)
+
+	rawCam, err := openTiandyAdapter(context.Background(), dev, 5*time.Second)
+	if err != nil {
+		t.Fatalf("openTiandyAdapter: %v", err)
+	}
+	defer rawCam.Close()
+	cam := rawCam.(*tiandyAdapter)
+	ctx := context.Background()
+
+	// 1. GetSecurityConfig reads nested ProtocolAuthType cleanly and reports SSHEnabled=false + SSHSupported=false.
+	sec0, err := cam.GetSecurityConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetSecurityConfig: %v", err)
+	}
+	if sec0.SSHEnabled || sec0.TelnetEnabled || sec0.WebAuth != 1 || sec0.RTSPAuth != 2 {
+		t.Fatalf("GetSecurityConfig = %+v, want SSH=false Telnet=false WebAuth=1 RTSPAuth=2", sec0)
+	}
+	if sec0.SSHSupported == nil || *sec0.SSHSupported {
+		t.Fatalf("GetSecurityConfig SSHSupported = %v, want *false", sec0.SSHSupported)
+	}
+
+	// 2. Explicitly enabling SSH MUST fail honestly with ErrUnsupported (HTTP 501), NOT silently succeed!
+	sshOn := true
+	if _, err := cam.SetSecurityConfig(ctx, SecurityConfigUpdate{SSHEnabled: &sshOn}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("SetSecurityConfig(SSHEnabled=true) err = %v, want ErrUnsupported", err)
+	}
+	mu.Lock()
+	if telnetPuts != 0 || ipFilterPuts != 0 || platformPuts != 0 || authPuts != 0 {
+		mu.Unlock()
+		t.Fatalf("expected 0 PUTs when SSH rejected, got telnet=%d ipf=%d plat=%d auth=%d", telnetPuts, ipFilterPuts, platformPuts, authPuts)
+	}
+	mu.Unlock()
+
+	// 3. Submitting unchanged UI form (including sshEnabled=false) MUST succeed with ZERO unnecessary PUTs!
+	bFalse := false
+	bTrue := true
+	if _, err := cam.SetSecurityConfig(ctx, SecurityConfigUpdate{
+		SSHEnabled:          &bFalse,
+		TelnetEnabled:       &bFalse,
+		ONVIFEnabled:        &bTrue,
+		CGIEnabled:          &bTrue,
+		AccessFilterEnabled: &bFalse,
+	}); err != nil {
+		t.Fatalf("SetSecurityConfig(unchanged UI payload): %v", err)
+	}
+	mu.Lock()
+	if telnetPuts != 0 || ipFilterPuts != 0 || platformPuts != 0 {
+		mu.Unlock()
+		t.Fatalf("unchanged UI save must skip no-op PUTs, got telnet=%d ipf=%d plat=%d", telnetPuts, ipFilterPuts, platformPuts)
+	}
+	mu.Unlock()
+
+	// 4. Enabling AccessFilter with sshEnabled=false only PUTs ipFilter (with safe permissionType=deny on empty list).
+	secAF, err := cam.SetSecurityConfig(ctx, SecurityConfigUpdate{
+		SSHEnabled:          &bFalse,
+		TelnetEnabled:       &bFalse,
+		ONVIFEnabled:        &bTrue,
+		CGIEnabled:          &bTrue,
+		AccessFilterEnabled: &bTrue,
+	})
+	if err != nil {
+		t.Fatalf("SetSecurityConfig(AccessFilter=true): %v", err)
+	}
+	if secAF.AccessFilterEnabled == nil || !*secAF.AccessFilterEnabled {
+		t.Fatalf("expected AccessFilterEnabled=true after save, got %+v", secAF)
+	}
+	mu.Lock()
+	if ipFilterPuts != 1 || lastIPFilterPM != "deny" || telnetPuts != 0 || platformPuts != 0 {
+		mu.Unlock()
+		t.Fatalf("expected 1 ipFilter PUT (deny), got ipf=%d perm=%q telnet=%d plat=%d", ipFilterPuts, lastIPFilterPM, telnetPuts, platformPuts)
+	}
+	mu.Unlock()
+
+	// 5. Enabling Telnet on hardened firmware that returns 200 OK yet reads back enable=false
+	// MUST return honest ErrUnsupported instead of silently succeeding with TelnetEnabled=false!
+	if _, err := cam.SetSecurityConfig(ctx, SecurityConfigUpdate{TelnetEnabled: &bTrue}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("SetSecurityConfig(TelnetEnabled=true on locked firmware) err = %v, want ErrUnsupported", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if telnetPuts != 1 {
+		t.Fatalf("expected 1 PUT /TelnetCtrl before read-back detected lockout, got %d", telnetPuts)
+	}
+}
