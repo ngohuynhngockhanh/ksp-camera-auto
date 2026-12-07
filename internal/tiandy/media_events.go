@@ -704,7 +704,33 @@ func (c *Client) SetLogoOverlay(ctx context.Context, ch1 int, logo LogoOverlay) 
 // Privacy Mask (/ISAPI/System/Video/inputs/channels/{ch1}/PrivacyMask)
 // ============================================================================
 
-// PrivacyMaskRect describes one rectangular privacy mask region.
+const (
+	// PrivacyMaskCoordScale is Tiandy's native normalized coordinate canvas
+	// (0..10000 × 0..10000, top-left origin) for PrivacyMask rectangles.
+	PrivacyMaskCoordScale = 10000
+	// DefaultMaxPrivacyMaskRegions is the default number of static privacy mask
+	// slots on Tiandy NVSS V26.1/V26.2 IPCs when PrivacyMaskRegionList omits size.
+	DefaultMaxPrivacyMaskRegions = 4
+)
+
+var (
+	privacyMaskRegionListRe = regexp.MustCompile(`(?s)<PrivacyMaskRegionList\b[^>]*>.*?</PrivacyMaskRegionList>|<PrivacyMaskRegionList\b[^>]*/>`)
+	privacyMaskEnabledRe    = regexp.MustCompile(`(<enabled\b[^>]*>)[^<]*(</enabled>)`)
+	privacyMaskRootOpenRe   = regexp.MustCompile(`<PrivacyMask\b[^>]*>`)
+)
+
+func clampTiandyCoord(v, minV, maxV int) int {
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
+// PrivacyMaskRect represents one rectangular privacy mask region in Tiandy's
+// native 0..10000 coordinate space (top-left origin).
 type PrivacyMaskRect struct {
 	ID      int
 	Enabled bool
@@ -716,8 +742,10 @@ type PrivacyMaskRect struct {
 
 // PrivacyMask mirrors GET/PUT /ISAPI/System/Video/inputs/channels/{ch1}/PrivacyMask.
 type PrivacyMask struct {
-	Enabled bool
-	Regions []PrivacyMaskRect
+	Enabled    bool
+	MaxRegions int // parsed from <PrivacyMaskRegionList size="N"> (default 4)
+	Regions    []PrivacyMaskRect
+	RawXML     string
 }
 
 // GetPrivacyMask reads /ISAPI/System/Video/inputs/channels/{ch1}/PrivacyMask.
@@ -734,21 +762,32 @@ func (c *Client) GetPrivacyMask(ctx context.Context, ch1 int) (PrivacyMask, erro
 		Y int `xml:"positionY"`
 	}
 	type regionXML struct {
-		ID      int        `xml:"id"`
+		ID      *int       `xml:"id"`
 		Enabled string     `xml:"enabled"`
 		Coords  []coordXML `xml:"RegionCoordinatesList>RegionCoordinates"`
 	}
+	type regionListXML struct {
+		Size    int         `xml:"size,attr"`
+		Regions []regionXML `xml:"PrivacyMaskRegion"`
+	}
 	var doc struct {
-		Enabled string      `xml:"enabled"`
-		Regions []regionXML `xml:"PrivacyMaskRegionList>PrivacyMaskRegion"`
+		Enabled    string        `xml:"enabled"`
+		RegionList regionListXML `xml:"PrivacyMaskRegionList"`
 	}
 	_ = xml.Unmarshal(data, &doc)
 
-	out := PrivacyMask{
-		Enabled: parseBoolLoose(doc.Enabled),
-		Regions: make([]PrivacyMaskRect, 0, len(doc.Regions)),
+	maxRegions := doc.RegionList.Size
+	if maxRegions <= 0 {
+		maxRegions = DefaultMaxPrivacyMaskRegions
 	}
-	for i, r := range doc.Regions {
+
+	out := PrivacyMask{
+		Enabled:    parseBoolLoose(doc.Enabled),
+		MaxRegions: maxRegions,
+		Regions:    make([]PrivacyMaskRect, 0, len(doc.RegionList.Regions)),
+		RawXML:     string(data),
+	}
+	for i, r := range doc.RegionList.Regions {
 		if len(r.Coords) < 2 {
 			continue
 		}
@@ -773,9 +812,9 @@ func (c *Client) GetPrivacyMask(ctx context.Context, ch1 int) (PrivacyMask, erro
 		if w <= 0 || h <= 0 {
 			continue
 		}
-		id := r.ID
-		if id <= 0 {
-			id = i + 1
+		id := i
+		if r.ID != nil {
+			id = *r.ID
 		}
 		en := r.Enabled == "" || parseBoolLoose(r.Enabled)
 		out.Regions = append(out.Regions, PrivacyMaskRect{
@@ -785,33 +824,92 @@ func (c *Client) GetPrivacyMask(ctx context.Context, ch1 int) (PrivacyMask, erro
 	return out, nil
 }
 
-// SetPrivacyMask writes /ISAPI/System/Video/inputs/channels/{ch1}/PrivacyMask.
+// SetPrivacyMask writes /ISAPI/System/Video/inputs/channels/{ch1}/PrivacyMask
+// using GET-modify-PUT in Tiandy Web6 NVSS V26.1/V26.2 schema:
+//   - 0-based <id>0..maxRegions-1</id>
+//   - NO <enabled> child inside <PrivacyMaskRegion>
+//   - Exactly 2 <RegionCoordinates> points per region: top-left (x1,y1) and
+//     bottom-right (x2,y2) in 0..10000 space (sending 4 corners causes Tiandy
+//     firmware to read pt[0] and pt[1] with y1==y1 -> zero height -> silent drop)
+//   - Unused slots padded to maxRegions (default 4) with (0,0)-(0,0) so deleted
+//     zones are explicitly cleared on the device.
 func (c *Client) SetPrivacyMask(ctx context.Context, ch1 int, pm PrivacyMask) error {
 	if ch1 <= 0 {
 		ch1 = 1
 	}
-	var b strings.Builder
-	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><PrivacyMask>`)
-	fmt.Fprintf(&b, `<enabled>%t</enabled><PrivacyMaskRegionList>`, pm.Enabled)
-	for i, r := range pm.Regions {
-		id := r.ID
-		if id <= 0 {
-			id = i + 1
+	rawXML := strings.TrimSpace(pm.RawXML)
+	maxRegions := pm.MaxRegions
+	if rawXML == "" {
+		if cur, err := c.GetPrivacyMask(ctx, ch1); err == nil {
+			rawXML = strings.TrimSpace(cur.RawXML)
+			if maxRegions <= 0 && cur.MaxRegions > 0 {
+				maxRegions = cur.MaxRegions
+			}
 		}
-		x1, y1 := r.X, r.Y
-		x2, y2 := r.X+r.W, r.Y+r.H
-		fmt.Fprintf(&b,
-			`<PrivacyMaskRegion><id>%d</id><enabled>%t</enabled><RegionCoordinatesList>`+
-				`<RegionCoordinates><positionX>%d</positionX><positionY>%d</positionY></RegionCoordinates>`+
-				`<RegionCoordinates><positionX>%d</positionX><positionY>%d</positionY></RegionCoordinates>`+
+	}
+	if maxRegions <= 0 {
+		maxRegions = DefaultMaxPrivacyMaskRegions
+	}
+
+	active := make([]PrivacyMaskRect, 0, len(pm.Regions))
+	if pm.Enabled {
+		for _, r := range pm.Regions {
+			if !r.Enabled || r.W <= 0 || r.H <= 0 {
+				continue
+			}
+			active = append(active, r)
+		}
+	}
+	if len(active) > maxRegions {
+		maxRegions = len(active)
+	}
+
+	var listBuf strings.Builder
+	listBuf.WriteString(`<PrivacyMaskRegionList>`)
+	for m := 0; m < maxRegions; m++ {
+		x1, y1, x2, y2 := 0, 0, 0, 0
+		if pm.Enabled && m < len(active) {
+			r := active[m]
+			x1 = clampTiandyCoord(r.X, 0, PrivacyMaskCoordScale)
+			y1 = clampTiandyCoord(r.Y, 0, PrivacyMaskCoordScale)
+			x2 = clampTiandyCoord(r.X+r.W, x1, PrivacyMaskCoordScale)
+			y2 = clampTiandyCoord(r.Y+r.H, y1, PrivacyMaskCoordScale)
+			if x2 <= x1 || y2 <= y1 {
+				x1, y1, x2, y2 = 0, 0, 0, 0
+			}
+		}
+		fmt.Fprintf(&listBuf,
+			`<PrivacyMaskRegion><id>%d</id><RegionCoordinatesList>`+
 				`<RegionCoordinates><positionX>%d</positionX><positionY>%d</positionY></RegionCoordinates>`+
 				`<RegionCoordinates><positionX>%d</positionX><positionY>%d</positionY></RegionCoordinates>`+
 				`</RegionCoordinatesList></PrivacyMaskRegion>`,
-			id, r.Enabled, x1, y1, x2, y1, x2, y2, x1, y2,
+			m, x1, y1, x2, y2,
 		)
 	}
-	b.WriteString(`</PrivacyMaskRegionList></PrivacyMask>`)
-	_, err := c.Do(ctx, http.MethodPut, fmt.Sprintf("/ISAPI/System/Video/inputs/channels/%d/PrivacyMask", ch1), []byte(b.String()))
+	listBuf.WriteString(`</PrivacyMaskRegionList>`)
+	regionListXML := listBuf.String()
+
+	var body string
+	if rawXML != "" && strings.Contains(rawXML, "<PrivacyMask") && strings.Contains(rawXML, "</PrivacyMask>") {
+		body = rawXML
+		// Replace PrivacyMaskRegionList FIRST so no legacy inner <enabled> tags
+		// can interfere with root <PrivacyMask><enabled> replacement.
+		if privacyMaskRegionListRe.MatchString(body) {
+			body = privacyMaskRegionListRe.ReplaceAllString(body, regionListXML)
+		} else {
+			body = strings.Replace(body, "</PrivacyMask>", regionListXML+"</PrivacyMask>", 1)
+		}
+		enStr := strconv.FormatBool(pm.Enabled)
+		if loc := privacyMaskEnabledRe.FindStringSubmatchIndex(body); loc != nil {
+			body = body[:loc[3]] + enStr + body[loc[4]:]
+		} else if loc := privacyMaskRootOpenRe.FindStringIndex(body); loc != nil {
+			body = body[:loc[1]] + `<enabled>` + enStr + `</enabled>` + body[loc[1]:]
+		}
+	} else {
+		body = fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><PrivacyMask><enabled>%t</enabled>%s</PrivacyMask>`, pm.Enabled, regionListXML)
+	}
+
+	_, err := c.Do(ctx, http.MethodPut, fmt.Sprintf("/ISAPI/System/Video/inputs/channels/%d/PrivacyMask", ch1), stripOptMax([]byte(body)))
 	return err
 }
 

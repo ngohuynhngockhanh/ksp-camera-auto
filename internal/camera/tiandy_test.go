@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -190,7 +191,7 @@ func newTiandyMockDevice(isNVR, sessionMode bool) *tiandyMockDevice {
 		ntpServer:       "pool.ntp.org",
 		ntpInterval:     60,
 		privEnabled:     true,
-		privZones:       `<PrivacyMaskRegion><id>1</id><enabled>true</enabled><RegionCoordinatesList><RegionCoordinates><positionX>10</positionX><positionY>20</positionY></RegionCoordinates><RegionCoordinates><positionX>110</positionX><positionY>20</positionY></RegionCoordinates><RegionCoordinates><positionX>110</positionX><positionY>120</positionY></RegionCoordinates><RegionCoordinates><positionX>10</positionX><positionY>120</positionY></RegionCoordinates></RegionCoordinatesList></PrivacyMaskRegion>`,
+		privZones:       `<PrivacyMaskRegion><id>0</id><RegionCoordinatesList><RegionCoordinates><positionX>142</positionX><positionY>347</positionY></RegionCoordinates><RegionCoordinates><positionX>1563</positionX><positionY>2083</positionY></RegionCoordinates></RegionCoordinatesList></PrivacyMaskRegion>`,
 		motionEnabled:   true,
 		motionSens:      60,
 		motionGrid:      strings.Repeat("fffffc", 18),
@@ -562,14 +563,48 @@ func (m *tiandyMockDevice) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case strings.HasSuffix(r.URL.Path, "/PrivacyMask"):
 		if r.Method == http.MethodGet {
-			_, _ = fmt.Fprintf(w, `<PrivacyMask><enabled>%t</enabled><PrivacyMaskRegionList>%s</PrivacyMaskRegionList></PrivacyMask>`, m.privEnabled, m.privZones)
+			if !m.privEnabled || strings.TrimSpace(m.privZones) == "" {
+				_, _ = io.WriteString(w, `<PrivacyMask><enabled>false</enabled><PrivacyMaskRegionList/></PrivacyMask>`)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `<PrivacyMask><enabled>true</enabled><PrivacyMaskRegionList>%s</PrivacyMaskRegionList></PrivacyMask>`, m.privZones)
 			return
 		}
-		m.privEnabled = extractTag(bodyStr, "enabled") == "true"
-		if s := strings.Index(bodyStr, "<PrivacyMaskRegionList>"); s >= 0 {
-			if e := strings.Index(bodyStr, "</PrivacyMaskRegionList>"); e > s {
-				m.privZones = bodyStr[s+len("<PrivacyMaskRegionList>") : e]
+		// Emulate strict Tiandy V26.2 firmware: reads ONLY first 2 RegionCoordinates
+		// per region as (topLeft, bottomRight); drops zero-height/zero-width slots and
+		// clears all zones when enabled=false.
+		var pmIn struct {
+			Enabled string `xml:"enabled"`
+			Regions []struct {
+				ID     int `xml:"id"`
+				Coords []struct {
+					X int `xml:"positionX"`
+					Y int `xml:"positionY"`
+				} `xml:"RegionCoordinatesList>RegionCoordinates"`
+			} `xml:"PrivacyMaskRegionList>PrivacyMaskRegion"`
+		}
+		_ = xml.Unmarshal([]byte(bodyStr), &pmIn)
+		m.privEnabled = pmIn.Enabled == "true"
+		var kept strings.Builder
+		if m.privEnabled {
+			for _, reg := range pmIn.Regions {
+				if len(reg.Coords) < 2 {
+					continue
+				}
+				p0, p1 := reg.Coords[0], reg.Coords[1]
+				if p0.X == p1.X || p0.Y == p1.Y {
+					continue
+				}
+				fmt.Fprintf(&kept, `<PrivacyMaskRegion><id>%d</id><RegionCoordinatesList>`+
+					`<RegionCoordinates><positionX>%d</positionX><positionY>%d</positionY></RegionCoordinates>`+
+					`<RegionCoordinates><positionX>%d</positionX><positionY>%d</positionY></RegionCoordinates>`+
+					`</RegionCoordinatesList></PrivacyMaskRegion>`,
+					reg.ID, p0.X, p0.Y, p1.X, p1.Y)
 			}
+		}
+		m.privZones = kept.String()
+		if m.privZones == "" {
+			m.privEnabled = false
 		}
 		_, _ = io.WriteString(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
 
@@ -1788,5 +1823,101 @@ func TestTiandySetSecurityConfigHonestSSHAndLockedTelnet(t *testing.T) {
 	defer mu.Unlock()
 	if telnetPuts != 1 {
 		t.Fatalf("expected 1 PUT /TelnetCtrl before read-back detected lockout, got %d", telnetPuts)
+	}
+}
+
+// TestTiandyPrivacyMask_CoordScalingAndValidation verifies canonical 704x576 <->
+// Tiandy native 0..10000 coordinate scaling, multi-zone save/delete, native
+// 0..10000 passthrough, disable/clear, and ErrInvalidParam bounds checks.
+func TestTiandyPrivacyMask_CoordScalingAndValidation(t *testing.T) {
+	mock := newTiandyMockDevice(false, false)
+	mock.privEnabled = false
+	mock.privZones = ""
+	srv := httptest.NewServer(http.HandlerFunc(mock.serveHTTP))
+	defer srv.Close()
+
+	h, pStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	port, _ := strconv.Atoi(pStr)
+	dev := config.Device{
+		ID:       "tiandy-pm-219",
+		Name:     "Cam PM",
+		Vendor:   config.VendorTiandy,
+		Host:     h,
+		Port:     port,
+		Username: tiandyTestUser,
+	}
+	setDeviceTestCred(&dev, tiandyTestFixtureCred)
+
+	raw, err := openTiandyAdapter(context.Background(), dev, 5*time.Second)
+	if err != nil {
+		t.Fatalf("openTiandyAdapter: %v", err)
+	}
+	defer raw.Close()
+	pmDev := raw.(PrivacyMaskManager)
+	ctx := context.Background()
+
+	// 1. Initial empty state reports canonical 704x576 canvas and MaxZones=4.
+	pm0, err := pmDev.GetPrivacyMask(ctx, 0)
+	if err != nil || pm0.Enabled || pm0.CanvasW != 704 || pm0.CanvasH != 576 || pm0.MaxZones != 4 || len(pm0.Zones) != 0 {
+		t.Fatalf("initial GetPrivacyMask = %+v err=%v", pm0, err)
+	}
+
+	// 2. Save 2 zones in canonical 704x576 -> stored on wire as 0..10000 2-point XML and round-trips losslessly.
+	en := true
+	zones2 := []PrivacyMaskZone{
+		{X: 35, Y: 29, W: 282, H: 173},
+		{X: 422, Y: 346, W: 211, H: 173},
+	}
+	pm2, err := pmDev.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &en, Zones: &zones2})
+	if err != nil || !pm2.Enabled || len(pm2.Zones) != 2 {
+		t.Fatalf("SetPrivacyMask(2 zones) = %+v err=%v", pm2, err)
+	}
+	for i, want := range zones2 {
+		if pm2.Zones[i] != want {
+			t.Errorf("zone[%d] = %+v, want %+v", i, pm2.Zones[i], want)
+		}
+	}
+	mock.mu.Lock()
+	wire2 := mock.privZones
+	mock.mu.Unlock()
+	if !strings.Contains(wire2, "<positionX>497</positionX>") || !strings.Contains(wire2, "<positionX>4503</positionX>") {
+		t.Errorf("expected scaled 0..10000 coordinates on wire, got: %s", wire2)
+	}
+
+	// 3. Delete zone 2 -> only zone 1 survives.
+	zones1 := []PrivacyMaskZone{{X: 70, Y: 58, W: 200, H: 150}}
+	pm1, err := pmDev.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &en, Zones: &zones1})
+	if err != nil || !pm1.Enabled || len(pm1.Zones) != 1 || pm1.Zones[0] != zones1[0] {
+		t.Fatalf("SetPrivacyMask(1 zone) = %+v err=%v", pm1, err)
+	}
+
+	// 4. Native 0..10000 passthrough (caller supplies >704/>576) scales cleanly on read-back.
+	nativeZones := []PrivacyMaskZone{{X: 1000, Y: 1000, W: 4000, H: 4000}}
+	pmNat, err := pmDev.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &en, Zones: &nativeZones})
+	if err != nil || !pmNat.Enabled || len(pmNat.Zones) != 1 {
+		t.Fatalf("SetPrivacyMask(native 10000) = %+v err=%v", pmNat, err)
+	}
+	if pmNat.Zones[0].X != 70 || pmNat.Zones[0].Y != 58 || pmNat.Zones[0].W != 282 || pmNat.Zones[0].H != 230 {
+		t.Errorf("native 10000 read-back = %+v, want {70 58 282 230}", pmNat.Zones[0])
+	}
+
+	// 5. Disable -> clears device zones cleanly.
+	dis := false
+	pmOff, err := pmDev.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &dis})
+	if err != nil || pmOff.Enabled || len(pmOff.Zones) != 0 {
+		t.Fatalf("SetPrivacyMask(disable) = %+v err=%v", pmOff, err)
+	}
+
+	// 6. Validation guards: >4 zones or >10000 bounds return ErrInvalidParam.
+	tooMany := make([]PrivacyMaskZone, 5)
+	for i := range tooMany {
+		tooMany[i] = PrivacyMaskZone{X: 10, Y: 10, W: 50, H: 50}
+	}
+	if _, err := pmDev.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &en, Zones: &tooMany}); !errors.Is(err, ErrInvalidParam) {
+		t.Fatalf("expected ErrInvalidParam for 5 zones, got %v", err)
+	}
+	outOfBounds := []PrivacyMaskZone{{X: 9000, Y: 1000, W: 2000, H: 1000}}
+	if _, err := pmDev.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &en, Zones: &outOfBounds}); !errors.Is(err, ErrInvalidParam) {
+		t.Fatalf("expected ErrInvalidParam for x+w>10000, got %v", err)
 	}
 }

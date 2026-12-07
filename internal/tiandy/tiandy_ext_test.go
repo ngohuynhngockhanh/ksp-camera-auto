@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -855,5 +856,187 @@ func TestTelnetProtocolAuthIPFilterAndPlatformV262XML(t *testing.T) {
 	}
 	if !strings.Contains(lastPlatformXML, "<supportH265>true</supportH265>") {
 		t.Errorf("SetPlatforms stripped <supportH265>: %q", lastPlatformXML)
+	}
+}
+
+// TestTiandyPrivacyMaskV262Schema verifies GET/PUT /ISAPI/System/Video/inputs/channels/1/PrivacyMask
+// matches live Tiandy NVSS V26.1/V26.2 Web6 schema:
+//   - 0-based <id>0..3</id>, NO <enabled> inside <PrivacyMaskRegion>
+//   - Exactly 2 <RegionCoordinates> points (top-left, bottom-right) in 0..10000
+//   - Unused slots padded to maxRegions (4) with (0,0)-(0,0)
+//   - GET-modify-PUT preserves root XML attributes and sibling tags
+func TestTiandyPrivacyMaskV262Schema(t *testing.T) {
+	type coordDoc struct {
+		X int `xml:"positionX"`
+		Y int `xml:"positionY"`
+	}
+	type regDoc struct {
+		ID      int        `xml:"id"`
+		Enabled string     `xml:"enabled"`
+		Coords  []coordDoc `xml:"RegionCoordinatesList>RegionCoordinates"`
+	}
+	type pmDoc struct {
+		Enabled string   `xml:"enabled"`
+		Regions []regDoc `xml:"PrivacyMaskRegionList>PrivacyMaskRegion"`
+	}
+
+	var (
+		mu          sync.Mutex
+		storedXML   = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<PrivacyMask version=\"2.0\">\r\n<enabled>false</enabled>\r\n<PrivacyMaskRegionList/></PrivacyMask>"
+		lastPutBody string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/CGI/Security/SessionCheck") {
+			w.Header().Set("WWW-Authenticate", `Digest realm="CGI", nonce="pmv262", qop="auth"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Header.Get("Authorization") == "" {
+			w.Header().Set("WWW-Authenticate", `Digest realm="CGI", nonce="pmv262", qop="auth"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/ISAPI/System/Video/inputs/channels/1/PrivacyMask" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, storedXML)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		lastPutBody = string(b)
+
+		// Emulate strict Tiandy V26.2 firmware parser:
+		// reads ONLY first 2 <RegionCoordinates> as (x1,y1),(x2,y2), discards
+		// zero-width/zero-height slots and clears everything when enabled=false.
+		var parsed pmDoc
+		if err := xml.Unmarshal(b, &parsed); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		en := parseBoolLoose(parsed.Enabled)
+		var active []regDoc
+		if en {
+			for _, reg := range parsed.Regions {
+				if len(reg.Coords) < 2 {
+					continue
+				}
+				p0, p1 := reg.Coords[0], reg.Coords[1]
+				if p0.X == p1.X || p0.Y == p1.Y {
+					continue
+				}
+				active = append(active, regDoc{ID: reg.ID, Coords: []coordDoc{p0, p1}})
+			}
+		}
+		if len(active) == 0 {
+			storedXML = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PrivacyMask version=\"2.0\">\n<enabled>false</enabled>\n<PrivacyMaskRegionList/></PrivacyMask>"
+		} else {
+			var sb strings.Builder
+			sb.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PrivacyMask version=\"2.0\">\n<enabled>true</enabled>\n<PrivacyMaskRegionList>\n")
+			for _, a := range active {
+				fmt.Fprintf(&sb, "<PrivacyMaskRegion><id>%d</id><RegionCoordinatesList>"+
+					"<RegionCoordinates><positionX>%d</positionX><positionY>%d</positionY></RegionCoordinates>"+
+					"<RegionCoordinates><positionX>%d</positionX><positionY>%d</positionY></RegionCoordinates>"+
+					"</RegionCoordinatesList></PrivacyMaskRegion>\n",
+					a.ID, a.Coords[0].X, a.Coords[0].Y, a.Coords[1].X, a.Coords[1].Y)
+			}
+			sb.WriteString("</PrivacyMaskRegionList>\n</PrivacyMask>")
+			storedXML = sb.String()
+		}
+		_, _ = io.WriteString(w, `<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+	}))
+	defer srv.Close()
+
+	h, p := hostPortFromServer(t, srv)
+	cl := NewWithPort(h, p, testFixtureUser, testFixtureCred, 5*time.Second)
+	defer cl.Close()
+	ctx := context.Background()
+
+	// 1. Initial empty self-closing <PrivacyMaskRegionList/>
+	pm0, err := cl.GetPrivacyMask(ctx, 1)
+	if err != nil || pm0.Enabled || pm0.MaxRegions != 4 || len(pm0.Regions) != 0 {
+		t.Fatalf("initial GetPrivacyMask = %+v err=%v", pm0, err)
+	}
+
+	// 2. Save 2 zones using GET-modify-PUT -> verify strict Tiandy Web6 XML on the wire
+	err = cl.SetPrivacyMask(ctx, 1, PrivacyMask{
+		Enabled:    true,
+		MaxRegions: pm0.MaxRegions,
+		RawXML:     pm0.RawXML,
+		Regions: []PrivacyMaskRect{
+			{ID: 0, Enabled: true, X: 500, Y: 500, W: 4000, H: 3000},
+			{ID: 1, Enabled: true, X: 6000, Y: 6000, W: 3000, H: 3000},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SetPrivacyMask(2 zones): %v", err)
+	}
+
+	mu.Lock()
+	put2 := lastPutBody
+	mu.Unlock()
+	if !strings.Contains(put2, `<PrivacyMask version="2.0">`) {
+		t.Errorf("SetPrivacyMask lost root version attribute: %s", put2)
+	}
+	var sent2 pmDoc
+	if err := xml.Unmarshal([]byte(put2), &sent2); err != nil {
+		t.Fatalf("unmarshal PUT body: %v\n%s", err, put2)
+	}
+	if sent2.Enabled != "true" || len(sent2.Regions) != 4 {
+		t.Fatalf("PUT sent enabled=%q regions=%d, want true & 4 padded slots:\n%s", sent2.Enabled, len(sent2.Regions), put2)
+	}
+	for i, reg := range sent2.Regions {
+		if reg.ID != i {
+			t.Errorf("slot %d id=%d, want %d", i, reg.ID, i)
+		}
+		if reg.Enabled != "" {
+			t.Errorf("slot %d must NOT contain inner <enabled> tag, got %q", i, reg.Enabled)
+		}
+		if len(reg.Coords) != 2 {
+			t.Fatalf("slot %d has %d RegionCoordinates, want exactly 2", i, len(reg.Coords))
+		}
+	}
+	if sent2.Regions[0].Coords[0] != (coordDoc{500, 500}) || sent2.Regions[0].Coords[1] != (coordDoc{4500, 3500}) {
+		t.Errorf("slot 0 coords = %+v, want (500,500)-(4500,3500)", sent2.Regions[0].Coords)
+	}
+	if sent2.Regions[2].Coords[0] != (coordDoc{0, 0}) || sent2.Regions[2].Coords[1] != (coordDoc{0, 0}) {
+		t.Errorf("padded slot 2 coords = %+v, want (0,0)-(0,0)", sent2.Regions[2].Coords)
+	}
+
+	// Read-back confirms both zones persisted with 0-based IDs
+	pm2, err := cl.GetPrivacyMask(ctx, 1)
+	if err != nil || !pm2.Enabled || len(pm2.Regions) != 2 {
+		t.Fatalf("GetPrivacyMask after 2 zones = %+v err=%v", pm2, err)
+	}
+	if pm2.Regions[0].ID != 0 || pm2.Regions[0].X != 500 || pm2.Regions[0].W != 4000 || pm2.Regions[0].H != 3000 {
+		t.Errorf("zone 0 mismatch: %+v", pm2.Regions[0])
+	}
+	if pm2.Regions[1].ID != 1 || pm2.Regions[1].X != 6000 || pm2.Regions[1].W != 3000 {
+		t.Errorf("zone 1 mismatch: %+v", pm2.Regions[1])
+	}
+
+	// 3. Delete zone 2 (save 1 zone) -> padded slot 1 (0,0) clears zone 2 cleanly
+	if err := cl.SetPrivacyMask(ctx, 1, PrivacyMask{
+		Enabled: true,
+		Regions: []PrivacyMaskRect{{ID: 0, Enabled: true, X: 500, Y: 500, W: 2000, H: 2000}},
+	}); err != nil {
+		t.Fatalf("SetPrivacyMask(1 zone): %v", err)
+	}
+	pm1, err := cl.GetPrivacyMask(ctx, 1)
+	if err != nil || !pm1.Enabled || len(pm1.Regions) != 1 || pm1.Regions[0].W != 2000 {
+		t.Fatalf("GetPrivacyMask after deleting zone 2 = %+v err=%v", pm1, err)
+	}
+
+	// 4. Disable -> clears all slots cleanly
+	if err := cl.SetPrivacyMask(ctx, 1, PrivacyMask{Enabled: false}); err != nil {
+		t.Fatalf("SetPrivacyMask(disable): %v", err)
+	}
+	pmOff, err := cl.GetPrivacyMask(ctx, 1)
+	if err != nil || pmOff.Enabled || len(pmOff.Regions) != 0 {
+		t.Fatalf("GetPrivacyMask after disable = %+v err=%v", pmOff, err)
 	}
 }

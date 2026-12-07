@@ -29,12 +29,21 @@ var (
 )
 
 const (
-	tiandyCanonCanvasW    = 704
-	tiandyCanonCanvasH    = 576
-	tiandyCanonMotionRows = 18
-	tiandyCanonMotionCols = 22
-	tiandyMaxPrivacyZones = 4
+	tiandyCanonCanvasW      = 704
+	tiandyCanonCanvasH      = 576
+	tiandyPrivacyCoordScale = tiandy.PrivacyMaskCoordScale
+	tiandyCanonMotionRows   = 18
+	tiandyCanonMotionCols   = 22
+	tiandyMaxPrivacyZones   = tiandy.DefaultMaxPrivacyMaskRegions
 )
+
+func tiandyCoordToCanon(v, canonMax int) int {
+	return clampIntRange(int(math.Round(float64(clampIntRange(v, 0, tiandyPrivacyCoordScale))*float64(canonMax)/float64(tiandyPrivacyCoordScale))), 0, canonMax)
+}
+
+func canonToTiandyCoord(v, canonMax int) int {
+	return clampIntRange(int(math.Round(float64(clampIntRange(v, 0, canonMax))*float64(tiandyPrivacyCoordScale)/float64(canonMax))), 0, tiandyPrivacyCoordScale)
+}
 
 var tiandyDefaultAudioCodecs = []string{"G.711A", "G.711U", "AAC"}
 
@@ -793,7 +802,7 @@ func (t *tiandyAdapter) SetOSDConfig(ctx context.Context, channel int, req OSDCo
 }
 
 // ============================================================================
-// 5. PrivacyMaskManager (4 Zones)
+// 5. PrivacyMaskManager (4 Zones, 704x576 Canonical <-> 10000x10000 Tiandy)
 // ============================================================================
 
 func (t *tiandyAdapter) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskConfig, error) {
@@ -807,13 +816,36 @@ func (t *tiandyAdapter) GetPrivacyMask(ctx context.Context, channel int) (Privac
 	}
 	zones := make([]PrivacyMaskZone, 0, len(pm.Regions))
 	for _, r := range pm.Regions {
-		if r.Enabled && r.W > 0 && r.H > 0 {
-			zones = append(zones, PrivacyMaskZone{X: r.X, Y: r.Y, W: r.W, H: r.H})
+		if !r.Enabled || r.W <= 0 || r.H <= 0 {
+			continue
 		}
+		x1 := tiandyCoordToCanon(r.X, tiandyCanonCanvasW)
+		y1 := tiandyCoordToCanon(r.Y, tiandyCanonCanvasH)
+		x2 := tiandyCoordToCanon(r.X+r.W, tiandyCanonCanvasW)
+		y2 := tiandyCoordToCanon(r.Y+r.H, tiandyCanonCanvasH)
+		w := x2 - x1
+		h := y2 - y1
+		if w <= 0 {
+			w = 1
+			if x1+w > tiandyCanonCanvasW {
+				x1 = tiandyCanonCanvasW - 1
+			}
+		}
+		if h <= 0 {
+			h = 1
+			if y1+h > tiandyCanonCanvasH {
+				y1 = tiandyCanonCanvasH - 1
+			}
+		}
+		zones = append(zones, PrivacyMaskZone{X: x1, Y: y1, W: w, H: h})
+	}
+	maxZones := pm.MaxRegions
+	if maxZones <= 0 {
+		maxZones = tiandyMaxPrivacyZones
 	}
 	return PrivacyMaskConfig{
 		Enabled:  pm.Enabled,
-		MaxZones: tiandyMaxPrivacyZones,
+		MaxZones: maxZones,
 		CanvasW:  tiandyCanonCanvasW,
 		CanvasH:  tiandyCanonCanvasH,
 		Zones:    zones,
@@ -829,13 +861,22 @@ func (t *tiandyAdapter) SetPrivacyMask(ctx context.Context, channel int, req Pri
 	if err != nil {
 		return PrivacyMaskConfig{}, wrapTiandyErr("GetPrivacyMask", err)
 	}
+	maxZones := cur.MaxRegions
+	if maxZones <= 0 {
+		maxZones = tiandyMaxPrivacyZones
+	}
+	native10000 := false
 	if req.Zones != nil {
-		if len(*req.Zones) > tiandyMaxPrivacyZones {
-			return PrivacyMaskConfig{}, fmt.Errorf("too many privacy mask zones (%d > max %d): %w", len(*req.Zones), tiandyMaxPrivacyZones, ErrInvalidParam)
+		if len(*req.Zones) > maxZones {
+			return PrivacyMaskConfig{}, fmt.Errorf("too many privacy mask zones (%d > max %d): %w", len(*req.Zones), maxZones, ErrInvalidParam)
 		}
 		for i, z := range *req.Zones {
-			if z.X < 0 || z.Y < 0 || z.W <= 0 || z.H <= 0 || z.X+z.W > 10000 || z.Y+z.H > 10000 {
+			if z.X < 0 || z.Y < 0 || z.W <= 0 || z.H <= 0 ||
+				z.X+z.W > tiandyPrivacyCoordScale || z.Y+z.H > tiandyPrivacyCoordScale {
 				return PrivacyMaskConfig{}, fmt.Errorf("invalid privacy mask zone %d (%+v): %w", i, z, ErrInvalidParam)
+			}
+			if z.X+z.W > tiandyCanonCanvasW || z.Y+z.H > tiandyCanonCanvasH {
+				native10000 = true
 			}
 		}
 	}
@@ -847,12 +888,33 @@ func (t *tiandyAdapter) SetPrivacyMask(ctx context.Context, channel int, req Pri
 	if req.Zones != nil {
 		nextRegions = make([]tiandy.PrivacyMaskRect, 0, len(*req.Zones))
 		for i, z := range *req.Zones {
+			if native10000 {
+				nextRegions = append(nextRegions, tiandy.PrivacyMaskRect{
+					ID: i, Enabled: true, X: z.X, Y: z.Y, W: z.W, H: z.H,
+				})
+				continue
+			}
+			x1 := canonToTiandyCoord(z.X, tiandyCanonCanvasW)
+			y1 := canonToTiandyCoord(z.Y, tiandyCanonCanvasH)
+			x2 := canonToTiandyCoord(z.X+z.W, tiandyCanonCanvasW)
+			y2 := canonToTiandyCoord(z.Y+z.H, tiandyCanonCanvasH)
+			if x2 <= x1 {
+				x2 = clampIntRange(x1+1, 1, tiandyPrivacyCoordScale)
+			}
+			if y2 <= y1 {
+				y2 = clampIntRange(y1+1, 1, tiandyPrivacyCoordScale)
+			}
 			nextRegions = append(nextRegions, tiandy.PrivacyMaskRect{
-				ID: i + 1, Enabled: true, X: z.X, Y: z.Y, W: z.W, H: z.H,
+				ID: i, Enabled: true, X: x1, Y: y1, W: x2 - x1, H: y2 - y1,
 			})
 		}
 	}
-	if err := t.client.SetPrivacyMask(ctx, ch1, tiandy.PrivacyMask{Enabled: enabled, Regions: nextRegions}); err != nil {
+	if err := t.client.SetPrivacyMask(ctx, ch1, tiandy.PrivacyMask{
+		Enabled:    enabled,
+		MaxRegions: maxZones,
+		Regions:    nextRegions,
+		RawXML:     cur.RawXML,
+	}); err != nil {
 		return PrivacyMaskConfig{}, wrapTiandyErr("SetPrivacyMask", err)
 	}
 	return t.GetPrivacyMask(ctx, channel)
