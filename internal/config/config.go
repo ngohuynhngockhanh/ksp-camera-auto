@@ -23,12 +23,145 @@ type Vendor string
 const (
 	VendorHikvision Vendor = "hikvision"
 	VendorDahua     Vendor = "dahua"    // covers KBVision (Dahua OEM)
-	VendorTiandy    Vendor = "tiandy"   // Dahua-lineage RTSP; review-only over RTSP+ONVIF (pure-Go, no NetSDK)
+	VendorTiandy    Vendor = "tiandy"   // Tiandy IPC & NVR (Dual-Auth HTTP :80/:8081 Digest + SessionCheck/Logon + ONVIF + RTSP)
 	VendorRaysharp  Vendor = "raysharp" // Raysharp / Advantech NVR & AI IP Camera (HTTP JSON API V1.0)
 	VendorXiongmai  Vendor = "xiongmai" // Xiongmai / XMEye / iCSee / Vitacam / Sofia (TCP 34567 + HTTP CGI 80)
 	VendorTVT       Vendor = "tvt"      // TVT Digital / Secuvision / Speco NVMS-9000 & ONVIF Profile S/G (HTTP 80 + RTSP 554)
 	VendorSeetong   Vendor = "seetong"  // Seetong / Topsee (TpseeCAM) IPC (TCP 8091 XML + UDP 3001 + RTSP 554)
+	VendorUniview   Vendor = "uniview"  // Uniview / Uniarch IPC & NVR (LAPI V1.0 HTTP/HTTPS + Digest + RTSP)
+	VendorTPLink    Vendor = "tplink"   // TP-Link VIGI & Tapo IPC/NVR (HTTPS :443 stok JSON-RPC + ONVIF :2020 + UDP 20002)
+	VendorONVIF     Vendor = "onvif"    // Generic ONVIF Profile S/T/G (HeroSpeed/Longse, Vantech, Questek, Hanwha, Axis, Bosch, OEM)
 )
+
+// AllVendors returns all supported canonical vendor identifiers.
+func AllVendors() []Vendor {
+	return []Vendor{
+		VendorDahua,
+		VendorHikvision,
+		VendorTiandy,
+		VendorRaysharp,
+		VendorXiongmai,
+		VendorTVT,
+		VendorSeetong,
+		VendorUniview,
+		VendorTPLink,
+		VendorONVIF,
+	}
+}
+
+// IsValidVendor reports whether v is one of the 10 supported canonical vendors.
+func IsValidVendor(v Vendor) bool {
+	switch v {
+	case VendorDahua, VendorHikvision, VendorTiandy, VendorRaysharp,
+		VendorXiongmai, VendorTVT, VendorSeetong, VendorUniview,
+		VendorTPLink, VendorONVIF:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeVendor maps canonical vendor names and common OEM/discovery aliases
+// onto one of the 10 canonical Vendor values.
+func NormalizeVendor(raw string) (Vendor, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "dahua", "kbvision", "lechange", "imou", "lc":
+		return VendorDahua, true
+	case "hikvision", "hik", "ezviz", "hilook":
+		return VendorHikvision, true
+	case "tiandy":
+		return VendorTiandy, true
+	case "raysharp", "advantech", "lorex", "swann", "rs":
+		return VendorRaysharp, true
+	case "xiongmai", "xmeye", "icsee", "xm", "vitacam", "jftech", "sofia":
+		return VendorXiongmai, true
+	case "tvt", "nvms", "nvms-9000", "secuvision", "speco":
+		return VendorTVT, true
+	case "seetong", "topsee", "tpsee", "anjvision", "anjoy":
+		return VendorSeetong, true
+	case "uniview", "unv", "uniarch", "ezview", "lapi":
+		return VendorUniview, true
+	case "tplink", "tp-link", "tapo", "vigi":
+		return VendorTPLink, true
+	case "onvif", "herospeed", "longse", "vantech", "questek", "hanwha", "wisenet", "axis", "bosch", "yoosee", "v380":
+		return VendorONVIF, true
+	default:
+		return "", false
+	}
+}
+
+// DefaultPortForVendor returns the configured control port for v, falling back
+// to built-in defaults whenever the matching Defaults field is zero.
+func (d Defaults) DefaultPortForVendor(v Vendor) int {
+	builtIn := Default().Defaults
+	switch v {
+	case VendorDahua:
+		if d.DahuaPort > 0 {
+			return d.DahuaPort
+		}
+		return builtIn.DahuaPort
+	case VendorHikvision:
+		if d.HikvisionPort > 0 {
+			return d.HikvisionPort
+		}
+		return builtIn.HikvisionPort
+	case VendorTiandy:
+		if d.TiandyPort > 0 {
+			return d.TiandyPort
+		}
+		return builtIn.TiandyPort
+	case VendorRaysharp:
+		if d.RaysharpPort > 0 {
+			return d.RaysharpPort
+		}
+		return builtIn.RaysharpPort
+	case VendorXiongmai:
+		if d.XiongmaiPort > 0 {
+			return d.XiongmaiPort
+		}
+		return builtIn.XiongmaiPort
+	case VendorTVT:
+		if d.TVTPort > 0 {
+			return d.TVTPort
+		}
+		return builtIn.TVTPort
+	case VendorSeetong:
+		if d.SeetongPort > 0 {
+			return d.SeetongPort
+		}
+		return builtIn.SeetongPort
+	case VendorUniview:
+		if d.UniviewPort > 0 {
+			return d.UniviewPort
+		}
+		return builtIn.UniviewPort
+	case VendorTPLink:
+		if d.TPLinkPort > 0 {
+			return d.TPLinkPort
+		}
+		return builtIn.TPLinkPort
+	case VendorONVIF:
+		if d.ONVIFPort > 0 {
+			return d.ONVIFPort
+		}
+		return builtIn.ONVIFPort
+	default:
+		if d.HikvisionPort > 0 {
+			return d.HikvisionPort
+		}
+		return builtIn.HikvisionPort
+	}
+}
+
+// DefaultPortForVendor resolves the default control port for v using optional
+// Defaults overrides (or built-in defaults when omitted).
+func DefaultPortForVendor(v Vendor, overrides ...Defaults) int {
+	var d Defaults
+	if len(overrides) > 0 {
+		d = overrides[0]
+	}
+	return d.DefaultPortForVendor(v)
+}
 
 // Server holds web UI listener + login settings.
 type Server struct {
@@ -54,14 +187,17 @@ type Server struct {
 type Defaults struct {
 	HikvisionPort int `yaml:"hikvision_port"`
 	DahuaPort     int `yaml:"dahua_port"`
-	// TiandyPort is the primary/control port stored for a Tiandy device. Tiandy
-	// playback rides RTSP (always :554) and IP-config rides ONVIF (:8082); this
-	// default (554) is what a bare Tiandy entry gets when a port is omitted.
+	// TiandyPort is the primary HTTP control port stored for a Tiandy device
+	// (default 80; legacy inventories storing 554 auto-resolve to :80 -> :8081
+	// inside tiandy.NewWithPort).
 	TiandyPort   int    `yaml:"tiandy_port"`
 	RaysharpPort int    `yaml:"raysharp_port"`
 	XiongmaiPort int    `yaml:"xiongmai_port"`
 	TVTPort      int    `yaml:"tvt_port"`
 	SeetongPort  int    `yaml:"seetong_port"`
+	UniviewPort  int    `yaml:"uniview_port"`
+	TPLinkPort   int    `yaml:"tplink_port"`
+	ONVIFPort    int    `yaml:"onvif_port"`
 	Username     string `yaml:"username"`
 	Password     string `yaml:"password"`
 	// TimeoutSeconds bounds one device operation; higher helps slow multi-channel
@@ -297,11 +433,14 @@ func Default() Config {
 		Defaults: Defaults{
 			HikvisionPort:  8000,
 			DahuaPort:      37777,
-			TiandyPort:     554,
+			TiandyPort:     80,
 			RaysharpPort:   80,
 			XiongmaiPort:   34567,
 			TVTPort:        80,
 			SeetongPort:    8091,
+			UniviewPort:    80,
+			TPLinkPort:     443,
+			ONVIFPort:      80,
 			Username:       "admin",
 			Password:       "smarthome12345",
 			TimeoutSeconds: 30,
@@ -560,6 +699,15 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Defaults.SeetongPort == 0 {
 		c.Defaults.SeetongPort = d.Defaults.SeetongPort
+	}
+	if c.Defaults.UniviewPort == 0 {
+		c.Defaults.UniviewPort = d.Defaults.UniviewPort
+	}
+	if c.Defaults.TPLinkPort == 0 {
+		c.Defaults.TPLinkPort = d.Defaults.TPLinkPort
+	}
+	if c.Defaults.ONVIFPort == 0 {
+		c.Defaults.ONVIFPort = d.Defaults.ONVIFPort
 	}
 	if c.Defaults.Username == "" {
 		c.Defaults.Username = d.Defaults.Username

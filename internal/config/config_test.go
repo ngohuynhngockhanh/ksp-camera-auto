@@ -168,3 +168,80 @@ redbida:
 		t.Errorf("expected Redbida.KeyDir /root/ota-mqtt/change_ok, got %s", cfg.Redbida.KeyDir)
 	}
 }
+
+func TestAllTenVendorsNormalizationAndDefaultPorts(t *testing.T) {
+	cfg := Default()
+	if len(AllVendors()) != 10 {
+		t.Fatalf("AllVendors() len = %d, want 10", len(AllVendors()))
+	}
+	wantPorts := map[Vendor]int{
+		VendorDahua:     37777,
+		VendorHikvision: 8000,
+		VendorTiandy:    80,
+		VendorRaysharp:  80,
+		VendorXiongmai:  34567,
+		VendorTVT:       80,
+		VendorSeetong:   8091,
+		VendorUniview:   80,
+		VendorTPLink:    443,
+		VendorONVIF:     80,
+	}
+	for _, v := range AllVendors() {
+		if !IsValidVendor(v) {
+			t.Errorf("IsValidVendor(%q) = false, want true", v)
+		}
+		if got := cfg.Defaults.DefaultPortForVendor(v); got != wantPorts[v] {
+			t.Errorf("DefaultPortForVendor(%q) = %d, want %d", v, got, wantPorts[v])
+		}
+		if got := DefaultPortForVendor(v); got != wantPorts[v] {
+			t.Errorf("pkg DefaultPortForVendor(%q) = %d, want %d", v, got, wantPorts[v])
+		}
+	}
+	if IsValidVendor("unknown") {
+		t.Error("IsValidVendor(\"unknown\") = true, want false")
+	}
+
+	aliases := map[string]Vendor{
+		"tiandy":    VendorTiandy,
+		"raysharp":  VendorRaysharp,
+		"advantech": VendorRaysharp,
+		"lorex":     VendorRaysharp,
+		"swann":     VendorRaysharp,
+		"uniview":   VendorUniview,
+		"UNV":       VendorUniview,
+		"uniarch":   VendorUniview,
+		"tplink":    VendorTPLink,
+		"TP-Link":   VendorTPLink,
+		"tapo":      VendorTPLink,
+		"vigi":      VendorTPLink,
+		"onvif":     VendorONVIF,
+		"herospeed": VendorONVIF,
+		"longse":    VendorONVIF,
+		"vantech":   VendorONVIF,
+		"questek":   VendorONVIF,
+		"hanwha":    VendorONVIF,
+		"wisenet":   VendorONVIF,
+		"axis":      VendorONVIF,
+		"bosch":     VendorONVIF,
+		"yoosee":    VendorONVIF,
+		"v380":      VendorONVIF,
+	}
+	for raw, want := range aliases {
+		got, ok := NormalizeVendor(raw)
+		if !ok || got != want {
+			t.Errorf("NormalizeVendor(%q) = (%q, %v), want (%q, true)", raw, got, ok, want)
+		}
+	}
+
+	// Custom overrides take precedence; zero fields fall back to built-ins.
+	custom := Defaults{TiandyPort: 8081, TPLinkPort: 2020}
+	if got := custom.DefaultPortForVendor(VendorTiandy); got != 8081 {
+		t.Errorf("override TiandyPort = %d, want 8081", got)
+	}
+	if got := custom.DefaultPortForVendor(VendorTPLink); got != 2020 {
+		t.Errorf("override TPLinkPort = %d, want 2020", got)
+	}
+	if got := custom.DefaultPortForVendor(VendorUniview); got != 80 {
+		t.Errorf("zero UniviewPort fallback = %d, want 80", got)
+	}
+}

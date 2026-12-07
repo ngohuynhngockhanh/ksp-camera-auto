@@ -25,6 +25,7 @@ type Device struct {
 	Password     string `yaml:"password,omitempty"`
 	Proxy        string `yaml:"proxy,omitempty"`
 	SerialNumber string `yaml:"serialNumber,omitempty"`
+	Model        string `yaml:"model,omitempty"`
 
 	// NVR fallback: a camera with no local storage serves its recordings (and,
 	// when offline, its live/snapshot) from a linked NVR's channel instead.
