@@ -4,7 +4,7 @@ Complete developer, AI-agent (MCP), and field-operator reference for the **pure-
 
 All configuration and control operations run natively over **TCP `8091`** (8-byte binary-framed XML over `comm_server`) with **zero cgo**, **zero browser ActiveX plugins**, and **zero dependency on HTTP `:80` Web UI** (which newer firmware such as `TR38Y51` removes entirely, returning HTTP `404` on `:80/` and `:8080/`).
 
-For low-level binary frame headers (`58 91 58 51`), GB2312 XML decoding, exact `Msg_code` tables, and field-captured XML schemas, see [PROTOCOL-SEETONG.md](PROTOCOL-SEETONG.md). For sibling multi-vendor REST/MCP suites sharing the same unified endpoints and MCP tool names, see [EZVIZ-IVMS-CONFIG-API.md](EZVIZ-IVMS-CONFIG-API.md) and [SMARTPSS-DVRIP-API.md](SMARTPSS-DVRIP-API.md).
+For low-level binary frame headers (`58 91 58 51`), GB2312 XML decoding, exact `Msg_code` tables (including live-verified AI & Deterrence `1300/1301`, `1402/1403`, `1412/1413`, `1415/1414`, `1417/1416`, `1492/1493`, `1498/1499`, `800/820`), single-session `:8091` multiplexing, and field-captured XML schemas, see [PROTOCOL-SEETONG.md](PROTOCOL-SEETONG.md). For real-time 10-vendor event streaming (EventBus V2), see [EVENTS-NOTIFICATIONS.md](EVENTS-NOTIFICATIONS.md). For sibling multi-vendor REST/MCP suites sharing the same unified endpoints and MCP tool names, see [EZVIZ-IVMS-CONFIG-API.md](EZVIZ-IVMS-CONFIG-API.md) and [SMARTPSS-DVRIP-API.md](SMARTPSS-DVRIP-API.md).
 
 ---
 
@@ -25,12 +25,16 @@ Empirically verified against live field hardware across the two dominant Seetong
 | **ISP Controls (`GET 501`)** | `<Capture>` + extended **`<LightConfig>`** + **`<AdvacedMediaConfig>`** (`AEConfig`, `AWBConfig`, `DRCConfig`, `DenoiseConfig`, `DefogConfig`, `StarlightConfig`, `DoubleLight`, `LDCConfig`) | Standard `<Capture>` (`Brightness`–`Sharpness`, Flip/Rotation, TNF/SNF, LDC, IR-Cut, LightBoard) |
 | **Local Storage (`CTRL 1014`/`1020`)** | None (`NO_LOCAL_STOARGE`, `no_record` → `[]`) | None (`NO_LOCAL_STOARGE`, `no_record` → `[]`) |
 | **Still Image Capture** | Unsupported (`no_picture_capture`) → RTSP single-frame grab | Unsupported (`no_picture_capture`) → RTSP single-frame grab |
+| **Local AI — Humanoid & Vehicle** | **Human (`1417/1416`)** + **Vehicle (`1415/1414`)** *(note `SET = GET - 1`)* | **Human (`1417/1416`)** only (`1415` returns `flag=-1` → `ErrUnsupported`) |
+| **Local AI — Perimeter & Tripwire (`1600×900`)** | **Human (`1402/1403`)** + **Vehicle (`1412/1413`)** (`Region` 4-pt + `CrossBoundary` 2-pt) | **Human (`1402/1403`)** + **`TrackEnable`** (`1412` returns empty `<SmartConfig/>`) |
+| **Active Deterrence & Light** | `LightConfig` (`1300/1301`, stray `>` sanitized) + `LightAudioAlarm` (`1492/1493`) + `IotDriveAway`/`IotDefense` (`800/820`) | `LightConfig` (`1300/1301`) + `LightAudioAlarm` (`1492/1493`) + `IotDriveAway`/`IotDefense` (`800/820`) |
+| **Real-Time Alarms** | Muxed TCP `:8091` `ALARM_REPORT_MESSAGE` (`Alarm_flag="1\|0"`); ONVIF PullPoint is a dead stub (`1970-01-01`) | Same (muxed TCP `:8091`; never falls back to ONVIF PullPoint) |
 
 > **Why TCP `8091` instead of ONVIF Media1:** On Seetong firmware, `:80/onvif/media` falsely advertises `<tt:Encoding>H264</tt:Encoding>` even when the camera is encoding `H265` (only `/onvif/media2` reports accurately). Native TCP `8091` runs over one persistent socket and exposes accurate `H.265+` encode parameters, per-resolution FPS ceilings, ISP color/flip/rotation, audio volume, P2P Cloud, auto-reboot scheduling, LAN/MTU/ports, `TSENSOR` SoC temperature, `MAX_UPTIME`, and the native 16-hex hardware serial.
 
 ### 1.1 Capability Matrix — Supported vs. Gracefully Gated Surfaces
 
-The `*seetongCamera` adapter implements the core `camera.Camera` surface plus **8 of the 12 shared multi-vendor iVMS/SmartPSS interfaces** cleanly over TCP `8091`:
+The `*seetongCamera` adapter implements the core `camera.Camera` surface plus **11 shared multi-vendor iVMS/SmartPSS/AI interfaces** (including `SMDManager`, `DeterrenceManager`, `ImouPTZExtrasManager`, and `AIConfig`) cleanly over multiplexed TCP `8091`:
 
 | Capability | Seetong Backing Protocol | REST Endpoint(s) | Web UI Tab | Status |
 |---|---|---|---|---|
@@ -39,36 +43,42 @@ The `*seetongCamera` adapter implements the core `camera.Camera` surface plus **
 | **Audio (`G.711` 8 kHz & Volumes)** | `GET 502` / `SET 522` + `SET 527` | `GET/POST /api/audio` | **Âm thanh** | **Supported** |
 | **Channel Title & Date/Time OSD** | `GET 501` / `SET 525` (UTF-8 ↔ Hex title) | `GET /api/channel-info`, `POST /api/channel-name`, `GET/POST /api/osd-config` | **Tên & OSD** | **Supported** |
 | **4-Zone Privacy Mask (`704×576`)** | `GET 501` / `SET 529` (flat `Area1..4` attrs) | `GET/POST /api/privacy-mask` | **Tên & OSD** | **Supported** |
-| **Motion Detection Grid (`4×3` / `22×18`)** | `GET 802` / `SET 822` (`BlockCount` RMW) | `GET/POST /api/motion` | **Chuyển động & Cảnh báo** | **Supported** |
+| **Motion Detection Grid (`4×3` / `22×18`)** | `GET 802` / `SET 822` (`BlockCount` RMW) | `GET/POST /api/motion` | **Chuyển động & SMD** | **Supported** |
+| **Smart SMD (Human + TR38Y22 Vehicle)** | `GET/SET 1417/1416` (`HumanFormDetection`) + `1415/1414` (`VehicleDetection`) | `GET/POST /api/smd` | **Chuyển động & SMD** | **Supported** *(Vehicle auto-gated on `TR38Y51`)* |
+| **Active Deterrence (Light, Siren, DriveAway)** | `1300/1301` (`LightConfig`, stray `>` sanitized) + `1492/1493` (`LightAudioAlarm`) + `800/820` (`IotDriveAway`) | `GET/POST /api/deterrence` | **Âm thanh** / **Chuyển động & SMD** | **Supported** |
+| **AI Perimeter, Tripwire & Defense (`1600×900`)** | `1402/1403` (`Region`/`CrossBoundary`), `1412/1413` (Vehicle, `TR38Y22`), `1498/1499` (`SmartDetection`), `800/820` (`IotDefense`) | `GET /api/ai/capabilities`, `GET/POST /api/ai/setting`, `GET/POST /api/ai/linkage` | **Chuyển động & SMD** *(Interactive Snapshot ROI Stage)* | **Supported** |
+| **Smart Auto-Tracking (`TrackEnable`)** | `GET/SET 1402/1403` (`TrackEnable` on `TR38Y51`) | `GET/POST /api/ptz/imou-extras` | **PTZ** / **Chuyển động & SMD** | **Supported** *(on `TR38Y51` / `TrackEnable`-capable units)* |
+| **Real-Time Alarm Streaming (`EventBus V2`)** | Muxed `:8091` `SharedPool` (`CMD_ALARM_SUBSCRIBE` → `ALARM_REPORT_MESSAGE`, `Alarm_flag="1\|0"`) | `GET /api/events/{status,list,stream,snapshot}` | **Sự kiện (`#events`)** & **Chuyển động & SMD** | **Supported** |
 | **Ethernet LAN (DHCP / Static IPv4)** | `GET 305`/`300` / `SET 325` | `GET/POST /api/network` | **Mạng** | **Supported** |
 | **Service Ports (`554`/`80`/`8091`) & MTU** | `GET 600` / `SET 620` + `GET 305` / `SET 325` | `GET/POST /api/network-advanced` | **Mạng** | **Supported** |
 | **Seetong P2P Cloud (Air-Gapped Toggle)** | `GET 315` / `SET 335` (write-only `Passwd`) | `GET/POST /api/ezviz-cloud`, `GET/POST /api/cloud-p2p` | **Mạng** | **Supported** |
 | **Device Clock, NTP, Timezone & DST** | `GET 202` + `CTRL 1048` / `SET 222` + `CTRL 1005` | `GET/POST /api/device-time` | **Bảo trì** | **Supported** |
 | **Auto-Reboot Maintain Schedule** | `GET 206` / `SET 228` | `GET/POST /api/autoreboot` | **Bảo trì** | **Supported** |
 | **Remote Reboot & Change Password** | `CTRL 1007`, `GET 203` / `SET 223` | `POST /api/reboot`, `POST /api/password` | **Bảo trì** / **Đổi mật khẩu** | **Supported** |
-| **Hardware Identity & Capabilities** | `CTRL 1019`, `CTRL 1020`/`1030`/`1031` | `GET /api/capabilities` | **Bảo trì** | **Supported** |
+| **Hardware Identity & Capabilities** | `CTRL 1019`, `CTRL 1020`/`1030`/`1031` + live AI/Light probes | `GET /api/capabilities` | **Bảo trì** | **Supported** |
 | **PTZ Directional Move, Zoom & Presets** | `PTZ_CONTROL_MESSAGE` (`PTZ_CMD`) | `POST /api/ptz` | **PTZ** | **Supported** |
 | **Local Storage Query (`NO_LOCAL_STOARGE`)** | `CTRL 1014` (`Msg_flag="-1"` → `[]`) | `GET /api/storage` | **Bảo trì** | **Supported** *(returns `[]` on diskless IPCs)* |
 | **LAN Discovery & Shinobi Import/Sync** | UDP `3001`, ONVIF, TCP `8091` + `TpseeCAM`, RTSP `/mpeg4` | `POST /api/scan`, `POST /api/import`, `/api/shinobi/*` | **Quét mạng** / **Nhập Shinobi** | **Supported** |
 | **RTSP Snapshot & Live WebSocket Preview** | RTSP `:554` `/mpeg4cif` → `/mpeg4` (MD5 query) | `GET /api/snapshot`, `WS /api/live/ws` | **Xem hình** / **Chi tiết** | **Supported** |
 | **Record Schedule, Format SD, Factory Reset** | `no_record` (`CTRL 1017` & `CTRL 1002` excluded) | `/api/record-schedule`, `POST /api/storage`, `/api/storage/mode` | Hidden automatically | **Intentionally Unsupported** |
 | **Exceptions, Security Hardening, Wi-Fi** | Not exposed on wired Seetong IPCs | `/api/exceptions`, `/api/security`, `/api/wifi*` | Hidden automatically | **Unsupported** (`400`/`501`) |
-| **SmartPSS-Only (S.M.A.R.T., SMD 4.0, Deterrence, Imou, NVR Channels, Audit Logs, Users/Kick, Backup/Restore)** | Dahua DVRIP-specific RPCs | `/api/storage/smart`, `/api/smd`, `/api/deterrence`, `/api/ptz/imou-extras`, `/api/nvr/channels/*`, `/api/device-logs`, `/api/users-sessions*`, `/api/config/*` | Hidden automatically | **Unsupported** (`400`/`501`) |
+| **NVR / SmartPSS-Only (S.M.A.R.T., NVR Channels, Audit Logs, Users/Kick, Backup/Restore, LensMask)** | Dahua/NVR-specific RPCs | `/api/storage/smart`, `/api/nvr/channels/*`, `/api/device-logs`, `/api/users-sessions*`, `/api/config/*` | Hidden automatically | **Unsupported** (`400`/`501`) |
 
 ---
 
 ## 2. REST API Conventions, Session Behavior & Security Invariants
 
 - **Authentication & RBAC**:
-  - Authenticated **Viewer** or **Admin** sessions (`kspcam_session` cookie) may call read-only `GET` endpoints (`/api/picture`, `/api/audio`, `/api/osd-config`, `/api/privacy-mask`, `/api/motion`, `/api/network`, `/api/network-advanced`, `/api/ezviz-cloud`, `/api/cloud-p2p`, `/api/device-time`, `/api/autoreboot`, `/api/storage`, `/api/capabilities`, `/api/fps-capability`, `/api/snapshot`).
+  - Authenticated **Viewer** or **Admin** sessions (`kspcam_session` cookie) may call read-only `GET` endpoints (`/api/picture`, `/api/audio`, `/api/osd-config`, `/api/privacy-mask`, `/api/motion`, `/api/smd`, `/api/deterrence`, `/api/ptz/imou-extras`, `/api/ai/capabilities`, `/api/ai/setting`, `/api/ai/linkage`, `/api/events/status`, `/api/events/list`, `/api/events/stream`, `/api/events/snapshot`, `/api/network`, `/api/network-advanced`, `/api/ezviz-cloud`, `/api/cloud-p2p`, `/api/device-time`, `/api/autoreboot`, `/api/storage`, `/api/capabilities`, `/api/fps-capability`, `/api/snapshot`).
   - All state-changing `POST` endpoints require **Admin** privileges (`403 Forbidden` for Viewer).
 - **Common Parameters**:
   - `id` *(string, required)*: Device ID from `kspcam` inventory (query parameter on `GET`, JSON field on `POST`).
   - `channel` *(int, optional, default `0`)*: 0-based channel index (Seetong IPCs are single-channel `0`).
   - `timeoutSeconds` *(int, optional)*: Per-request timeout override in seconds (defaults to `15s` in `internal/seetong`, or server `defaults.timeout_seconds`).
-- **Single-Session `comm_server` Serialization**:
-  - Seetong's `comm_server` daemon on TCP `8091` holds a short-lived session slot after an abrupt disconnect. Each `*seetongCamera` reuses one mutex-serialized TCP `8091` session, closes cleanly on `Close()`, and retries at most **1 time** on transient transport errors (`EOF`, `EPIPE`, `ECONNRESET`) — never retrying on `ErrAuthFailed`.
-  - Unsolicited `ALARM_REPORT_MESSAGE` (e.g. `Alarm_code="40"`, `Alarm_data="HumanFormAlarmOn"`) and `AUXPTZ_HEARTBEAT_MESSAGE` frames pushed mid-stream (even before `USER_AUTH_RESPONSE`) are transparently filtered so RPC framing never desynchronizes.
+- **Single-Session `comm_server` Multiplexing (`internal/seetong/mux.go` — `SharedPool`)**:
+  - Seetong's `comm_server` daemon on TCP `8091` is strictly single-session. `seetong.DefaultSharedPool()` maintains **1 authenticated TCP `8091` socket per `(host, port, credHash, proxyHash)`** shared transparently between EventBus alarm streaming (`SubscribeAlarmsShared`) and on-demand `camera.Open()` / `ForceIFrame()` / config / AI / PTZ RPCs.
+  - A single dedicated `readLoop` dispatches `ALARM_REPORT_MESSAGE` non-blockingly (drop-oldest buffer cap `64`, parsing `Alarm_flag="1"|"0"` into `"start"`/`"end"`), drops `AUXPTZ_HEARTBEAT_MESSAGE`, and delivers RPC replies to the `rpcMu`-serialized caller.
+  - When alarm subscribers are attached, periodic `AUXPTZ_HEARTBEAT_MESSAGE` keepalives run every `20s`. When `rpcRefs == 0 && subs == 0`, the socket and goroutines tear down immediately. Transient transport errors (`EOF`, `EPIPE`, `ECONNRESET`) retry at most **1 time** on RPC — never retrying on `ErrAuthFailed`.
 - **Lossless XML Read-Modify-Write (RMW)**:
   - Every write operation performs `GET → mutate only specified attributes → SET` on an order-preserving XML tree. Untouched streams, `<AdvanceEncodeConfig>`, `TR38Y22`'s `<LightConfig>` and `<AdvacedMediaConfig>` (preserving the firmware spelling), `<EnableTimeList>`, `<AlarmAction>`, and sibling `<Account>` records remain intact.
 - **Zero-Secret Redaction Guarantee**:
@@ -103,6 +113,12 @@ The `*seetongCamera` adapter implements the core `camera.Camera` surface plus **
 | `GET/POST /api/osd-config` | Viewer / Admin | `GET 501` → `SET 525` (`<Overlay>`, `<TimeOverlay>`, `<TitleOverlay>`) |
 | `GET/POST /api/privacy-mask` | Viewer / Admin | `GET 501` → `SET 529` (`<Mask>` 4 zones on `704×576` PAL canvas, synced to `<MainStream/>` & `<SubStream/>`) |
 | `GET/POST /api/motion` | Viewer / Admin | `GET 802` → `SET 822` (`<MotionDetectAlarm>` `4×3` or `22×18` grid, sensitivity, lossless schedule/action RMW) |
+| `GET/POST /api/smd` | Viewer / Admin | `GET 1417` → `SET 1416` (`HumanFormDetection`) + `GET 1415` → `SET 1414` (`VehicleDetection`, `TR38Y22` only); note `SET = GET - 1` |
+| `GET/POST /api/deterrence` | Viewer / Admin | `GET 1300` → `SET 1301` (`LightConfig`, stray `>` sanitized) + `1492/1493` (`LightAudioAlarm`) + `800/820` (`IotDriveAway`) |
+| `GET/POST /api/ptz/imou-extras` | Viewer / Admin | `GET 1402` → `SET 1403` (`TrackEnable` smart auto-tracking on `TR38Y51`; `lensMask` unsupported) |
+| `GET /api/ai/capabilities` | Viewer / Admin | Dynamic probe of `1417`, `1415`, `1402`, `1412`, `800` → up to 7 normalized abilities (`human_form` .. `iot_defense`) |
+| `GET/POST /api/ai/setting` | Viewer / Admin | Lossless RMW on `1417/1416`, `1415/1414`, `1402/1403`, `1412/1413`, `800/820` (`0..1000` ↔ `1600×900` polygon/tripwire) |
+| `GET/POST /api/ai/linkage` | Viewer / Admin | Per-rule Light (`1..60s`), Audio (`1..10` times), Email (`0..240`), push schedule slots, `LightAudioAlarm`, `IotDriveAway` |
 | `GET/POST /api/network` | Viewer / Admin | `GET 305`/`300` → `SET 325` (`<LANConfig>` DHCP, IPv4, Netmask, Gateway, DNS1/2, MAC) |
 | `GET/POST /api/network-advanced` | Viewer / Admin | `GET 600` → `SET 620` (`VideoPort=554`, `WEBPort=80`, `PTZPort=8091`) + `GET 305` → `SET 325` (`MTU 576..1500`) |
 | `GET/POST /api/ezviz-cloud` *(alias `/api/cloud-p2p`)* | Viewer / Admin | `GET 315` → `SET 335` (`<P2PConfig Enable SyncTime User Passwd/>`; `Passwd` write-only) |
@@ -315,6 +331,67 @@ Backed by `GET 802` / `SET 822` (`<MotionDetectAlarm>`).
 
 ---
 
+#### 5.1 Local AI SMD, Active Deterrence, SmartTrack & Perimeter/Tripwire (`/api/smd`, `/api/deterrence`, `/api/ptz/imou-extras`, `/api/ai/*`)
+
+- **Smart Motion Detection (`GET/POST /api/smd`)**:
+  - Backed by **`HumanFormDetection` (`GET 1417` → `SET 1416`)** on both generations and **`VehicleDetection` (`GET 1415` → `SET 1414`)** on `TR38Y22` (note **`SET = GET - 1`**!).
+  - Maps Seetong `DetectionSens` (`1..100`) ↔ `Low` (`<=33`, default `25`), `Middle` (`34..66`, default `50`), `High` (`>=67`, default `80`), AND also accepts exact numeric strings `"1"`..`"100"` while preserving the camera's exact numeric sensitivity if the caller re-submits the same bucket.
+  - On `TR38Y51`, `tableName` is `"HumanFormDetection"` and attempting to enable `"vehicle": true` returns `ErrUnsupported` (`501`) cleanly.
+- **Active Deterrence (`GET/POST /api/deterrence`)**:
+  - `target: "white_light"` controls `LightConfig@LightCtrl` (`GET 1300` → `SET 1301`, automatically sanitizing `TR38Y22`'s stray `>` before `LightModeRange=`), falling back to `IotDriveAway@IotAlarmLightEnable` (`800/820`) if `1300` is absent.
+  - `target: "speaker"` controls master `LightAudioAlarm` (`1492/1493`) and syncs `IotDriveAway@IotAlarmSoundEnable` (`800/820`) when present.
+- **Smart Auto-Tracking (`GET/POST /api/ptz/imou-extras`)**:
+  - Exposes `TR38Y51`'s `TrackEnable` attribute inside `GET/SET 1402/1403` (`supportedSmartTrack: true`, `supportedLensMask: false`). On `TR38Y22` (which lacks `TrackEnable`), returns `supportedSmartTrack: false` cleanly.
+- **Unified AI Rules & Linkages (`GET /api/ai/capabilities`, `GET/POST /api/ai/setting`, `GET/POST /api/ai/linkage`)**:
+  - Exposes up to **7 normalized Seetong AI abilities**:
+    1. `human_form` (`1417/1416`, both gens)
+    2. `vehicle_detect` (`1415/1414`, `TR38Y22` only)
+    3. `region_detection` (4-vertex polygon on `1402/1403`, both gens, `+TrackEnable` on `TR38Y51`)
+    4. `cross_boundary` (2-point tripwire on `1402/1403`, both gens, `+TrackEnable` on `TR38Y51`)
+    5. `vehicle_region` (4-vertex polygon on `1412/1413`, `TR38Y22` only)
+    6. `vehicle_cross_boundary` (2-point tripwire on `1412/1413`, `TR38Y22` only)
+    7. `iot_defense` (`IotDefense` + `IotDriveAway` + `OFFLINE_MSG_PUSH` on `800/820` + `LightAudioAlarm` `1492/1493`, both gens)
+  - Coordinates are normalized transparently between **`0..1000`** (REST/MCP/Web UI `roi-stage.js`) and Seetong's virtual **`1600×900`** canvas (`LineCoordinates="[x1,y1],...,`").
+
+**`POST /api/ai/setting`** *(Admin — configure 4-vertex Human Perimeter on `0..1000` canvas)*
+```json
+{
+  "id": "192.168.1.50:8091",
+  "channel": 0,
+  "ability": "region_detection",
+  "changes": {
+    "enable": true,
+    "sensitivity": 65,
+    "showAlarmLine": true,
+    "showAlarmCount": true,
+    "points": [
+      { "x": 150, "y": 200 },
+      { "x": 850, "y": 200 },
+      { "x": 850, "y": 850 },
+      { "x": 150, "y": 850 }
+    ]
+  }
+}
+```
+
+**`POST /api/ai/linkage`** *(Admin — enable 15s white-light + 3× siren alarm for `region_detection`)*
+```json
+{
+  "id": "192.168.1.50:8091",
+  "channel": 0,
+  "ability": "region_detection",
+  "changes": {
+    "lightAlarmEnable": true,
+    "lightDuration": 15,
+    "audioAlarmEnable": true,
+    "audioAlarmTimes": 3,
+    "emailAlarmEnable": false
+  }
+}
+```
+
+---
+
 #### 6. Ethernet LAN, Service Ports & Seetong P2P Cloud (`/api/network`, `/api/network-advanced`, `/api/ezviz-cloud` / `/api/cloud-p2p`)
 
 - **Ethernet LAN (`GET/POST /api/network`)**: Backed by `GET 305`/`300` → `SET 325`. Enforces strict canonical IPv4 validation (`IPAddress`, `Gateway`, `DNS1`, `DNS2`) and contiguous subnet mask validation (`Netmask`) before sending anything to the camera.
@@ -376,9 +453,9 @@ Backed by `PTZ_CONTROL_MESSAGE` (`Msg_code="PTZ_CMD"`):
 
 #### 9. Dynamic Capabilities (`GET /api/capabilities`)
 
-Aggregates `CTRL 1020` (`SystemConfigString`, split on `" + "` tokens), `CTRL 1030` (`IPC_Type`, `DevType`), and `CTRL 1031` (`VideoCap` 11-col `CapList` / 15-col `CapListV2`, `AudioCap`, `VideoBestParameter`).
+Aggregates `CTRL 1020` (`SystemConfigString`, split on `" + "` tokens), `CTRL 1030` (`IPC_Type`, `DevType`), `CTRL 1031` (`VideoCap` 11-col `CapList` / 15-col `CapListV2`, `AudioCap`, `VideoBestParameter`), plus live feature probes against `1417`, `1415`, `1402`, `1300`, `1492`, and `800` to accurately distinguish `TR38Y22` vs `TR38Y51`.
 
-**`GET /api/capabilities?id=192.168.1.50:8091`** *(Viewer / Admin)*
+**`GET /api/capabilities?id=192.168.1.50:8091`** *(Viewer / Admin — example on `TR38Y22`)*
 ```json
 {
   "vendor": "seetong",
@@ -391,11 +468,12 @@ Aggregates `CTRL 1020` (`SystemConfigString`, split on `" + "` tokens), `CTRL 10
   "maxPTZSpeed": 8,
   "maxPresets": 255,
   "quotaRatioSupported": false,
-  "supportsDeterrenceLight": false,
-  "supportsDeterrenceSpeaker": false,
-  "supportsSMD": false,
+  "supportsDeterrenceLight": true,
+  "supportsDeterrenceSpeaker": true,
+  "supportsSMD": true,
   "supportsImouSmartTrack": false,
   "supportsImouLensMask": false,
+  "eventTypes": ["MotionDetect", "HumanForm", "RegionDetection", "CrossBoundary", "VehicleDetect"],
   "supportsSMART": false,
   "supportsNVRChannels": false,
   "supportsAuditLogs": false,
@@ -405,7 +483,7 @@ Aggregates `CTRL 1020` (`SystemConfigString`, split on `" + "` tokens), `CTRL 10
   "supportsExceptions": false
 }
 ```
-Notice how the capability booleans (`supportsRecordSchedule`, `supportsSecurity`, `supportsExceptions`, `supportsSMART`, `supportsSMD`, etc.) drive **Graceful Capability Gating** in the Web UI: unsupported cards (Record Schedule, HDD S.M.A.R.T., NVR Channels, Audit Logs, Users/Sessions, SMD 4.0, Active Deterrence, Exceptions, Security, Wi-Fi, EZVIZ Logo, Dahua Watermark) hide cleanly with zero console or HTTP 5xx errors.
+On `TR38Y51`, `supportsImouSmartTrack` becomes `true` (when `TrackEnable` is present in `GET 1402`) and `VehicleDetect` is omitted from `eventTypes`. The remaining capability booleans (`supportsRecordSchedule`, `supportsSecurity`, `supportsExceptions`, `supportsSMART`, etc.) continue to drive **Graceful Capability Gating** in the Web UI with zero console or HTTP 5xx errors.
 
 > **Configuration default (`config.yaml`):** `defaults.seetong_port` defaults to **`8091`** when omitted for `vendor: "seetong"` devices.
 
@@ -425,9 +503,12 @@ Notice how the capability booleans (`supportsRecordSchedule`, `supportsSecurity`
 | **Audio (`G.711`)** | `kspcam_get_audio`, `kspcam_set_audio` | `G.711` PCMU `8000 Hz` enable + Mic/Speaker volume `0..100` |
 | **OSD & Privacy Mask** | `kspcam_get_channel_info`, `kspcam_set_channel_name`, `kspcam_set_osd`, `kspcam_get_osd_config`, `kspcam_set_osd_config`, `kspcam_get_privacy_mask`, `kspcam_set_privacy_mask` | UTF-8 ↔ Hex title auto-conversion; 4-zone `704×576` mask synced on Main & Sub streams |
 | **Motion Detection** | `kspcam_get_motion`, `kspcam_set_motion` | `4×3` or `22×18` grid + sensitivity; preserves `<EnableTimeList>` & `<AlarmAction>` |
+| **Smart SMD & Active Deterrence** | `kspcam_get_smd`, `kspcam_set_smd`, `kspcam_get_deterrence`, `kspcam_trigger_deterrence` | Human (`1417/1416`) + `TR38Y22` Vehicle (`1415/1414`); White Light (`1300/1301`), Sound-Light (`1492/1493`), `IotDriveAway` (`800/820`) |
+| **Local AI Rules & Linkages** | `kspcam_ai_get_capabilities`, `kspcam_ai_get_setting`, `kspcam_ai_set_setting`, `kspcam_ai_get_linkage`, `kspcam_ai_set_linkage` | 7 normalized rules (`human_form`, `vehicle_detect`, `region_detection`, `cross_boundary`, `vehicle_region`, `vehicle_cross_boundary`, `iot_defense`), `0..1000` ↔ `1600×900` coords |
+| **Real-Time Events (`EventBus V2`)** | `kspcam_events_list`, `kspcam_events_status`, `kspcam_events_config` | Live `:8091` muxed `ALARM_REPORT_MESSAGE` events (`motion`, `human`, `vehicle`, `intrusion`, `line_cross`) with `start`/`end` states |
 | **LAN, Ports & P2P Cloud** | `kspcam_get_network`, `kspcam_set_network`, `kspcam_get_network_advanced`, `kspcam_set_network_advanced`, `kspcam_get_ezviz_cloud`, `kspcam_set_ezviz_cloud` | Strict IPv4/netmask check; `MTU 576..1500`; RTSP `554`/HTTP `80`/Control `8091`; air-gapped P2P toggle (0 password leaks) |
 | **Time, Storage, Caps & Reboot** | `kspcam_get_device_time`, `kspcam_set_device_time`, `kspcam_get_storage`, `kspcam_get_capabilities`, `kspcam_reboot_camera`, `kspcam_change_password` | `TimeZone = 720 + offsetMin`; `kspcam_get_storage` returns `[]` cleanly on `NO_LOCAL_STOARGE` |
-| **PTZ** | `kspcam_ptz_move`, `kspcam_ptz_preset` | Speed `1..8`, presets `1..255` on PTZ-equipped models |
+| **PTZ & SmartTrack** | `kspcam_ptz_move`, `kspcam_ptz_preset`, `kspcam_get_imou_ptz_extras`, `kspcam_set_imou_ptz_extras` | Speed `1..8`, presets `1..255` on PTZ models; `TrackEnable` (`1402/1403`) on `TR38Y51` (`lensMask` returns `ErrUnsupported`) |
 | **Discovery, Creds & Snapshot** | `kspcam_scan_lan`, `kspcam_try_password`, `kspcam_get_snapshot` | UDP `3001` broadcast-back + ONVIF + nmap `8091`; RTSP `/mpeg4cif` → `/mpeg4` snapshot |
 | **Shinobi NVR Sync** | `shinobi_sync_to_shinobi`, `shinobi_sync_from_shinobi`, `shinobi_sync_inventory` | Auto-detects `/mpeg4` as `seetong:8091`; syncs with MD5 RTSP URL & `acodec="no"` |
 
@@ -436,7 +517,7 @@ Notice how the capability booleans (`supportsRecordSchedule`, `supportsSecurity`
 Calling NVR/SD/Dahua/EZVIZ-specific tools against a `TR38Y22`/`TR38Y51` Seetong camera returns a clean error without crashing or corrupting the session:
 - Storage/Recording: `kspcam_format_storage`, `kspcam_set_storage_property`, `kspcam_get_record_schedule`, `kspcam_set_record_schedule`, `kspcam_get_recordings`, `kspcam_get_hdd_smart`
 - Wi-Fi / Exceptions / Security: `kspcam_get_wifi`, `kspcam_set_wifi`, `kspcam_wifi_scan`, `kspcam_get_exceptions`, `kspcam_set_exceptions`, `kspcam_get_security`, `kspcam_set_security`
-- SmartPSS-only: `kspcam_get_system_telemetry`, `kspcam_get_smd`, `kspcam_set_smd`, `kspcam_get_deterrence`, `kspcam_trigger_deterrence`, `kspcam_get_imou_ptz_extras`, `kspcam_set_imou_ptz_extras`, `kspcam_get_nvr_channels_live`, `kspcam_discover_nvr_lan`, `kspcam_manage_nvr_channel`, `kspcam_query_device_logs`, `kspcam_get_users_sessions`, `kspcam_kick_session`
+- NVR / SmartPSS-only: `kspcam_get_system_telemetry`, `kspcam_get_nvr_channels_live`, `kspcam_discover_nvr_lan`, `kspcam_manage_nvr_channel`, `kspcam_query_device_logs`, `kspcam_get_users_sessions`, `kspcam_kick_session` (plus `lensMask` on `kspcam_set_imou_ptz_extras`, and `vehicle: true` / `vehicle_*` AI rules on `TR38Y51`)
 
 ---
 
@@ -471,6 +552,10 @@ Calling NVR/SD/Dahua/EZVIZ-specific tools against a `TR38Y22`/`TR38Y51` Seetong 
 5. **Flat `<Mask>` attributes**: Real hardware stores 16 flat attributes `Area1PosX`..`Area4Height` directly on `<MainStream/>` and `<SubStream/>` without an outer `Enable` attribute; `kspcam` infers `Enabled` from any positive `W > 0 && H > 0` zone and zeros all 4 zones on disable.
 6. **`CTRL 1031` CSV parsing**: `CapListV2` uses `+` inside both `H265+` and `compatSubIDs` (`+20+21+22+23`), while `CTRL 1020` `SystemConfigString` uses `" + "` as flag delimiter — parsed with separate tokenizers.
 7. **`TR38Y51` `H265+` flag asymmetry**: `TR38Y51` can report `EncodeFormat="H265+"` even when `AdvanceEncodeConfig@H265plus="0"`; `kspcam` treats either condition as `smartCodec: true`.
+8. **`SET = GET - 1` for Full-Frame Object Detection**: Unlike `1300/1301`, `1402/1403`, `1412/1413`, `1492/1493`, and `1498/1499` (`SET = GET + 1`), **`VehicleDetection` uses `GET 1415` → `SET 1414`** and **`HumanFormDetection` uses `GET 1417` → `SET 1416`** (`1416`/`1418` return `Msg_flag="-1"` on live hardware).
+9. **`TR38Y22` `GET 1300` malformed stray `>`**: Firmware emits `<LightConfig ... LightVal="100">\r\nLightModeRange="0,1,2">\r\n</LightConfig>`. `SanitizeLightConfigXML` strips the stray `>` before parsing and emits clean XML on `SET 1301`.
+10. **Three distinct coordinate spaces**: Smart AI Perimeter/Tripwire (`1402`/`1412`) operates on a virtual **`1600×900`** 16:9 canvas with trailing commas (`[x1,y1],[x2,y2],`), separate from Privacy Mask (`704×576`) and Motion Grid (`4×3` / `22×18`).
+11. **`Alarm_flag="0"|"1"` clear edges & dead ONVIF PullPoint stub**: `ALARM_REPORT_MESSAGE` clear frames set `Alarm_flag="0"` (`IsActive() == false`, `State = "end"`). Seetong's `/onvif/events` returns `WSPullPointSupport="false"` and `1970-01-01T00:00:00Z` stub responses, so EventBus V2 exclusively streams alarms over the multiplexed `:8091` `SharedPool`.
 
 ---
 
@@ -481,8 +566,12 @@ Open **Kho camera → click any Seetong / Topsee camera (`TCP 8091`)** to access
 1. **Video & Bulk Apply (`Video` / `Chỉnh hàng loạt`)**: Tune resolution, `H.264`/`H.265`/`H.265+` SmartCodec, FPS (bounded dynamically per resolution via `CTRL 1031`), GOP (`Initquant`), and VBR/CBR bitrate.
 2. **Picture / Color (`Chỉnh màu`)**: Adjust Brightness/Contrast/Saturation/Sharpness (`0–100`), Flip/Mirror/Rotation, Day/Night, BLC, White Balance, `50Hz/60Hz`, and noise filters while keeping `TR38Y22` extended ISP tables intact.
 3. **OSD & Privacy Mask (`Tên & OSD`)**: Set the channel title (hex-encoded automatically), toggle Date/Time/Weekday OSD, and configure up to 4 privacy masks (`704×576`).
-4. **Audio (`Âm thanh`)**: Toggle `G.711` (`8000 Hz`) audio and adjust Mic/Speaker volume (`0–100`).
-5. **Motion Detection (`Chuyển động & Cảnh báo`)**: Paint motion zones (`4×3` or `22×18`) and adjust sensitivity without losing camera schedules.
-6. **PTZ (`PTZ`)**: Pan/tilt/zoom at speed `1–8` on motorized Seetong units.
+4. **Audio & Active Deterrence (`Âm thanh`)**: Toggle `G.711` (`8000 Hz`) audio, adjust Mic/Speaker volume (`0–100`), and trigger White Light (`1300/1301`) or Master Sound-Light Deterrence (`1492/1493`).
+5. **Motion, Local AI SMD, Perimeter/Tripwire & Live Events (`Chuyển động & SMD`)**:
+   - Paint motion zones (`4×3` or `22×18`) over the live camera snapshot.
+   - Toggle **AI Thông minh Seetong (Người / Xe)** (`HumanFormDetection` on both gens; `VehicleDetection` automatically enabled on `TR38Y22` and gated on `TR38Y51`), **Phòng vệ tổng (`IotDefense`)**, and Active Deterrence controls.
+   - Drag 4-vertex polygons (**Xâm nhập vùng cấm**) or 2-point tripwire lines (**Vượt rào**) directly onto the live snapshot stage (`0..1000` ↔ `1600×900`), tune sensitivity (`1–100`), OSD line/count overlays, `TrackEnable` (`TR38Y51`), and Light/Audio/Email linkages.
+   - Inspect live `:8091` SSE alarm events (or monitor all cameras together in the top-level **Sự kiện (`#events`)** tab).
+6. **PTZ (`PTZ`)**: Pan/tilt/zoom at speed `1–8` on motorized Seetong units and toggle `TrackEnable` where supported (`TR38Y51`).
 7. **Network & Seetong P2P Cloud (`Mạng`)**: Configure DHCP/Static IPv4/Mask/Gateway/DNS, adjust `RTSP (554)` / `HTTP (80)` / `Seetong (8091)` ports and `MTU (576–1500)`, or toggle **Seetong P2P Cloud** off for air-gapped LAN operation.
-8. **Maintenance (`Bảo trì`)**: View device capabilities (`H.264 / H.265 / H.265+`), sync NTP/Timezone (`UTC+7` = `1140`), schedule Auto-Reboot (`MaintainConfig`), reboot remotely, or confirm clean **"Không có thẻ nhớ / lưu trữ nội bộ"** status on `NO_LOCAL_STOARGE` SKUs.
+8. **Maintenance (`Bảo trì`)**: View dynamically probed capabilities (`H.264 / H.265 / H.265+`, SMD, Deterrence), sync NTP/Timezone (`UTC+7` = `1140`), schedule Auto-Reboot (`MaintainConfig`), reboot remotely, or confirm clean **"Không có thẻ nhớ / lưu trữ nội bộ"** status on `NO_LOCAL_STOARGE` SKUs.

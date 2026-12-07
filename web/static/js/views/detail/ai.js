@@ -1,30 +1,35 @@
 /**
  * Camera Detail — AI & Sự kiện tab (#ce-panel-ai):
- * - Raysharp: Preserves existing Raysharp AI workspace 100% (capabilities
- *   table, rule editor, Alarm Linkage, Event Push webhook, live SSE event feed,
- *   and Raysharp Raw RPC console).
- * - Hikvision / EZVIZ (Port 8000): Motion Detection (22×18 interactive drag grid,
- *   sensitivity 0–5, full-screen toggle, 24/7 schedule, 5 alarm linkages via
- *   GET/POST api/motion) + 5-event System Exceptions table (GET/POST api/exceptions).
- * - Dahua / KBVision / Imou (DVRIP :37777): Motion Detection 18×22 grid (396
- *   cells) + 5 System Exceptions + Smart Motion Detection (SMD 4.0 — Người / Xe /
- *   Thú cưng) via GET/POST api/smd (hidden gracefully when unsupported).
+ * - ALL 10 Vendors: Unified per-camera Live SSE Event Feed (canonical Vietnamese
+ *   event pills, start/end state badges, source tags, inline JPEG snapshot
+ *   lightbox via /api/events/snapshot) + 1-click Webhook Provisioning
+ *   (/api/events/provision) for Hikvision / Uniview / Raysharp / ONVIF.
  * - Seetong / Topsee (TCP :8091): Motion Detection dynamic grid (4×3 or 22×18)
- *   + sensitivity via GET/POST api/motion, gracefully hiding unsupported SMD 4.0
- *   and Exception Alarm tables.
- * - TVT / Secuvision (NVMS-9000 XML + ONVIF), Xiongmai / XMEye (Sofia/CGI),
- *   Tiandy, Uniview / Uniarch (LAPI UMD/SMD), TP-Link VIGI / Tapo, & Generic ONVIF:
- *   Motion grid + SMD (Human / Vehicle / Pet) + System Exceptions, with calm
- *   degraded-mode banners on HTTP 403/501.
- * - Raysharp / Advantech: Preserves the full Raysharp AI / Event Push / SSE /
- *   Raw API workspace and augments it with Motion / SMD / Exceptions cards.
+ *   + Seetong SMD (Human / optional Vehicle with TR38Y51 capability gating)
+ *   + Seetong Active Deterrence & Defense (LightCtrl, LightAudioAlarm,
+ *   IotDriveAway, IotDefense) + Smart Perimeter & Tripwire Editor mounted on
+ *   reusable interactive Snapshot ROI Stage (`roi-stage.js`) with Light/Audio/
+ *   Email linkage & optional TrackEnable (TR38Y51).
+ * - Raysharp / Advantech: Preserves the full Raysharp AI capabilities / ability
+ *   editor / Event Push / Raw API workspace + Smart Perimeter ROI editor when
+ *   supported + Motion / SMD / Exceptions cards.
+ * - Hikvision / EZVIZ, Dahua / KBVision / Imou, TVT, Xiongmai, Tiandy, Uniview,
+ *   TP-Link VIGI / Tapo, Generic ONVIF: Motion grid + SMD + System Exceptions +
+ *   Live SSE events, with calm degraded-mode banners on HTTP 403/501.
  */
 import { api } from '../../core/api.js';
 import { buildApiUrl } from '../../core/url.js';
 import { store } from '../../core/store.js';
-import { escapeHtml, setBusy } from '../../core/dom.js';
+import { escapeHtml, setBusy, formatDateTime, copyText } from '../../core/dom.js';
 import { showToast } from '../../components/toast.js';
+import { createRoiStage } from '../../components/roi-stage.js';
 import { isAuthorityErr, isDegradedErr, degradedBannerHtml } from '../../core/vendors.js';
+import {
+  renderEventTypeBadgeHtml,
+  renderEventThumbButtonHtml,
+  eventSourceLabel,
+  openEventSnapshotModal,
+} from '../events.js';
 
 const $ = id => document.getElementById(id);
 const DEFAULT_LINKAGE_KEYS = ['record', 'buzzer', 'email', 'push'];
@@ -32,7 +37,6 @@ const MAX_FEED_ITEMS = 50;
 
 const MOTION_ROWS = 18;
 const MOTION_COLS = 22;
-const MOTION_TOTAL_CELLS = MOTION_ROWS * MOTION_COLS;
 const COMMON_ASPECT_RATIOS = [
   [16, 9],
   [4, 3],
@@ -63,12 +67,49 @@ const SMD_SENS_OPTIONS = [
   ['High', 'Cao (High)'],
 ];
 
+/** Canonical Smart Perimeter / Tripwire rules supported by ROI Snapshot Editor. */
+const PERIMETER_RULE_META = {
+  region_detection: {
+    label: 'Xâm nhập vùng cấm — Người',
+    shortLabel: 'Vùng cấm · Người',
+    mode: 'polygon',
+    accent: 'cyan',
+  },
+  cross_boundary: {
+    label: 'Vượt rào — Người',
+    shortLabel: 'Vượt rào · Người',
+    mode: 'line',
+    accent: 'cyan',
+  },
+  vehicle_region: {
+    label: 'Vùng cấm — Xe',
+    shortLabel: 'Vùng cấm · Xe',
+    mode: 'polygon',
+    accent: 'amber',
+  },
+  vehicle_cross_boundary: {
+    label: 'Vượt rào — Xe',
+    shortLabel: 'Vượt rào · Xe',
+    mode: 'line',
+    accent: 'amber',
+  },
+};
+const PERIMETER_RULE_ORDER = [
+  'region_detection',
+  'cross_boundary',
+  'vehicle_region',
+  'vehicle_cross_boundary',
+];
+
 let ctx = null;
 let eventStream = null;
 let liveEvents = [];
 let hikMotionState = null;
 let hikExceptionsState = null;
 let dahuaSmdState = null;
+let seetongDetState = null;
+let perimeterState = null;
+let activeRoiStage = null;
 let cleanupMotionDrag = null;
 let motionSnapGen = 0;
 let lastMotionSnapTs = 0;
@@ -125,7 +166,11 @@ function isMotionVendor() {
 }
 
 function supportsSmd() {
-  return isDahua() || isTVT() || isXiongmai() || isTiandy() || isUniview() || isTPLink() || isRaysharp();
+  return isDahua() || isSeetong() || isTVT() || isXiongmai() || isTiandy() || isUniview() || isTPLink() || isRaysharp();
+}
+
+function supportsWebhookProvision() {
+  return isHikvision() || isUniview() || isRaysharp() || isONVIF();
 }
 
 function isAuthorityDeniedErr(err) {
@@ -170,9 +215,24 @@ function detachMotionDrag() {
   }
 }
 
+function destroyRoiStage() {
+  if (activeRoiStage) {
+    activeRoiStage.destroy();
+    activeRoiStage = null;
+  }
+}
+
+function closeEventStream() {
+  if (eventStream) {
+    eventStream.close();
+    eventStream = null;
+  }
+}
+
 export function close() {
-  if (eventStream) { eventStream.close(); eventStream = null; }
+  closeEventStream();
   detachMotionDrag();
+  destroyRoiStage();
 }
 
 export function reset() {
@@ -181,12 +241,14 @@ export function reset() {
   hikMotionState = null;
   hikExceptionsState = null;
   dahuaSmdState = null;
+  seetongDetState = null;
+  perimeterState = null;
   motionBgPrefs = null;
   setMsg('');
   if ($('ce-ai-body')) $('ce-ai-body').innerHTML = '';
 }
 
-/* ---------- Hikvision / EZVIZ & Dahua Motion Detection, SMD 4.0 & Exceptions ---------- */
+/* ---------- Motion Detection Grid (All Motion Vendors) ---------- */
 
 function nextMotionSnapTs() {
   const now = Date.now();
@@ -662,7 +724,7 @@ async function onSaveHikMotion(tile) {
   }
 }
 
-/* ---------- Dahua Smart Motion Detection (SMD 4.0) ---------- */
+/* ---------- Smart Motion Detection (SMD — Dahua, Seetong, TVT, XM, Tiandy, Uniview, TP-Link, Raysharp) ---------- */
 
 function normalizeSmdSensitivity(raw) {
   const s = String(raw || '').toLowerCase();
@@ -680,12 +742,18 @@ function renderDahuaSmd(tile, data) {
     return;
   }
 
+  const seetong = isSeetong();
+  const vehicleSupported = data.vehicleSupported !== false &&
+    !(seetong && data.vehicleSupported !== true && String(data.tableName || '') === 'HumanFormDetection');
+
   dahuaSmdState = {
     enabled: data.enabled !== undefined ? !!data.enabled : !!data.enable,
     sensitivity: normalizeSmdSensitivity(data.sensitivity),
     human: !!data.human,
-    vehicle: !!data.vehicle,
+    vehicle: vehicleSupported ? !!data.vehicle : false,
     animal: !!data.animal,
+    vehicleSupported,
+    tableName: data.tableName || '',
   };
 
   const sensOpts = SMD_SENS_OPTIONS.map(([val, label]) =>
@@ -698,33 +766,38 @@ function renderDahuaSmd(tile, data) {
   const uniview = isUniview();
   const tplink = isTPLink();
   const raysharp = isRaysharp();
-  const smdTitle = tvt
-    ? 'Phát hiện thông minh (TVT SMD — Người / Xe / Xe máy)'
-    : (xm
-      ? 'Phát hiện thông minh (XMEye SMD / PEA — Người / Xe)'
-      : (tiandy
-        ? 'Phát hiện thông minh (Tiandy AI — Người / Xe)'
+  const smdTitle = seetong
+    ? 'AI Thông minh Seetong (Người / Xe)'
+    : (tvt
+      ? 'Phát hiện thông minh (TVT SMD — Người / Xe / Xe máy)'
+      : (xm
+        ? 'Phát hiện thông minh (XMEye SMD / PEA — Người / Xe)'
+        : (tiandy
+          ? 'Phát hiện thông minh (Tiandy AI — Người / Xe)'
+          : (uniview
+            ? 'Phát hiện thông minh (Uniview UMD / SMD — Người / Xe)'
+            : (tplink
+              ? 'Phát hiện thông minh (TP-Link SMD — Người / Xe / Thú cưng)'
+              : (raysharp
+                ? 'Phát hiện thông minh (Raysharp SMD — Người / Xe)'
+                : 'Smart Motion Detection (SMD 4.0 — Người / Xe / Thú cưng)'))))));
+  const smdEnableLabel = seetong
+    ? 'Bật AI Thông minh Seetong (nhận diện Người / Xe tại camera)'
+    : (tvt
+      ? 'Bật TVT ObjectFilter / SMD (lọc báo động theo đối tượng)'
+      : (xm
+        ? 'Bật XMEye SMD / PEA (nhận diện Người / Xe)'
         : (uniview
-          ? 'Phát hiện thông minh (Uniview UMD / SMD — Người / Xe)'
+          ? 'Bật Uniview Ultra Motion Detection (lọc Người / Xe)'
           : (tplink
-            ? 'Phát hiện thông minh (TP-Link SMD — Người / Xe / Thú cưng)'
-            : (raysharp
-              ? 'Phát hiện thông minh (Raysharp SMD — Người / Xe)'
-              : 'Smart Motion Detection (SMD 4.0 — Người / Xe / Thú cưng)')))));
-  const smdEnableLabel = tvt
-    ? 'Bật TVT ObjectFilter / SMD (lọc báo động theo đối tượng)'
-    : (xm
-      ? 'Bật XMEye SMD / PEA (nhận diện Người / Xe)'
-      : (uniview
-        ? 'Bật Uniview Ultra Motion Detection (lọc Người / Xe)'
-        : (tplink
-          ? 'Bật TP-Link Smart Detection (nhận diện Người / Xe / Thú cưng)'
-          : (tiandy
-            ? 'Bật Tiandy AI Human / Smart Detection'
-            : (raysharp
-              ? 'Bật Raysharp SMD (lọc Người / Xe)'
-              : 'Bật SMD 4.0 (lọc báo động giả theo đối tượng AI)')))));
+            ? 'Bật TP-Link Smart Detection (nhận diện Người / Xe / Thú cưng)'
+            : (tiandy
+              ? 'Bật Tiandy AI Human / Smart Detection'
+              : (raysharp
+                ? 'Bật Raysharp SMD (lọc Người / Xe)'
+                : 'Bật SMD 4.0 (lọc báo động giả theo đối tượng AI)'))))));
   const thirdObjLabel = tvt ? '🏍️ Xe máy / Khác (Motor)' : '🐾 Thú cưng (Animal)';
+  const vehDisabledTip = 'Model camera này không hỗ trợ phát hiện Xe cộ (chỉ hỗ trợ Người).';
 
   host.innerHTML = `
     <section class="pf-group section-gap" data-testid="dahua-smd-section">
@@ -750,14 +823,14 @@ function renderDahuaSmd(tile, data) {
               <input type="checkbox" id="smd-human" data-testid="smd-human" ${dahuaSmdState.human ? 'checked' : ''}>
               <span class="pf-toggle-label">🚶 Người (Human)</span>
             </label>
-            <label class="pf-toggle-row" for="smd-vehicle">
-              <input type="checkbox" id="smd-vehicle" data-testid="smd-vehicle" ${dahuaSmdState.vehicle ? 'checked' : ''}>
-              <span class="pf-toggle-label">🚗 Xe cộ (Vehicle)</span>
+            <label class="pf-toggle-row" for="smd-vehicle"${vehicleSupported ? '' : ` title="${escapeHtml(vehDisabledTip)}"`}>
+              <input type="checkbox" id="smd-vehicle" data-testid="smd-vehicle" ${dahuaSmdState.vehicle ? 'checked' : ''}${vehicleSupported ? '' : ` disabled title="${escapeHtml(vehDisabledTip)}"`}>
+              <span class="pf-toggle-label">🚗 Xe cộ (Vehicle)${vehicleSupported ? '' : ' <span class="muted" style="font-size:0.75rem">(Không hỗ trợ)</span>'}</span>
             </label>
-            <label class="pf-toggle-row" for="smd-animal">
+            ${seetong ? '' : `<label class="pf-toggle-row" for="smd-animal">
               <input type="checkbox" id="smd-animal" data-testid="smd-animal" ${dahuaSmdState.animal ? 'checked' : ''}>
               <span class="pf-toggle-label">${escapeHtml(thirdObjLabel)}</span>
-            </label>
+            </label>`}
           </div>
         </div>
         <div class="pf-row pf-row-wide">
@@ -787,16 +860,18 @@ function renderDahuaSmd(tile, data) {
 async function onSaveDahuaSmd(tile) {
   if (!ctx || ctx.tile !== tile || !dahuaSmdState) return;
   const btn = $('dahua-smd-save');
+  const vehCb = $('smd-vehicle');
+  const aniCb = $('smd-animal');
   const body = {
     id: tile.camId,
     channel: tile.channel,
     enabled: !!$('smd-enabled')?.checked,
     sensitivity: $('smd-sensitivity')?.value || 'Middle',
     human: !!$('smd-human')?.checked,
-    vehicle: !!$('smd-vehicle')?.checked,
-    animal: !!$('smd-animal')?.checked,
     timeoutSeconds: store.timeoutSec(),
   };
+  if (vehCb && !vehCb.disabled) body.vehicle = !!vehCb.checked;
+  if (aniCb) body.animal = !!aniCb.checked;
 
   setBusy(btn, true, 'Đang lưu...');
   setScopedMsg('dahua-smd-msg', '');
@@ -804,13 +879,540 @@ async function onSaveDahuaSmd(tile) {
     const res = await api.post('api/smd', body);
     if (!ctx || ctx.tile !== tile) return;
     const next = (res && (res.smd || (typeof res.enabled === 'boolean' || typeof res.enable === 'boolean' ? res : null))) || body;
-    renderDahuaSmd(tile, { ...next, supported: true });
-    setScopedMsg('dahua-smd-msg', `Đã lưu SMD 4.0 (${body.enabled ? 'BẬT' : 'TẮT'} · độ nhạy ${body.sensitivity}).`, 'ok');
-    showToast('Đã lưu cấu hình SMD 4.0.', 'ok');
+    renderDahuaSmd(tile, {
+      ...next,
+      supported: true,
+      vehicleSupported: next.vehicleSupported !== undefined ? next.vehicleSupported : dahuaSmdState.vehicleSupported,
+      tableName: next.tableName || dahuaSmdState.tableName,
+    });
+    const label = isSeetong() ? 'AI Thông minh Seetong' : 'SMD 4.0';
+    setScopedMsg('dahua-smd-msg', `Đã lưu ${label} (${body.enabled ? 'BẬT' : 'TẮT'} · độ nhạy ${body.sensitivity}).`, 'ok');
+    showToast(`Đã lưu cấu hình ${label}.`, 'ok');
   } catch (e) {
     if (!ctx || ctx.tile !== tile) return;
-    setScopedMsg('dahua-smd-msg', 'Lỗi lưu SMD 4.0: ' + e.message, 'err');
-    showToast('Lỗi lưu SMD 4.0: ' + e.message, 'err');
+    setScopedMsg('dahua-smd-msg', 'Lỗi lưu SMD: ' + e.message, 'err');
+    showToast('Lỗi lưu SMD: ' + e.message, 'err');
+  } finally {
+    if (btn && btn.isConnected) setBusy(btn, false);
+  }
+}
+
+/* ---------- Seetong Active Deterrence & Defense (Light / LightAudioAlarm / IotDriveAway / IotDefense) ---------- */
+
+function renderSeetongDeterrence(tile, detData, iotDefData) {
+  const host = $('seetong-deterrence-host');
+  if (!host) return;
+  const supLight = !!(detData && detData.supportedLight);
+  const supSpeaker = !!(detData && detData.supportedSpeaker);
+  const hasDefense = !!(iotDefData && typeof iotDefData === 'object');
+
+  if (!supLight && !supSpeaker && !hasDefense) {
+    seetongDetState = null;
+    host.innerHTML = '';
+    return;
+  }
+
+  seetongDetState = {
+    supportedLight: supLight,
+    supportedSpeaker: supSpeaker,
+    lightOn: !!detData?.lightOn,
+    speakerOn: !!detData?.speakerOn,
+    lightMode: detData?.lightMode ?? detData?.LightMode ?? null,
+    lightVal: detData?.lightVal ?? detData?.LightVal ?? null,
+    hasDefense,
+    defense: hasDefense ? { ...iotDefData } : null,
+  };
+
+  const lightMeta = [
+    seetongDetState.lightMode != null ? `Chế độ: ${seetongDetState.lightMode}` : '',
+    seetongDetState.lightVal != null ? `Cường độ: ${seetongDetState.lightVal}%` : '',
+  ].filter(Boolean).join(' · ');
+
+  const quickControlsHtml = (supLight || supSpeaker) ? `
+    <div class="pf-row pf-row-wide seetong-det-quick">
+      ${supLight ? `<div class="smartpss-det-row" data-testid="seetong-det-light-row">
+        <div class="smartpss-det-meta">
+          <strong>🔦 Đèn trợ sáng / Cảnh báo (LightCtrl)</strong>
+          <span class="badge ${seetongDetState.lightOn ? 'warn' : ''}" id="st-det-light-badge">${seetongDetState.lightOn ? 'Đang BẬT' : 'Đang TẮT'}</span>
+          ${lightMeta ? `<span class="muted" style="font-size:0.75rem">${escapeHtml(lightMeta)}</span>` : ''}
+        </div>
+        <button type="button" class="btn btn-sm ${seetongDetState.lightOn ? 'btn-danger' : 'btn-primary'}" id="st-det-light-btn" data-testid="seetong-det-light-toggle" data-st-det="white_light">
+          ${seetongDetState.lightOn ? 'Tắt đèn' : 'Bật đèn'}
+        </button>
+      </div>` : ''}
+      ${supSpeaker ? `<div class="smartpss-det-row" data-testid="seetong-det-speaker-row">
+        <div class="smartpss-det-meta">
+          <strong>📢 Báo động Âm thanh – Ánh sáng (LightAudioAlarm)</strong>
+          <span class="badge ${seetongDetState.speakerOn ? 'warn' : ''}" id="st-det-speaker-badge">${seetongDetState.speakerOn ? 'Đang BẬT' : 'Đang TẮT'}</span>
+        </div>
+        <button type="button" class="btn btn-sm ${seetongDetState.speakerOn ? 'btn-danger' : 'btn-primary'}" id="st-det-speaker-btn" data-testid="seetong-det-speaker-toggle" data-st-det="speaker">
+          ${seetongDetState.speakerOn ? 'Tắt báo động' : 'Bật báo động'}
+        </button>
+      </div>` : ''}
+      <div class="row" style="margin-top:4px;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm btn-secondary" id="st-det-driveaway-btn" data-testid="seetong-det-driveaway">⚡ Kích hoạt Xua đuổi ngay (IotDriveAway)</button>
+      </div>
+    </div>` : '';
+
+  const def = seetongDetState.defense || {};
+  const defOn = !!(def.enable ?? def.switch ?? def.defenseSet);
+  const hasLAMaster = 'lightAudioAlarmEnable' in def;
+  const defenseHtml = hasDefense ? `
+    <div class="pf-row pf-row-wide seetong-defense-grid">
+      <label class="pf-toggle-row" for="st-det-defense">
+        <input type="checkbox" id="st-det-defense" data-testid="seetong-iot-defense"${defOn ? ' checked' : ''}>
+        <span class="pf-toggle-label">🛡️ Bật phòng vệ tổng (IotDefense)</span>
+      </label>
+      ${hasLAMaster ? `<label class="pf-toggle-row" for="st-det-la-master">
+        <input type="checkbox" id="st-det-la-master" data-testid="seetong-la-master"${def.lightAudioAlarmEnable ? ' checked' : ''}>
+        <span class="pf-toggle-label">Công tắc tổng Đèn &amp; Loa (LightAudioAlarm)</span>
+      </label>` : ''}
+      <label class="pf-toggle-row" for="st-det-da-light">
+        <input type="checkbox" id="st-det-da-light"${def.driveAwayLight ? ' checked' : ''}>
+        <span class="pf-toggle-label">Xua đuổi bằng đèn chớp (DriveAway Light)</span>
+      </label>
+      <label class="pf-toggle-row" for="st-det-da-sound">
+        <input type="checkbox" id="st-det-da-sound"${def.driveAwaySound ? ' checked' : ''}>
+        <span class="pf-toggle-label">Xua đuổi bằng còi loa (DriveAway Sound)</span>
+      </label>
+      <label class="pf-toggle-row" for="st-det-offline-push">
+        <input type="checkbox" id="st-det-offline-push"${def.offlineMsgPush ? ' checked' : ''}>
+        <span class="pf-toggle-label">Đẩy cảnh báo ngoại tuyến (Offline Push)</span>
+      </label>
+    </div>
+    <div class="field field-sm pf-row">
+      <label for="st-det-da-time">Thời lượng xua đuổi (1–300 giây)</label>
+      <div class="pf-num-unit">
+        <input id="st-det-da-time" type="number" min="1" max="300" value="${clampInt(def.driveAwayTime, 1, 300, 30)}">
+        <span class="pf-unit">giây</span>
+      </div>
+    </div>
+    <div class="pf-row pf-row-wide">
+      <button type="button" class="btn btn-primary btn-sm" id="st-det-save-defense" data-testid="seetong-det-save">Lưu Phòng vệ &amp; Xua đuổi</button>
+    </div>` : '';
+
+  host.innerHTML = `
+    <section class="pf-group section-gap" data-testid="seetong-deterrence-section">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Răn đe chủ động &amp; Phòng vệ Seetong</h4>
+        <div class="row" style="gap:6px;margin:0">
+          ${hasDefense ? `<span class="badge ${defOn ? 'ok' : ''}" id="st-det-def-badge">${defOn ? 'Phòng vệ: BẬT' : 'Phòng vệ: TẮT'}</span>` : ''}
+          <span class="pf-group-badge">Kênh K${tile.channel + 1}</span>
+        </div>
+      </header>
+      <div class="pf-group-body">
+        ${quickControlsHtml}
+        ${defenseHtml}
+        <div class="pf-row pf-row-wide">
+          <div class="msg" id="st-det-msg"></div>
+        </div>
+      </div>
+    </section>
+  `;
+
+  host.querySelectorAll('[data-st-det]').forEach(btn => {
+    btn.addEventListener('click', () => onTriggerSeetongDeterrence(tile, btn.dataset.stDet, btn));
+  });
+  $('st-det-driveaway-btn')?.addEventListener('click', ev => onTriggerSeetongDriveAway(tile, ev.currentTarget));
+  $('st-det-save-defense')?.addEventListener('click', ev => onSaveSeetongDefense(tile, ev.currentTarget));
+  $('st-det-defense')?.addEventListener('change', ev => {
+    const b = $('st-det-def-badge');
+    if (b) {
+      b.textContent = ev.currentTarget.checked ? 'Phòng vệ: BẬT' : 'Phòng vệ: TẮT';
+      b.className = 'badge' + (ev.currentTarget.checked ? ' ok' : '');
+    }
+  });
+}
+
+async function onTriggerSeetongDeterrence(tile, target, btn) {
+  if (!ctx || ctx.tile !== tile || !seetongDetState) return;
+  const nextEnable = target === 'white_light' ? !seetongDetState.lightOn : !seetongDetState.speakerOn;
+  setBusy(btn, true, 'Đang gửi...');
+  setScopedMsg('st-det-msg', '');
+  try {
+    const res = await api.post('api/deterrence', {
+      id: tile.camId,
+      channel: tile.channel,
+      target,
+      enable: nextEnable,
+      timeoutSeconds: store.timeoutSec(),
+    });
+    if (!ctx || ctx.tile !== tile) return;
+    const det = res?.deterrence || res || {};
+    renderSeetongDeterrence(tile, det, seetongDetState.defense);
+    const label = target === 'white_light' ? 'Đèn cảnh báo' : 'Báo động đèn-loa';
+    setScopedMsg('st-det-msg', `Đã ${nextEnable ? 'BẬT' : 'TẮT'} ${label}.`, 'ok');
+    showToast(`Đã ${nextEnable ? 'BẬT' : 'TẮT'} ${label}.`, 'ok');
+  } catch (e) {
+    if (!ctx || ctx.tile !== tile) return;
+    setScopedMsg('st-det-msg', 'Lỗi điều khiển răn đe: ' + e.message, 'err');
+    showToast('Lỗi điều khiển răn đe: ' + e.message, 'err');
+  } finally {
+    if (btn && btn.isConnected) setBusy(btn, false);
+  }
+}
+
+async function onTriggerSeetongDriveAway(tile, btn) {
+  if (!ctx || ctx.tile !== tile || !seetongDetState) return;
+  setBusy(btn, true, 'Đang kích hoạt...');
+  setScopedMsg('st-det-msg', '');
+  try {
+    const target = seetongDetState.supportedSpeaker ? 'speaker' : 'white_light';
+    const res = await api.post('api/deterrence', {
+      id: tile.camId,
+      channel: tile.channel,
+      target,
+      enable: true,
+      timeoutSeconds: store.timeoutSec(),
+    });
+    if (!ctx || ctx.tile !== tile) return;
+    const det = res?.deterrence || res || {};
+    renderSeetongDeterrence(tile, det, seetongDetState.defense);
+    setScopedMsg('st-det-msg', 'Đã kích hoạt tín hiệu Xua đuổi (IotDriveAway).', 'ok');
+    showToast('Đã kích hoạt Xua đuổi ngay.', 'ok');
+  } catch (e) {
+    if (!ctx || ctx.tile !== tile) return;
+    setScopedMsg('st-det-msg', 'Lỗi kích hoạt xua đuổi: ' + e.message, 'err');
+    showToast('Lỗi kích hoạt xua đuổi: ' + e.message, 'err');
+  } finally {
+    if (btn && btn.isConnected) setBusy(btn, false);
+  }
+}
+
+async function onSaveSeetongDefense(tile, btn) {
+  if (!ctx || ctx.tile !== tile || !seetongDetState) return;
+  const changes = {
+    enable: !!$('st-det-defense')?.checked,
+    switch: !!$('st-det-defense')?.checked,
+    driveAwayLight: !!$('st-det-da-light')?.checked,
+    driveAwaySound: !!$('st-det-da-sound')?.checked,
+    offlineMsgPush: !!$('st-det-offline-push')?.checked,
+    driveAwayTime: clampInt($('st-det-da-time')?.value, 1, 300, 30),
+  };
+  if ($('st-det-la-master')) {
+    changes.lightAudioAlarmEnable = !!$('st-det-la-master').checked;
+  }
+
+  setBusy(btn, true, 'Đang lưu...');
+  setScopedMsg('st-det-msg', '');
+  try {
+    const res = await api.post('api/ai/setting', {
+      id: tile.camId,
+      channel: tile.channel,
+      ability: 'iot_defense',
+      changes,
+      timeoutSeconds: store.timeoutSec(),
+    });
+    if (!ctx || ctx.tile !== tile) return;
+    const nextDef = res?.data || { ...seetongDetState.defense, ...changes };
+    renderSeetongDeterrence(tile, {
+      supportedLight: seetongDetState.supportedLight,
+      supportedSpeaker: seetongDetState.supportedSpeaker,
+      lightOn: seetongDetState.lightOn,
+      speakerOn: changes.lightAudioAlarmEnable !== undefined ? changes.lightAudioAlarmEnable : seetongDetState.speakerOn,
+    }, nextDef);
+    setScopedMsg('st-det-msg', `Đã lưu cấu hình Phòng vệ (${changes.enable ? 'BẬT' : 'TẮT'}) & Xua đuổi.`, 'ok');
+    showToast('Đã lưu Phòng vệ & Xua đuổi Seetong.', 'ok');
+  } catch (e) {
+    if (!ctx || ctx.tile !== tile) return;
+    setScopedMsg('st-det-msg', 'Lỗi lưu Phòng vệ: ' + e.message, 'err');
+    showToast('Lỗi lưu Phòng vệ: ' + e.message, 'err');
+  } finally {
+    if (btn && btn.isConnected) setBusy(btn, false);
+  }
+}
+
+/* ---------- Smart Perimeter & Tripwire Card with Snapshot ROI Stage ---------- */
+
+function extractPerimeterAbilities(abilities) {
+  if (!Array.isArray(abilities)) return [];
+  const byKey = new Map();
+  for (const ab of abilities) {
+    const key = String(ab?.ability || '').trim().toLowerCase();
+    if (PERIMETER_RULE_META[key]) byKey.set(key, ab);
+  }
+  return PERIMETER_RULE_ORDER.filter(k => byKey.has(k)).map(k => ({
+    key: k,
+    enabled: !!byKey.get(k).enabled,
+    meta: PERIMETER_RULE_META[k],
+  }));
+}
+
+function formatPointsInline(pts) {
+  if (!Array.isArray(pts) || !pts.length) return '—';
+  return pts.map((p, i) => `P${i + 1}(${p.x},${p.y})`).join(' · ');
+}
+
+function renderPerimeterCardShell(tile, rules) {
+  const host = $('ai-perimeter-host');
+  if (!host) return;
+  destroyRoiStage();
+  if (!rules.length) {
+    perimeterState = null;
+    host.innerHTML = '';
+    return;
+  }
+
+  perimeterState = {
+    rules,
+    activeRule: rules[0].key,
+    data: null,
+    linkage: null,
+  };
+
+  const tabsHtml = rules.map((r, idx) => `
+    <button type="button" class="ai-perim-tab${idx === 0 ? ' is-active' : ''}" role="tab"
+      aria-selected="${idx === 0 ? 'true' : 'false'}"
+      data-perim-rule="${escapeHtml(r.key)}" data-testid="ai-perim-tab-${escapeHtml(r.key)}">
+      <span class="ev-dot ${r.enabled ? 'ev-dot-ok' : 'ev-dot-off'}" data-perim-dot="${escapeHtml(r.key)}" aria-hidden="true"></span>
+      <span>${escapeHtml(r.meta.shortLabel)}</span>
+    </button>
+  `).join('');
+
+  host.innerHTML = `
+    <section class="pf-group section-gap" data-testid="ai-perimeter-section">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Vùng cấm &amp; Vượt hàng rào thông minh (AI Perimeter / Tripwire)</h4>
+        <span class="pf-group-badge">${rules.length} quy tắc · K${tile.channel + 1}</span>
+      </header>
+      <div class="pf-group-body">
+        <div class="pf-row pf-row-wide">
+          <div class="ai-perim-tabs" role="tablist" aria-label="Chọn quy tắc AI" data-testid="ai-perimeter-tabs">
+            ${tabsHtml}
+          </div>
+        </div>
+        <div class="pf-row pf-row-wide" id="ai-perim-body" data-testid="ai-perim-body">
+          <span class="spinner"></span>
+        </div>
+      </div>
+    </section>
+  `;
+
+  host.querySelectorAll('[data-perim-rule]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const ruleKey = btn.dataset.perimRule;
+      if (!ruleKey || !perimeterState) return;
+      host.querySelectorAll('[data-perim-rule]').forEach(b => {
+        const on = b.dataset.perimRule === ruleKey;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      loadPerimeterRule(tile, ruleKey);
+    });
+  });
+
+  loadPerimeterRule(tile, rules[0].key);
+}
+
+async function loadPerimeterRule(tile, ruleKey) {
+  const body = $('ai-perim-body');
+  if (!body || !perimeterState) return;
+  destroyRoiStage();
+  perimeterState.activeRule = ruleKey;
+  body.innerHTML = '<span class="spinner"></span>';
+
+  try {
+    const params = { id: tile.camId, channel: tile.channel, ability: ruleKey };
+    const [setRes, linkRes] = await Promise.all([
+      api.get('api/ai/setting', params),
+      api.get('api/ai/linkage', params).catch(() => null),
+    ]);
+    if (!ctx || ctx.tile !== tile || !perimeterState || perimeterState.activeRule !== ruleKey) return;
+
+    const data = setRes?.data || {};
+    const rng = setRes?.range || {};
+    const linkData = linkRes?.data || data;
+    perimeterState.data = data;
+    perimeterState.linkage = linkData;
+
+    const meta = PERIMETER_RULE_META[ruleKey] || { label: ruleKey, mode: 'polygon', accent: 'cyan' };
+    const mode = data.shape === 'line' || meta.mode === 'line' ? 'line' : 'polygon';
+    const enabled = !!(data.enable ?? data.switch);
+    const sensMin = clampInt(rng.sensitivity?.min, 1, 100, 1);
+    const sensMax = clampInt(rng.sensitivity?.max, 1, 100, 100);
+    const sensitivity = clampInt(data.sensitivity, sensMin, sensMax, 50);
+    const showLine = !!data.showAlarmLine;
+    const showCount = !!data.showAlarmCount;
+    const hasTrack = data.hasTrackEnable === true || 'trackEnable' in data;
+    const trackOn = !!data.trackEnable;
+
+    const lightOn = !!(linkData.lightAlarmEnable ?? data.lightAlarmEnable);
+    const lightDur = clampInt(linkData.lightDuration ?? data.lightDuration, 1, 60, 15);
+    const audioOn = !!(linkData.audioAlarmEnable ?? data.audioAlarmEnable);
+    const audioTimes = clampInt(linkData.audioAlarmTimes ?? data.audioAlarmTimes, 1, 10, 3);
+    const hasEmail = ('emailAlarmEnable' in linkData) || ('emailAlarmEnable' in data);
+    const emailOn = !!(linkData.emailAlarmEnable ?? data.emailAlarmEnable);
+
+    body.innerHTML = `
+      <div class="ai-perim-layout" data-testid="ai-perim-editor" data-rule="${escapeHtml(ruleKey)}">
+        <div class="ai-perim-stage-col">
+          <div id="ai-perim-roi-host"></div>
+          <div class="ai-perim-coords-readout muted mono" id="ai-perim-coords-out" data-testid="ai-perim-coords"></div>
+        </div>
+        <div class="ai-perim-controls-col">
+          <div class="ai-perim-rule-head">
+            <strong>${escapeHtml(meta.label)}</strong>
+            <span class="badge ${enabled ? 'ok' : ''}" id="ai-perim-status-badge">${enabled ? 'Đang BẬT' : 'Đang TẮT'}</span>
+          </div>
+
+          <div class="ai-perim-toggles">
+            <label class="pf-toggle-row" for="ai-perim-enable">
+              <input type="checkbox" id="ai-perim-enable" data-testid="ai-perim-enable"${enabled ? ' checked' : ''}>
+              <span class="pf-toggle-label">Bật quy tắc phát hiện này</span>
+            </label>
+            <label class="pf-toggle-row" for="ai-perim-show-line">
+              <input type="checkbox" id="ai-perim-show-line" data-testid="ai-perim-show-line"${showLine ? ' checked' : ''}>
+              <span class="pf-toggle-label">Vẽ đường / vùng cảnh báo lên hình</span>
+            </label>
+            <label class="pf-toggle-row" for="ai-perim-show-count">
+              <input type="checkbox" id="ai-perim-show-count" data-testid="ai-perim-show-count"${showCount ? ' checked' : ''}>
+              <span class="pf-toggle-label">Hiển thị bộ đếm AI trên hình</span>
+            </label>
+            ${hasTrack ? `<label class="pf-toggle-row" for="ai-perim-track">
+              <input type="checkbox" id="ai-perim-track" data-testid="ai-perim-track"${trackOn ? ' checked' : ''}>
+              <span class="pf-toggle-label">🎯 Tự động bám mục tiêu (TrackEnable)</span>
+            </label>` : ''}
+          </div>
+
+          <div class="field field-sm" style="margin-top:10px;">
+            <label for="ai-perim-sens">Độ nhạy nhận diện (${sensMin}–${sensMax})</label>
+            <div class="range-row">
+              <input type="range" id="ai-perim-sens" data-testid="ai-perim-sens" min="${sensMin}" max="${sensMax}" step="1" value="${sensitivity}">
+              <output class="pf-range-out" id="ai-perim-sens-out" for="ai-perim-sens">${sensitivity}</output>
+            </div>
+          </div>
+
+          <div class="ai-perim-linkage-box">
+            <div class="ai-perim-sub-title">Liên kết báo động (Linkage)</div>
+            <div class="ai-perim-linkage-row">
+              <label class="pf-toggle-row" for="ai-perim-light-en">
+                <input type="checkbox" id="ai-perim-light-en" data-testid="ai-perim-light-en"${lightOn ? ' checked' : ''}>
+                <span class="pf-toggle-label">🔦 Đèn cảnh báo</span>
+              </label>
+              <div class="pf-num-unit ai-perim-unit-input">
+                <input type="number" id="ai-perim-light-dur" data-testid="ai-perim-light-dur" min="1" max="60" value="${lightDur}" aria-label="Thời lượng đèn cảnh báo (giây)">
+                <span class="pf-unit">giây</span>
+              </div>
+            </div>
+            <div class="ai-perim-linkage-row">
+              <label class="pf-toggle-row" for="ai-perim-audio-en">
+                <input type="checkbox" id="ai-perim-audio-en" data-testid="ai-perim-audio-en"${audioOn ? ' checked' : ''}>
+                <span class="pf-toggle-label">📢 Loa / Âm báo</span>
+              </label>
+              <div class="pf-num-unit ai-perim-unit-input">
+                <input type="number" id="ai-perim-audio-times" data-testid="ai-perim-audio-times" min="1" max="10" value="${audioTimes}" aria-label="Số lần phát âm báo">
+                <span class="pf-unit">lần</span>
+              </div>
+            </div>
+            ${hasEmail ? `<label class="pf-toggle-row" for="ai-perim-email-en">
+              <input type="checkbox" id="ai-perim-email-en" data-testid="ai-perim-email-en"${emailOn ? ' checked' : ''}>
+              <span class="pf-toggle-label">✉️ Gửi Email cảnh báo</span>
+            </label>` : ''}
+          </div>
+
+          <div class="msg" id="ai-perim-msg"></div>
+          <div class="row" style="margin-top:10px;">
+            <button type="button" class="btn btn-primary" id="ai-perim-save" data-testid="ai-perim-save">Lưu quy tắc &amp; Liên kết</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const coordsOut = $('ai-perim-coords-out');
+    const stageHost = $('ai-perim-roi-host');
+    const seedDims = resolveMotionSeedDims(tile, data);
+    activeRoiStage = createRoiStage(stageHost, {
+      camId: tile.camId,
+      channel: tile.channel,
+      stream: tile.stream ?? 0,
+      timeoutSeconds: store.timeoutSec(),
+      mode,
+      points: Array.isArray(data.points) ? data.points : undefined,
+      seedWidth: seedDims.exact ? seedDims.w : undefined,
+      seedHeight: seedDims.exact ? seedDims.h : undefined,
+      title: meta.label,
+      accent: meta.accent,
+      disabled: !enabled,
+      testIdPrefix: 'ai-roi',
+      onChange: pts => {
+        if (coordsOut) coordsOut.textContent = `Tọa độ (0..1000): ${formatPointsInline(pts)}`;
+      },
+    });
+    if (coordsOut) coordsOut.textContent = `Tọa độ (0..1000): ${formatPointsInline(activeRoiStage.getPoints())}`;
+
+    $('ai-perim-enable')?.addEventListener('change', ev => {
+      const on = ev.currentTarget.checked;
+      activeRoiStage?.setDisabled(!on);
+      const badge = $('ai-perim-status-badge');
+      if (badge) {
+        badge.textContent = on ? 'Đang BẬT' : 'Đang TẮT';
+        badge.className = 'badge' + (on ? ' ok' : '');
+      }
+    });
+    $('ai-perim-sens')?.addEventListener('input', ev => {
+      if ($('ai-perim-sens-out')) $('ai-perim-sens-out').textContent = ev.currentTarget.value;
+    });
+    $('ai-perim-save')?.addEventListener('click', ev => onSavePerimeterRule(tile, ruleKey, ev.currentTarget, hasTrack, hasEmail));
+  } catch (e) {
+    if (ctx && ctx.tile === tile) {
+      body.innerHTML = `<p class="msg err">Lỗi đọc quy tắc ${escapeHtml(ruleKey)}: ${escapeHtml(e.message)}</p>`;
+    }
+  }
+}
+
+async function onSavePerimeterRule(tile, ruleKey, btn, hasTrack, hasEmail) {
+  if (!ctx || ctx.tile !== tile || !activeRoiStage) return;
+  const enable = !!$('ai-perim-enable')?.checked;
+  const settingChanges = {
+    enable,
+    switch: enable,
+    sensitivity: clampInt($('ai-perim-sens')?.value, 1, 100, 50),
+    showAlarmLine: !!$('ai-perim-show-line')?.checked,
+    showAlarmCount: !!$('ai-perim-show-count')?.checked,
+    points: activeRoiStage.getPoints(),
+  };
+  if (hasTrack && $('ai-perim-track')) {
+    settingChanges.trackEnable = !!$('ai-perim-track').checked;
+  }
+
+  const linkageChanges = {
+    lightAlarmEnable: !!$('ai-perim-light-en')?.checked,
+    lightDuration: clampInt($('ai-perim-light-dur')?.value, 1, 60, 15),
+    audioAlarmEnable: !!$('ai-perim-audio-en')?.checked,
+    audioAlarmTimes: clampInt($('ai-perim-audio-times')?.value, 1, 10, 3),
+  };
+  if (hasEmail && $('ai-perim-email-en')) {
+    linkageChanges.emailAlarmEnable = !!$('ai-perim-email-en').checked;
+  }
+
+  setBusy(btn, true, 'Đang lưu...');
+  setScopedMsg('ai-perim-msg', '');
+  try {
+    const timeoutSeconds = store.timeoutSec();
+    await api.post('api/ai/setting', {
+      id: tile.camId,
+      channel: tile.channel,
+      ability: ruleKey,
+      changes: settingChanges,
+      timeoutSeconds,
+    });
+    await api.post('api/ai/linkage', {
+      id: tile.camId,
+      channel: tile.channel,
+      ability: ruleKey,
+      changes: linkageChanges,
+      timeoutSeconds,
+    });
+    if (!ctx || ctx.tile !== tile) return;
+    const dot = document.querySelector(`[data-perim-dot="${ruleKey}"]`);
+    if (dot) dot.className = 'ev-dot ' + (enable ? 'ev-dot-ok' : 'ev-dot-off');
+    const ruleLabel = PERIMETER_RULE_META[ruleKey]?.shortLabel || ruleKey;
+    setScopedMsg('ai-perim-msg', `Đã lưu ${ruleLabel} (${enable ? 'BẬT' : 'TẮT'}, độ nhạy ${settingChanges.sensitivity}).`, 'ok');
+    showToast(`Đã lưu quy tắc ${ruleLabel}.`, 'ok');
+  } catch (e) {
+    if (!ctx || ctx.tile !== tile) return;
+    setScopedMsg('ai-perim-msg', 'Lỗi lưu quy tắc AI: ' + e.message, 'err');
+    showToast('Lỗi lưu quy tắc AI: ' + e.message, 'err');
   } finally {
     if (btn && btn.isConnected) setBusy(btn, false);
   }
@@ -952,99 +1554,32 @@ async function onSaveHikExceptions(tile) {
   }
 }
 
-async function loadMotionEvents(tile) {
-  const body = $('ce-ai-body');
-  if (!tile || !body) return;
-  const timeoutSeconds = store.timeoutSec();
-  const dahua = isDahua();
-  const seetong = isSeetong();
-  const tvt = isTVT();
-  const xm = isXiongmai();
-  const tiandy = isTiandy();
-  const uniview = isUniview();
-  const tplink = isTPLink();
-  const onvif = isONVIF();
-  const gracefulVendor = tvt || xm || tiandy || uniview || tplink || onvif;
-  const hasSmd = supportsSmd();
-
-  const [motionRes, excRes, smdRes] = await Promise.allSettled([
-    api.get('api/motion', { id: tile.camId, channel: tile.channel, timeoutSeconds }),
-    seetong ? Promise.resolve({ supported: false }) : api.get('api/exceptions', { id: tile.camId, timeoutSeconds }),
-    hasSmd ? api.get('api/smd', { id: tile.camId, channel: tile.channel, timeoutSeconds }) : Promise.resolve({ supported: false }),
-  ]);
-  if (!ctx || ctx.tile !== tile) return;
-
-  body.innerHTML = '<div id="hik-motion-host"></div><div id="dahua-smd-host"></div><div id="hik-exceptions-host"></div>';
-
-  let renderedCount = 0;
-
-  if (motionRes.status === 'fulfilled' && motionRes.value && typeof motionRes.value === 'object' && motionRes.value.supported !== false) {
-    renderHikMotion(tile, motionRes.value);
-    renderedCount++;
-  } else if (gracefulVendor && motionRes.status === 'rejected' && isAuthorityDeniedErr(motionRes.reason)) {
-    renderAuthorityNotice('hik-motion-host', 'Phát hiện chuyển động (Motion Detection)', 'motion-authority-notice');
-    renderedCount++;
-  } else if (!dahua && !seetong && !gracefulVendor) {
-    const reason = motionRes.status === 'rejected' ? motionRes.reason?.message : 'không có dữ liệu';
-    $('hik-motion-host').innerHTML = `<p class="msg warn">Không đọc được cấu hình phát hiện chuyển động: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
-  }
-
-  if (hasSmd && smdRes && smdRes.status === 'fulfilled' && smdRes.value && typeof smdRes.value === 'object' && smdRes.value.supported !== false) {
-    renderDahuaSmd(tile, smdRes.value);
-    renderedCount++;
-  } else if (gracefulVendor && smdRes && smdRes.status === 'rejected' && isAuthorityDeniedErr(smdRes.reason)) {
-    renderAuthorityNotice('dahua-smd-host', 'Phát hiện thông minh (SMD)', 'smd-authority-notice');
-    renderedCount++;
-  }
-
-  if (!seetong && excRes.status === 'fulfilled' && excRes.value && typeof excRes.value === 'object' && excRes.value.supported !== false) {
-    renderHikExceptions(tile, excRes.value);
-    renderedCount++;
-  } else if (gracefulVendor && excRes.status === 'rejected' && isAuthorityDeniedErr(excRes.reason)) {
-    renderAuthorityNotice('hik-exceptions-host', 'Cảnh báo Ngoại lệ (Exceptions)', 'exceptions-authority-notice');
-    renderedCount++;
-  } else if (!dahua && !seetong && !gracefulVendor) {
-    const reason = excRes.status === 'rejected' ? excRes.reason?.message : 'không có dữ liệu';
-    $('hik-exceptions-host').innerHTML = `<p class="msg warn section-gap">Không đọc được cấu hình cảnh báo ngoại lệ: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
-  }
-
-  if (onvif && renderedCount === 0) {
-    const authErr = (motionRes.status === 'rejected' && isAuthorityDeniedErr(motionRes.reason)) ||
-      (excRes.status === 'rejected' && isAuthorityDeniedErr(excRes.reason));
-    $('hik-motion-host').innerHTML = degradedBannerHtml('Chuyển động & Sự kiện ONVIF', authErr ? 'authority' : 'unsupported', 'ai-degraded-notice');
-  } else if ((dahua || gracefulVendor) && renderedCount === 0) {
-    $('hik-motion-host').innerHTML = degradedBannerHtml('Chuyển động, SMD & Ngoại lệ', 'unsupported', 'ai-degraded-notice');
-  } else if (seetong && renderedCount === 0) {
-    $('hik-motion-host').innerHTML = '<p class="muted">Thiết bị Seetong này chưa bật hoặc không hỗ trợ cấu hình phát hiện chuyển động.</p>';
-  }
-}
-
-/* ---------- Raysharp AI & Live SSE Workspace (Preserved 100%) ---------- */
+/* ---------- Per-Camera Live SSE Events & 1-Click Webhook Provisioning (ALL 10 Vendors) ---------- */
 
 function renderEventRows(events) {
   const tbody = $('ce-ai-events-tbody');
   if (!tbody) return;
   if (!events.length) {
-    tbody.innerHTML = '<tr><td colspan="4" class="empty-hint">Chưa có sự kiện AI nào được ghi nhận.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-hint">Chưa có sự kiện nào được ghi nhận cho camera này.</td></tr>';
     return;
   }
   tbody.innerHTML = events.map(ev => {
     const ts = ev.timestamp || ev.received_at || ev.receivedAt || '';
-    const ch = ev.channel || 1;
+    const ch = Number(ev.channel || 0);
     const chKey = ev.channel_key || ev.channelKey || '';
-    const type = ev.event_type || ev.eventType || 'event';
-    const sub = ev.raw_sub_type || ev.rawSubType || '';
+    const chLabel = ch > 0 ? `K${ch}${chKey ? ` (${chKey})` : ''}` : (chKey || 'Hệ thống');
     return `<tr>
-      <td><code>${escapeHtml(ts)}</code></td>
-      <td>K${escapeHtml(String(ch))}${chKey ? ` (${escapeHtml(chKey)})` : ''}</td>
-      <td><b>${escapeHtml(type)}</b>${sub ? ` <span class="muted">(${escapeHtml(sub)})</span>` : ''}</td>
-      <td>${escapeHtml(ev.source || '')}</td>
+      <td class="mono ev-col-time">${escapeHtml(formatDateTime(ts))}</td>
+      <td>${escapeHtml(chLabel)}</td>
+      <td>${renderEventTypeBadgeHtml(ev)}</td>
+      <td><span class="badge">${escapeHtml(eventSourceLabel(ev.source))}</span></td>
+      <td class="ev-col-snap">${renderEventThumbButtonHtml(ev)}</td>
     </tr>`;
   }).join('');
 }
 
 function openLiveEventStream(tile) {
-  close();
+  closeEventStream();
   const setStatus = (text, cls) => {
     const badge = $('ai-stream-status');
     if (badge) { badge.textContent = text; badge.className = 'badge' + (cls ? ' ' + cls : ''); }
@@ -1068,7 +1603,7 @@ function openLiveEventStream(tile) {
     onReconnect: async () => {
       setStatus('🟢 Live SSE', 'ok');
       try {
-        const res = await api.get('api/events/list', { device_id: tile.camId, limit: 20 });
+        const res = await api.get('api/events/list', { device_id: tile.camId, limit: 30 });
         if (!ctx || ctx.tile !== tile) return;
         liveEvents = (res && res.events) || [];
         renderEventRows(liveEvents);
@@ -1076,6 +1611,294 @@ function openLiveEventStream(tile) {
     },
   });
 }
+
+function renderWebhookProvisionBarHtml() {
+  if (!supportsWebhookProvision()) return '';
+  const defaultHost = location.hostname || '127.0.0.1';
+  const defaultPort = parseInt(location.port, 10) || 2028;
+  return `
+    <div class="cam-provision-box" data-testid="cam-provision-box">
+      <div class="cam-provision-head">
+        <span class="cam-provision-title">🔗 Tự động đăng ký Webhook đẩy sự kiện về kspcam</span>
+        <span class="muted" style="font-size:0.76rem">Dành cho Hikvision / Uniview / Raysharp / ONVIF</span>
+      </div>
+      <div class="row cam-provision-row">
+        <div class="field field-sm" style="margin:0;flex:1 1 160px;">
+          <label for="ce-prov-host">IP / Host kspcam</label>
+          <input id="ce-prov-host" value="${escapeHtml(defaultHost)}" placeholder="192.168.1.10">
+        </div>
+        <div class="field field-sm" style="margin:0;flex:0 1 100px;">
+          <label for="ce-prov-port">Cổng</label>
+          <input id="ce-prov-port" type="number" min="1" max="65535" value="${defaultPort}">
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="ce-prov-btn" data-testid="cam-provision-webhook">Đăng ký Webhook đẩy về kspcam</button>
+      </div>
+      <div class="msg" id="ce-prov-msg"></div>
+      <div class="cam-provision-url" id="ce-prov-url-box" hidden>
+        <code class="mono" id="ce-prov-url-text"></code>
+        <button type="button" class="btn btn-ghost btn-sm" id="ce-prov-copy-btn">Sao chép</button>
+      </div>
+    </div>`;
+}
+
+function wireLiveEventsCardHandlers(root, tile) {
+  root.addEventListener('click', ev => {
+    const thumb = ev.target.closest('[data-ev-snap-url]');
+    if (thumb) {
+      openEventSnapshotModal(thumb.dataset.evSnapUrl, thumb.dataset.evSnapCaption);
+    }
+  });
+
+  $('ce-ai-poll-now')?.addEventListener('click', async ev => {
+    const btn = ev.currentTarget;
+    setBusy(btn, true, 'Đang quét...');
+    try {
+      await api.post('api/events/poll', {});
+      const fresh = await api.get('api/events/list', { device_id: tile.camId, limit: 30 });
+      if (ctx && ctx.tile === tile) {
+        liveEvents = (fresh && fresh.events) || [];
+        renderEventRows(liveEvents);
+      }
+      showToast('Đã quét sự kiện mới.', 'ok');
+    } catch (e) {
+      setMsg('Lỗi quét sự kiện: ' + e.message, 'err');
+      showToast('Lỗi quét sự kiện: ' + e.message, 'err');
+    } finally {
+      if (btn && btn.isConnected) setBusy(btn, false);
+    }
+  });
+
+  $('ce-prov-btn')?.addEventListener('click', async ev => {
+    const btn = ev.currentTarget;
+    const callbackHost = ($('ce-prov-host')?.value || '').trim();
+    const callbackPort = clampInt($('ce-prov-port')?.value, 1, 65535, parseInt(location.port, 10) || 2028);
+    if (!callbackHost) {
+      setScopedMsg('ce-prov-msg', 'Cần nhập IP / Host của kspcam.', 'err');
+      return;
+    }
+    setBusy(btn, true, 'Đang đăng ký...');
+    setScopedMsg('ce-prov-msg', '');
+    try {
+      const res = await api.post('api/events/provision', {
+        id: tile.camId,
+        callback_host: callbackHost,
+        callback_port: callbackPort,
+      });
+      if (!ctx || ctx.tile !== tile) return;
+      const url = res?.webhook_url || '';
+      const urlBox = $('ce-prov-url-box');
+      const urlText = $('ce-prov-url-text');
+      if (url && urlBox && urlText) {
+        urlText.textContent = url;
+        urlBox.hidden = false;
+      }
+      setScopedMsg('ce-prov-msg', res?.message || 'Đã đăng ký Webhook đẩy sự kiện về kspcam thành công.', 'ok');
+      showToast('Đã đăng ký Webhook cho camera.', 'ok');
+    } catch (e) {
+      if (!ctx || ctx.tile !== tile) return;
+      setScopedMsg('ce-prov-msg', 'Lỗi đăng ký Webhook: ' + e.message, 'err');
+      showToast('Lỗi đăng ký Webhook: ' + e.message, 'err');
+    } finally {
+      if (btn && btn.isConnected) setBusy(btn, false);
+    }
+  });
+
+  $('ce-prov-copy-btn')?.addEventListener('click', async () => {
+    const txt = $('ce-prov-url-text')?.textContent || '';
+    if (!txt) return;
+    try {
+      await copyText(txt);
+      showToast('Đã sao chép URL Webhook.', 'ok');
+    } catch (_) {}
+  });
+}
+
+function renderPerCameraEventsCard(tile, evRes) {
+  const host = $('ce-ai-live-events-host');
+  if (!host) return;
+  liveEvents = Array.isArray(evRes?.events) ? evRes.events.slice(0, MAX_FEED_ITEMS) : [];
+  const st = evRes?.status || {};
+  const totalEvents = liveEvents.length || (st.total_events ?? 0);
+  const mqttOn = !!(st.mqtt_connected ?? st.mqttConnected);
+  const mqttBroker = st.mqtt_broker || st.mqttBroker || '127.0.0.1:12369';
+  const mqttPub = st.mqtt_published ?? st.mqttPublished ?? 0;
+
+  host.innerHTML = `
+    <section class="pf-group section-gap" data-testid="cam-live-events-section">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Sự kiện thời gian thực (Live SSE)</h4>
+        <div class="row" style="gap:6px;margin:0;flex-wrap:wrap;">
+          <span class="badge" id="ai-stream-status" data-testid="cam-sse-status">Đang kết nối...</span>
+          <span class="badge info">Hiển thị: <span id="ai-total-events">${escapeHtml(String(totalEvents))}</span></span>
+        </div>
+      </header>
+      <div class="pf-group-body">
+        <div class="pf-row pf-row-wide">
+          <div class="ai-section-head">
+            <div class="row" style="gap:6px;margin:0;flex-wrap:wrap;">
+              <span class="badge ${mqttOn ? 'ok' : ''}">MQTT: ${escapeHtml(mqttBroker)} (${escapeHtml(String(mqttPub))})</span>
+              <a class="btn btn-ghost btn-sm" href="#events">Mở Trung tâm Sự kiện ↗</a>
+            </div>
+            <button class="btn btn-sm btn-secondary" type="button" id="ce-ai-poll-now" data-testid="cam-events-poll">🔄 Quét ngay</button>
+          </div>
+          ${renderWebhookProvisionBarHtml()}
+          <div class="table-wrap section-gap">
+            <table class="mini-table ev-cam-table" data-testid="cam-events-table">
+              <thead>
+                <tr>
+                  <th>Thời gian</th>
+                  <th>Kênh</th>
+                  <th>Loại sự kiện</th>
+                  <th>Nguồn</th>
+                  <th>Ảnh</th>
+                </tr>
+              </thead>
+              <tbody id="ce-ai-events-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+
+  renderEventRows(liveEvents);
+  wireLiveEventsCardHandlers(host, tile);
+  openLiveEventStream(tile);
+}
+
+/* ---------- Motion + SMD + Seetong AI + Exceptions + Live SSE Loader ---------- */
+
+async function loadMotionEvents(tile) {
+  const body = $('ce-ai-body');
+  if (!tile || !body) return;
+  const timeoutSeconds = store.timeoutSec();
+  const dahua = isDahua();
+  const seetong = isSeetong();
+  const tvt = isTVT();
+  const xm = isXiongmai();
+  const tiandy = isTiandy();
+  const uniview = isUniview();
+  const tplink = isTPLink();
+  const onvif = isONVIF();
+  const gracefulVendor = tvt || xm || tiandy || uniview || tplink || onvif;
+  const hasSmd = supportsSmd();
+
+  const [motionRes, excRes, devCapsRes, smdInitRes, capsRes, evRes] = await Promise.allSettled([
+    api.get('api/motion', { id: tile.camId, channel: tile.channel, timeoutSeconds }),
+    seetong ? Promise.resolve({ supported: false }) : api.get('api/exceptions', { id: tile.camId, timeoutSeconds }),
+    seetong ? api.get('api/capabilities', { id: tile.camId, channel: tile.channel, timeoutSeconds }) : Promise.resolve(null),
+    (hasSmd && !seetong) ? api.get('api/smd', { id: tile.camId, channel: tile.channel, timeoutSeconds }) : Promise.resolve({ supported: false }),
+    seetong ? api.get('api/ai/capabilities', { id: tile.camId }) : Promise.resolve(null),
+    api.get('api/events/list', { device_id: tile.camId, limit: 30 }),
+  ]);
+  if (!ctx || ctx.tile !== tile) return;
+
+  // For Seetong, honor /api/capabilities gating before probing optional /api/smd
+  // and /api/deterrence endpoints so models reporting false never trigger HTTP 501.
+  let smdRes = smdInitRes;
+  let detRes = { status: 'fulfilled', value: null };
+  if (seetong) {
+    const devCaps = (devCapsRes.status === 'fulfilled' && devCapsRes.value && typeof devCapsRes.value === 'object')
+      ? devCapsRes.value
+      : null;
+    const capsUnsupported = !!(devCaps && devCaps.supported === false);
+    const probeSmd = !capsUnsupported && (!devCaps || devCaps.supportsSMD !== false);
+    const probeDet = !capsUnsupported && (!devCaps || devCaps.supportsDeterrenceLight !== false || devCaps.supportsDeterrenceSpeaker !== false);
+    const [stSmdRes, stDetRes] = await Promise.allSettled([
+      probeSmd ? api.get('api/smd', { id: tile.camId, channel: tile.channel, timeoutSeconds }) : Promise.resolve({ supported: false }),
+      probeDet ? api.get('api/deterrence', { id: tile.camId, channel: tile.channel, timeoutSeconds }) : Promise.resolve(null),
+    ]);
+    if (!ctx || ctx.tile !== tile) return;
+    smdRes = stSmdRes;
+    detRes = stDetRes;
+  }
+
+  body.innerHTML = [
+    '<div id="hik-motion-host"></div>',
+    '<div id="dahua-smd-host"></div>',
+    '<div id="seetong-deterrence-host"></div>',
+    '<div id="ai-perimeter-host"></div>',
+    '<div id="hik-exceptions-host"></div>',
+    '<div id="ce-ai-live-events-host"></div>',
+  ].join('');
+
+  let renderedCount = 0;
+
+  if (motionRes.status === 'fulfilled' && motionRes.value && typeof motionRes.value === 'object' && motionRes.value.supported !== false) {
+    renderHikMotion(tile, motionRes.value);
+    renderedCount++;
+  } else if (gracefulVendor && motionRes.status === 'rejected' && isAuthorityDeniedErr(motionRes.reason)) {
+    renderAuthorityNotice('hik-motion-host', 'Phát hiện chuyển động (Motion Detection)', 'motion-authority-notice');
+    renderedCount++;
+  } else if (!dahua && !seetong && !gracefulVendor) {
+    const reason = motionRes.status === 'rejected' ? motionRes.reason?.message : 'không có dữ liệu';
+    $('hik-motion-host').innerHTML = `<p class="msg warn">Không đọc được cấu hình phát hiện chuyển động: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
+  }
+
+  if (hasSmd && smdRes && smdRes.status === 'fulfilled' && smdRes.value && typeof smdRes.value === 'object' && smdRes.value.supported !== false) {
+    renderDahuaSmd(tile, smdRes.value);
+    renderedCount++;
+  } else if (gracefulVendor && smdRes && smdRes.status === 'rejected' && isAuthorityDeniedErr(smdRes.reason)) {
+    renderAuthorityNotice('dahua-smd-host', 'Phát hiện thông minh (SMD)', 'smd-authority-notice');
+    renderedCount++;
+  }
+
+  // Seetong Active Deterrence + Smart Perimeter / Tripwire (when capabilities present)
+  if (seetong) {
+    const detVal = detRes.status === 'fulfilled' ? detRes.value : null;
+    const capsVal = capsRes.status === 'fulfilled' ? capsRes.value : null;
+    const chans = Array.isArray(capsVal?.channels) ? capsVal.channels : [];
+    const chObj = chans.find(c => c.channel === tile.channel) || chans[0];
+    const abilities = Array.isArray(chObj?.abilities) ? chObj.abilities : [];
+
+    const hasIotDefense = abilities.some(a => String(a?.ability || '').toLowerCase() === 'iot_defense');
+    let iotDefenseData = null;
+    if (hasIotDefense) {
+      try {
+        const defRes = await api.get('api/ai/setting', { id: tile.camId, channel: tile.channel, ability: 'iot_defense' });
+        if (ctx && ctx.tile === tile) iotDefenseData = defRes?.data || null;
+      } catch (_) { /* optional */ }
+    }
+    if (!ctx || ctx.tile !== tile) return;
+
+    if ((detVal && (detVal.supportedLight || detVal.supportedSpeaker)) || iotDefenseData) {
+      renderSeetongDeterrence(tile, detVal, iotDefenseData);
+      renderedCount++;
+    }
+
+    const perimRules = extractPerimeterAbilities(abilities);
+    if (perimRules.length) {
+      renderPerimeterCardShell(tile, perimRules);
+      renderedCount++;
+    }
+  }
+
+  if (!seetong && excRes.status === 'fulfilled' && excRes.value && typeof excRes.value === 'object' && excRes.value.supported !== false) {
+    renderHikExceptions(tile, excRes.value);
+    renderedCount++;
+  } else if (gracefulVendor && excRes.status === 'rejected' && isAuthorityDeniedErr(excRes.reason)) {
+    renderAuthorityNotice('hik-exceptions-host', 'Cảnh báo Ngoại lệ (Exceptions)', 'exceptions-authority-notice');
+    renderedCount++;
+  } else if (!dahua && !seetong && !gracefulVendor) {
+    const reason = excRes.status === 'rejected' ? excRes.reason?.message : 'không có dữ liệu';
+    $('hik-exceptions-host').innerHTML = `<p class="msg warn section-gap">Không đọc được cấu hình cảnh báo ngoại lệ: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
+  }
+
+  if (onvif && renderedCount === 0) {
+    const authErr = (motionRes.status === 'rejected' && isAuthorityDeniedErr(motionRes.reason)) ||
+      (excRes.status === 'rejected' && isAuthorityDeniedErr(excRes.reason));
+    $('hik-motion-host').innerHTML = degradedBannerHtml('Chuyển động & Sự kiện ONVIF', authErr ? 'authority' : 'unsupported', 'ai-degraded-notice');
+  } else if ((dahua || gracefulVendor) && renderedCount === 0) {
+    $('hik-motion-host').innerHTML = degradedBannerHtml('Chuyển động, SMD & Ngoại lệ', 'unsupported', 'ai-degraded-notice');
+  } else if (seetong && renderedCount === 0) {
+    $('hik-motion-host').innerHTML = '<p class="muted">Thiết bị Seetong này chưa bật hoặc không hỗ trợ cấu hình phát hiện chuyển động.</p>';
+  }
+
+  // Always mount Live SSE events card for ALL 10 vendors (never hidden by motion branch!).
+  renderPerCameraEventsCard(tile, evRes.status === 'fulfilled' ? evRes.value : { events: [], status: {} });
+}
+
+/* ---------- Raysharp AI & Live SSE Workspace (Preserved 100% + Upgraded Feed) ---------- */
 
 function renderLinkageFields(data) {
   const obj = (data && typeof data === 'object') ? data : {};
@@ -1193,17 +2016,6 @@ function wireWorkspaceEvents(body, tile) {
     finally { setBusy(btn, false); }
   });
 
-  $('ce-ai-poll-now')?.addEventListener('click', async ev => {
-    const btn = ev.currentTarget;
-    btn.disabled = true;
-    try {
-      await api.post('api/events/poll', {});
-      const fresh = await api.get('api/events/list', { device_id: tile.camId, limit: 20 });
-      if (ctx && ctx.tile === tile) { liveEvents = (fresh && fresh.events) || []; renderEventRows(liveEvents); }
-    } catch (e) { setMsg('Lỗi quét sự kiện: ' + e.message, 'err'); }
-    finally { btn.disabled = false; }
-  });
-
   $('ce-ai-raw-send')?.addEventListener('click', async () => {
     const outEl = $('ce-ai-raw-out');
     outEl.hidden = false;
@@ -1227,6 +2039,8 @@ export async function load(tile) {
   hikMotionState = null;
   hikExceptionsState = null;
   dahuaSmdState = null;
+  seetongDetState = null;
+  perimeterState = null;
   body.innerHTML = '<span class="spinner"></span>';
   setMsg('');
   try {
@@ -1237,19 +2051,14 @@ export async function load(tile) {
 
     const [capRes, evRes] = await Promise.all([
       api.get('api/ai/capabilities', { id: tile.camId }),
-      api.get('api/events/list', { device_id: tile.camId, limit: 20 }),
+      api.get('api/events/list', { device_id: tile.camId, limit: 30 }),
     ]);
     if (!ctx || ctx.tile !== tile) return;
 
     const chans = (capRes && capRes.channels) || [];
     const chObj = chans.find(c => c.channel === tile.channel) || chans[0];
     const abilities = (chObj && chObj.abilities) || [];
-    liveEvents = (evRes && evRes.events) || [];
-    const st = (evRes && evRes.status) || {};
-    const totalEvents = st.total_events ?? st.totalEvents ?? liveEvents.length;
-    const mqttOn = !!(st.mqtt_connected ?? st.mqttConnected);
-    const mqttBroker = st.mqtt_broker || st.mqttBroker || '127.0.0.1:12369';
-    const mqttPub = st.mqtt_published ?? st.mqttPublished ?? 0;
+    const perimRules = extractPerimeterAbilities(abilities);
 
     const abHtml = abilities.length
       ? `<div class="table-wrap"><table class="mini-table"><thead><tr><th>Nhóm</th><th>Thuật toán</th><th>Trạng thái</th><th>Mutex</th><th>Thao tác</th></tr></thead><tbody>${
@@ -1268,6 +2077,7 @@ export async function load(tile) {
       <p class="card-sub">Bấm Cấu hình để bật/tắt, chỉnh độ nhạy và liên kết báo động.</p>
       ${abHtml}
       <div id="ce-ai-ability-editor" class="section-gap"></div>
+      <div id="ai-perimeter-host"></div>
 
       <div class="card-title section-gap">2. Đẩy Webhook Event Push về KSP-Cam</div>
       <div class="form-grid" data-testid="ai-event-push-form">
@@ -1280,19 +2090,7 @@ export async function load(tile) {
         <button class="btn btn-secondary btn-sm" type="button" id="ai-push-save">Lưu Event Push</button>
       </div>
 
-      <div class="card-title section-gap">3. Luồng Sự kiện AI Thời gian thực &amp; MQTT</div>
-      <div class="ai-section-head">
-        <div class="row">
-          <span class="badge" id="ai-stream-status">Đang kết nối...</span>
-          <span class="badge info">Tổng: <span id="ai-total-events">${escapeHtml(String(totalEvents))}</span></span>
-          <span class="badge ${mqttOn ? 'ok' : ''}">MQTT: ${escapeHtml(mqttBroker)} (${escapeHtml(String(mqttPub))})</span>
-        </div>
-        <button class="btn btn-sm btn-primary" type="button" id="ce-ai-poll-now">🔄 Quét Event/Check Ngay</button>
-      </div>
-      <div class="table-wrap"><table class="mini-table">
-        <thead><tr><th>Thời gian</th><th>Kênh</th><th>Loại sự kiện</th><th>Nguồn</th></tr></thead>
-        <tbody id="ce-ai-events-tbody"></tbody>
-      </table></div>
+      <div id="ce-ai-live-events-host"></div>
 
       <div class="card-title section-gap">4. Gọi Trực Tiếp Raysharp Raw API (/API/*)</div>
       <div class="row">
@@ -1305,8 +2103,10 @@ export async function load(tile) {
       <div id="dahua-smd-host"></div>
       <div id="hik-exceptions-host"></div>`;
 
-    renderEventRows(liveEvents);
-    openLiveEventStream(tile);
+    if (perimRules.length) {
+      renderPerimeterCardShell(tile, perimRules);
+    }
+    renderPerCameraEventsCard(tile, evRes);
     wireWorkspaceEvents(body, tile);
 
     // Optional Raysharp Motion / SMD / Exceptions cards (best-effort; silently hidden on 404/501)

@@ -19,6 +19,8 @@
 <link rel="modulepreload" href="js/core/api.js">
 <link rel="modulepreload" href="js/core/store.js">
 <link rel="modulepreload" href="js/core/router.js">
+<link rel="modulepreload" href="js/components/roi-stage.js">
+<link rel="modulepreload" href="js/views/events.js">
 <script>
   // Apply saved theme before first paint (Dark Cockpit default).
   (function () {
@@ -1664,6 +1666,85 @@
           </div>
         </section>
 
+        <!-- Sự kiện & Thông báo (#events) -->
+        <section class="view" id="view-events" data-view="events" data-testid="view-events">
+          <div class="page-heading ev-page-heading">
+            <div>
+              <h2 class="page-title">Sự kiện &amp; Thông báo</h2>
+              <p class="page-lead">Giám sát luồng sự kiện AI/báo động thời gian thực từ 10 hãng camera, trạng thái bộ thu và cấu hình kênh cảnh báo.</p>
+            </div>
+            <div class="ev-top-actions">
+              <button class="btn btn-secondary btn-sm ev-bus-toggle" type="button" id="ev-bus-toggle-btn" data-testid="ev-bus-toggle" aria-pressed="false">EventBus</button>
+              <span class="badge" id="ev-sse-badge" data-testid="ev-sse-badge">Đang kết nối...</span>
+              <button class="btn btn-secondary btn-sm" type="button" id="ev-poll-now-btn" data-testid="ev-poll-now">🔄 Quét ngay</button>
+              <button class="btn btn-ghost btn-sm" type="button" id="ev-refresh-btn" data-testid="ev-refresh">Làm mới</button>
+            </div>
+          </div>
+
+          <div id="ev-kpis-host" class="section-gap"></div>
+          <div id="ev-collectors-host" class="section-gap"></div>
+
+          <div class="card ev-feed-card section-gap" data-testid="ev-feed-section">
+            <div class="sys-panel-head">
+              <div>
+                <div class="card-title" style="margin:0;">Luồng Sự kiện Thời gian thực (Live Feed)</div>
+                <p class="card-sub" style="margin:4px 0 0;">Sự kiện mới tự động đẩy lên đầu bảng qua SSE; bấm ảnh thu nhỏ để xem ảnh chụp rõ nét.</p>
+              </div>
+              <div class="sys-panel-actions">
+                <span class="badge info" id="ev-feed-count" data-testid="ev-feed-count">0 sự kiện</span>
+                <button class="btn btn-ghost btn-sm" type="button" id="ev-feed-pause-btn" aria-pressed="false">⏸ Tạm dừng cuộn</button>
+              </div>
+            </div>
+
+            <div class="ev-filter-bar" data-testid="ev-filter-bar">
+              <div class="field field-sm">
+                <label for="ev-filter-camera">Camera</label>
+                <select id="ev-filter-camera" data-testid="ev-filter-camera">
+                  <option value="">Tất cả camera</option>
+                </select>
+              </div>
+              <div class="field field-sm">
+                <label for="ev-filter-vendor">Hãng</label>
+                <select id="ev-filter-vendor" data-testid="ev-filter-vendor">
+                  <option value="">Tất cả hãng (10)</option>
+                </select>
+              </div>
+              <div class="field field-sm">
+                <label for="ev-filter-type">Loại sự kiện</label>
+                <select id="ev-filter-type" data-testid="ev-filter-type">
+                  <option value="">Tất cả loại sự kiện</option>
+                </select>
+              </div>
+              <div class="field field-sm ev-filter-search-field">
+                <label for="ev-filter-search">Tìm kiếm</label>
+                <input id="ev-filter-search" data-testid="ev-filter-search" type="search" autocomplete="off" placeholder="Tên camera, IP, mô tả...">
+              </div>
+              <div class="ev-filter-actions">
+                <button class="btn btn-ghost btn-sm" type="button" id="ev-filter-clear" data-testid="ev-filter-clear">Xóa lọc</button>
+              </div>
+            </div>
+
+            <div class="table-wrap section-gap">
+              <table class="reflow ev-feed-table" data-testid="ev-feed-table">
+                <thead>
+                  <tr>
+                    <th>Thời gian</th>
+                    <th>Camera &amp; Kênh</th>
+                    <th>Loại sự kiện</th>
+                    <th>Nguồn</th>
+                    <th>Ảnh chụp</th>
+                  </tr>
+                </thead>
+                <tbody id="ev-feed-tbody" data-testid="ev-feed-tbody">
+                  <tr><td colspan="5" class="empty-hint">Đang tải luồng sự kiện...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="ev-config-host" class="section-gap"></div>
+        </section>
+
         <!-- Hệ thống (#system) -->
         <section class="view" id="view-system" data-view="system">
           <div class="page-heading">
@@ -1802,6 +1883,24 @@
         <div class="sheet-footer">
           <button class="btn btn-secondary" type="button" id="lightbox-reload">Tải lại</button>
           <button class="btn btn-secondary" type="button" id="lightbox-close">Đóng</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="ev-snapshot-dialog" class="sheet-dialog dialog-wide dialog-lightbox" data-size="wide" data-mobile-sheet="true" data-testid="ev-snapshot-dialog">
+      <div class="sheet-shell">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 class="lightbox-label" id="ev-snapshot-title">Ảnh chụp sự kiện</h3>
+          <button class="btn-icon btn-ghost" type="button" onclick="this.closest('dialog').close()" aria-label="Đóng">✕</button>
+        </div>
+        <div class="sheet-body lightbox-body ev-snapshot-body">
+          <img id="ev-snapshot-img" data-testid="ev-snapshot-img" alt="Ảnh chụp sự kiện">
+          <p class="msg warn" id="ev-snapshot-err" hidden></p>
+        </div>
+        <div class="sheet-footer">
+          <a class="btn btn-ghost" id="ev-snapshot-download" target="_blank" rel="noopener">Mở ảnh gốc ↗</a>
+          <button class="btn btn-secondary" type="button" id="ev-snapshot-close">Đóng</button>
         </div>
       </div>
     </dialog>

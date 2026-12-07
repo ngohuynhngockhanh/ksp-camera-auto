@@ -219,6 +219,8 @@ function renderArticle(id) {
 const CHAT_CHIPS = [
   'đổi mật khẩu hàng loạt',
   'quét mạng tìm camera',
+  'cảnh báo telegram sự kiện',
+  'vẽ vùng cấm vượt rào seetong',
   'chỉnh độ phân giải',
   'cấu hình wifi',
   'camera không kết nối được',

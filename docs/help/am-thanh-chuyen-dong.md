@@ -3,10 +3,10 @@ id: am-thanh-chuyen-dong
 title: "Âm thanh, Răn đe chủ động, Chuyển động & SMD 4.0"
 section: cameras
 order: 45
-keywords: [âm thanh, audio, mic, micro, loa, âm lượng, lọc ồn, lọc nhiễu, AAC, G.711, G.711 PCMU, 8000 Hz, acodec, đàm thoại, tiếng bíp, còi hú, tắt tiếng bíp, im lặng, ezviz, dahua, kbvision, imou, tvt, secuvision, nvms, WhiteLight, AudioAlarmOut, ObjectFilter, tripwire, vượt rào, perimeter, xâm nhập vùng, xe máy, motor, xiongmai, xmeye, icsee, 34567, fVideo.Volume, HumanDetection, Analyze, CarShape, lưới 16x12, seetong, topsee, 8091, tiandy, raysharp, advantech, uniview, uniarch, umd, tri-guard, tp-link, vigi, tapo, onvif, răn đe chủ động, deterrence, đèn chớp, loa hú, phát hiện âm thanh bất thường, phát hiện chuyển động, motion, lưới 22x18, lưới 18x22, lưới 4x3, ảnh nền, chụp lại ảnh nền, tỉ lệ khung hình, vùng chuyển động, SMD, SMD 4.0, phát hiện người, phát hiện xe, thú cưng, độ nhạy, cảnh báo ngoại lệ, ổ đầy, lỗi thẻ, trùng IP]
+keywords: [âm thanh, audio, mic, micro, loa, âm lượng, lọc ồn, lọc nhiễu, AAC, G.711, G.711 PCMU, 8000 Hz, acodec, đàm thoại, tiếng bíp, còi hú, tắt tiếng bíp, im lặng, ezviz, dahua, kbvision, imou, tvt, secuvision, nvms, WhiteLight, AudioAlarmOut, ObjectFilter, tripwire, vượt rào, perimeter, xâm nhập vùng, vùng cấm, vẽ vùng, đa giác 4 đỉnh, xe máy, motor, xiongmai, xmeye, icsee, 34567, fVideo.Volume, HumanDetection, Analyze, CarShape, lưới 16x12, seetong, topsee, 8091, TR38Y22, TR38Y51, HumanFormDetection, VehicleDetection, LightAudioAlarm, IotDefense, IotDriveAway, TrackEnable, tiandy, raysharp, advantech, uniview, uniarch, umd, tri-guard, tp-link, vigi, tapo, onvif, răn đe chủ động, deterrence, đèn chớp, loa hú, phát hiện âm thanh bất thường, phát hiện chuyển động, motion, lưới 22x18, lưới 18x22, lưới 4x3, ảnh nền, chụp lại ảnh nền, tỉ lệ khung hình, vùng chuyển động, SMD, SMD 4.0, phát hiện người, phát hiện xe, thú cưng, độ nhạy, cảnh báo ngoại lệ, ổ đầy, lỗi thẻ, trùng IP, sự kiện trực tiếp]
 ui: "#cameras"
 covers: ["/api/audio", "/api/motion", "/api/exceptions", "/api/smd", "/api/deterrence"]
-related: [hinh-anh-mau-sac, bao-tri-thiet-bi, ten-kenh-osd, kho-camera, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
+related: [su-kien-canh-bao, raysharp-ai-events, hinh-anh-mau-sac, bao-tri-thiet-bi, ten-kenh-osd, kho-camera, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
@@ -53,18 +53,25 @@ vùng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera và đầ
      **`G.711` (PCMU `8000 Hz`, mono, `64 kbps`)**, không có AAC; bạn có thể
      bật/tắt âm thanh luồng và kéo thanh **Âm lượng Mic (0–100)** / **Âm lượng
      Loa (0–100)**. Các thẻ riêng của Dahua/EZVIZ (lọc ồn, phát hiện âm thanh
-     bất thường, răn đe chủ động) tự động ẩn gọn gàng.
+     bất thường) tự động ẩn gọn gàng, trong khi thẻ **Răn đe chủ động** được mở
+     đầy đủ (Đèn trắng, công tắc tổng Đèn + Loa và chế độ Xua đuổi).
    - **Với Tiandy (`80`/`8081`), Raysharp (`80`), Uniview (`80`), TP-Link
      (`443`/`2020`) & ONVIF Đa Hãng (`80`)** — chỉnh chuẩn nén (`G.711U` /
      `G.711A` / `AAC`), âm lượng Mic/Loa và lọc nhiễu theo phần cứng hỗ trợ
      (ONVIF Đa Hãng chỉnh chuẩn nén/bitrate qua Media2/Media1).
 6. Bấm **Lưu cấu hình âm thanh**.
 7. **Răn đe chủ động (Active Deterrence — Dahua / Imou, TVT, IPC Xiongmai,
-   Raysharp, Uniview Tri-Guard & TP-Link VIGI / Tapo có đèn/loa)**:
-   - Cuộn xuống thẻ **Răn đe chủ động** ngay trong tab **Âm thanh** (chỉ hiển
-     thị trên các thiết bị có phần cứng đèn/loa).
+   Seetong / Topsee, Raysharp, Uniview Tri-Guard & TP-Link VIGI / Tapo có
+   đèn/loa)**:
+   - Cuộn xuống thẻ **Răn đe chủ động** ngay trong tab **Âm thanh** (hoặc trong
+     tab **Chuyển động & SMD** với Seetong; chỉ hiển thị trên các thiết bị có
+     phần cứng đèn/loa).
    - Bấm bật/tắt **Đèn chớp cảnh báo (White Light)** hoặc **Loa hú báo động
      (Speaker / Siren)** để kích hoạt hoặc dừng ngay tại chỗ:
+     - Trên **Seetong / Topsee (`TR38Y22` & `TR38Y51`)**: điều khiển trực tiếp
+       **Đèn trắng / Đèn trợ sáng (`LightConfig`)**, công tắc tổng **Đèn + Loa
+       răn đe (`LightAudioAlarm`)**, chế độ **Xua đuổi tức thì
+       (`IotDriveAway`)** và công tắc **Phòng vệ tổng (`IotDefense`)**.
      - Trên **TVT / Secuvision** (tài khoản Web Admin): điều khiển trực tiếp
        ngõ ra cảnh báo **Đèn ánh sáng trắng (`WhiteLight`)** và **Âm thanh báo
        động (`AudioAlarmOut`)**.
@@ -99,14 +106,19 @@ vùng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera và đầ
    - Bật **Lịch 24/7** và chọn các liên kết mong muốn: **Ghi thẻ nhớ / ổ cứng**,
      **Đẩy về trung tâm/App**, **Còi/Tiếng bíp**, **Cảnh báo màn hình**, **Email**.
    - Bấm **Lưu phát hiện chuyển động**.
-3. **Phát hiện thông minh SMD / AI (Dahua / Imou, TVT, Xiongmai, Raysharp,
-   Uniview UMD & TP-Link)**:
+3. **Phát hiện thông minh SMD / AI (Dahua / Imou, TVT, Xiongmai, Seetong /
+   Topsee, Raysharp, Uniview UMD & TP-Link)**:
    - Cuộn tới thẻ **Smart Motion Detection (SMD)** (tự ẩn trên các thiết bị
      không hỗ trợ).
    - Bật công tắc **Kích hoạt SMD**, chọn **Độ nhạy** (**Thấp / Trung bình /
      Cao** — `Low` / `Middle` / `High`), tick lọc đối tượng phù hợp theo hãng:
      - **Dahua / KBVision / Imou (SMD 4.0)**: lọc **Người (Human)**, **Phương
        tiện (Vehicle)** và **Thú cưng (Animal)** nếu firmware hỗ trợ.
+     - **Seetong / Topsee (`TCP 8091`)**: hiển thị mục **AI Thông minh Seetong
+       (Người / Xe)** — hỗ trợ phát hiện **Người (`HumanFormDetection`)** trên
+       cả hai thế hệ `TR38Y22` và `TR38Y51`, và phát hiện **Phương tiện
+       (`VehicleDetection`)** trên thế hệ `TR38Y22` (tùy chọn Xe tự động khóa
+       kèm giải thích trên `TR38Y51`).
      - **TVT / Secuvision** (tài khoản Web Admin): hỗ trợ bộ lọc đối tượng
        chuyển động **`ObjectFilter`** (trên firmware `1.4.10+`: **Người / Ô tô /
        Xe máy** — Person / Car / Motor) cùng các quy tắc AI **Vượt rào
@@ -116,12 +128,29 @@ vùng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera và đầ
        còn trên **Đầu ghi NVR** tự động phối hợp phân tích khu vực
        (**`Analyze`**) và nhận diện xe (**`CarShape`**).
      - **Raysharp / Advantech**: hỗ trợ SMD lọc **Người / Phương tiện** (kèm
-       cấu hình AI nâng cao tại [Camera AI Raysharp](#help/raysharp-ai-events)).
+       cấu hình AI nâng cao tại [Cấu hình Luật AI Cục bộ](#help/raysharp-ai-events)).
      - **Uniview / Uniarch (UMD)**: lọc **Người / Phương tiện** qua LAPI.
      - **TP-Link VIGI / Tapo**: lọc **Người / Phương tiện / Thú cưng** (tùy
        model) khi kết nối HTTPS `443`.
    - Bấm **Lưu SMD**.
-4. Trong khung **Cảnh báo Ngoại lệ**, tick các hành động cảnh báo cho **5 sự
+4. **Vẽ Vùng cấm (Đa giác 4 đỉnh) & Vượt rào (Đường kẻ 2 điểm) trực tiếp trên
+   ảnh chụp (Seetong / Topsee & camera hỗ trợ `AIConfig`)**:
+   - Cuộn tới thẻ **Vùng cấm & Vượt rào AI**, chọn quy tắc cần cấu hình: **Xâm
+     nhập vùng cấm - Người**, **Vượt rào - Người** (cả hai thế hệ `TR38Y22` &
+     `TR38Y51`), cùng **Vùng cấm - Xe** và **Vượt rào - Xe** (trên `TR38Y22`).
+   - Kéo trực tiếp 4 điểm góc của vùng cấm hoặc 2 điểm đầu của vạch vượt rào
+     ngay trên **khung ảnh chụp thực tế** từ camera (hỗ trợ cả chuột lẫn cảm ứng
+     trên điện thoại, có nút cập nhật ảnh nền và đặt lại nhanh).
+   - Bật công tắc kích hoạt, kéo **Độ nhạy (1–100)**, tùy chọn **Vẽ đường/vùng
+     lên hình**, **Hiển thị bộ đếm AI**, **Tự động bám mục tiêu** (hiển thị khi
+     thiết bị `TR38Y51` hỗ trợ), và bật liên kết **Đèn (`1–60` giây)**, **Loa hú
+     (`1–10` lần)** hoặc **Email**, rồi bấm **Lưu**.
+5. **Xem Sự kiện thời gian thực (Live SSE) & Đăng ký Webhook (Đủ 10 hãng)**:
+   - Cuộn xuống thẻ **Sự kiện thời gian thực** ngay trong tab **Chuyển động &
+     SMD** để theo dõi các cảnh báo vừa nổ của riêng camera này kèm ảnh chụp thu
+     nhỏ (hoặc mở trang [Sự kiện](#events) để xem toàn bộ hệ thống và thiết lập
+     Telegram/Webhook — xem [Sự kiện & Cảnh báo thời gian thực](#help/su-kien-canh-bao)).
+6. Trong khung **Cảnh báo Ngoại lệ**, tick các hành động cảnh báo cho **5 sự
    kiện ngoại lệ** (**Ổ đầy**, **Lỗi ổ cứng / thẻ nhớ**, **Mất kết nối mạng**,
    **Trùng IP** và **Đăng nhập sai** — trên **TVT** ánh xạ đầy đủ các sự kiện
    bất thường `Abnormal Triggers` bao gồm cả thiếu ổ/lỗi RAID; trên **Xiongmai**
@@ -153,9 +182,13 @@ vùng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera và đầ
     giao diện vẫn hiển thị các mục đọc được kèm huy hiệu **Giới hạn quyền** thay
     vì báo lỗi toàn trang.
 - Trên **Seetong / Topsee**, khung **Phát hiện chuyển động** hỗ trợ lưới `4×3`
-  hoặc `22×18` cùng thanh độ nhạy (giữ nguyên lịch và hành động báo động gốc
-  của camera khi lưu); các thẻ **SMD** và **5 Cảnh báo Ngoại lệ** không có trên
-  firmware `TR38Y22`/`TR38Y51` nên tự động ẩn.
+  hoặc `22×18` cùng thanh độ nhạy (giữ nguyên lịch và hành động báo động gốc của
+  camera khi lưu). Đồng thời Seetong hỗ trợ đầy đủ **AI Thông minh SMD** (Người
+  trên cả `TR38Y22`/`TR38Y51`, Xe trên `TR38Y22`), **Vùng cấm 4 đỉnh & Vượt rào
+  2 điểm** vẽ trực tiếp trên ảnh chụp, **Răn đe chủ động (Đèn trắng / Loa hú /
+  Phòng vệ tổng)** và luồng sự kiện thời gian thực ghép chung phiên TCP `8091`;
+  chỉ mục **5 Cảnh báo Ngoại lệ** (dành cho ổ cứng/thẻ nhớ) không có trên
+  firmware không thẻ nhớ nên tự động ẩn.
 - Trên một số đầu ghi NVR Dahua (như `DHI-NVR4232-4KS3`), cấu hình phát hiện
   chuyển động chi tiết nằm trên từng camera IP chứ không mở bảng cục bộ trên đầu
   ghi; giao diện sẽ tự động ẩn khung không khả dụng để tránh báo lỗi giả.

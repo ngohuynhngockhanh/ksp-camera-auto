@@ -3,10 +3,10 @@ id: mcp-server
 title: "Máy chủ MCP (Model Context Protocol)"
 section: admin
 order: 25
-keywords: [mcp, model context protocol, jsonrpc, ai, stdio, sse, api-key, trợ lý ảo, llm, tools, automation, smartpss, dahua, kbvision, imou, ezviz, hikvision, tvt, secuvision, nvms, xiongmai, xmeye, icsee, sofia, 34567, 34569, preset 256, preset 255, smarttrack, seetong, topsee, 8091, tiandy, raysharp, transkey, uniview, uniarch, lapi, tp-link, vigi, tapo, 20002, onvif, H.265+, hdd smart, telemetry, smd, deterrence, nvr channels, audit logs, users sessions, kick session]
+keywords: [mcp, model context protocol, jsonrpc, ai, stdio, sse, api-key, trợ lý ảo, llm, tools, automation, smartpss, dahua, kbvision, imou, ezviz, hikvision, tvt, secuvision, nvms, xiongmai, xmeye, icsee, sofia, 34567, 34569, preset 256, preset 255, smarttrack, seetong, topsee, 8091, tiandy, raysharp, transkey, uniview, uniarch, lapi, tp-link, vigi, tapo, 20002, onvif, H.265+, hdd smart, telemetry, smd, deterrence, nvr channels, audit logs, users sessions, kick session, events, eventbus, telegram, webhook, provision, ai linkage]
 ui: ""
 covers: ["/mcp", "/mcp/", "/mcp/messages"]
-related: [dong-lenh, cau-hinh-yaml, shinobi-nvr, redbida, bao-tri-thiet-bi, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
+related: [su-kien-canh-bao, raysharp-ai-events, dong-lenh, cau-hinh-yaml, shinobi-nvr, redbida, bao-tri-thiet-bi, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
@@ -80,12 +80,14 @@ trả lỗi không hỗ trợ / giới hạn quyền rõ ràng):
   hỗ trợ đầy đủ 30 công cụ với **`maxPreset = 255`**, bao gồm `kspcam_scan_lan`
   với `method: "xiongmai"` (UDP `:34569`), `NetWork.Wifi` (ghi-một-chiều),
   XMEye/iCSee P2P Cloud, `NetIPFilter` và lưới chuyển động `16×12`/`22×18`.
-- **Seetong / Topsee (`vendor: "seetong"`, TCP `8091`)**: hỗ trợ trực tiếp **8
-  nhóm tính năng gốc** (Âm thanh `G.711`, OSD, Che vùng riêng tư `704×576`, Phát
-  hiện chuyển động, Seetong P2P Cloud, Mạng & Cổng dịch vụ `554`/`80`/`8091` +
-  MTU, Ngày giờ/NTP/Múi giờ `720+offset`, Khả năng thiết bị `H.265+`, kèm Chỉnh
-  màu, PTZ, Quét LAN UDP `3001`, Chụp ảnh RTSP và `kspcam_get_storage` trả `[]`
-  sạch trên máy `NO_LOCAL_STOARGE`).
+- **Seetong / Topsee (`vendor: "seetong"`, TCP `8091`)**: hỗ trợ đầy đủ **11
+  nhóm tính năng gốc** qua phiên ghép kênh đơn phiên `:8091` (Âm thanh `G.711`,
+  OSD, Che vùng riêng tư `704×576`, Phát hiện chuyển động, **AI SMD Người/Xe**,
+  **Răn đe chủ động Đèn/Loa/Xua đuổi**, **Luật AI Vùng cấm 4 đỉnh & Vượt rào 2
+  điểm** + `TrackEnable` trên `TR38Y51`, Seetong P2P Cloud, Mạng & Cổng dịch vụ
+  `554`/`80`/`8091` + MTU, Ngày giờ/NTP/Múi giờ `720+offset`, Khả năng thiết bị
+  `H.265+`, kèm Chỉnh màu, PTZ, Quét LAN UDP `3001`, Chụp ảnh RTSP và
+  `kspcam_get_storage` trả `[]` sạch trên máy `NO_LOCAL_STOARGE`).
 - **Tiandy (`vendor: "tiandy"`, cổng `80` / `8081`)**: `maxPreset = 256`, tự
   nhận xác thực Digest hoặc SessionCheck/Logon (cổng kho cũ `554` vẫn tự nhận),
   hỗ trợ HDD/S.M.A.R.T., kênh NVR (`InputProxy`/PoE) và khôi phục an toàn giữ
@@ -144,18 +146,36 @@ thiếu quyền trả `ErrAuthorityDenied`):
 |---|---|---|
 | `kspcam_get_hdd_smart` | `id` | Đọc sức khỏe ổ cứng S.M.A.R.T. (`<55°C`/`55–59°C`/`≥60°C`, bad sectors) trên **Dahua** & **TVT** (Web Admin), và báo cáo sức khỏe ổ đĩa trung thực (`smartSupported: false`) từ `StorageInfo` trên **Xiongmai** |
 | `kspcam_get_system_telemetry` | `id` | Đọc model, serial, firmware trên **Dahua**, **TVT** & **Xiongmai**; kèm CPU/RAM/Uptime trên Dahua và Uptime trên Xiongmai |
-| `kspcam_get_smd` | `id`, `channel` | Đọc trạng thái SMD / AI: SMD 4.0 (**Dahua**), `ObjectFilter` Người/Ô tô/Xe máy + `Tripwire`/`Perimeter` (**TVT**), và IPC `HumanDetection` / NVR `Analyze`+`CarShape` (**Xiongmai**) |
-| `kspcam_set_smd` | `id`, `channel`, `enabled`, `sensitivity`, `human`, `vehicle`, `animal` | Bật/tắt và chỉnh bộ lọc AI SMD trên **Dahua**, **TVT** (Web Admin) & **Xiongmai** |
-| `kspcam_get_deterrence` | `id`, `channel` | Kiểm tra khả năng và trạng thái Răn đe chủ động (Đèn chớp / Loa hú) trên **Dahua/Imou**, **TVT** (Web Admin) & camera IP hai đèn **Xiongmai** |
-| `kspcam_trigger_deterrence` | `id`, `target`, `enable`, `channel` | Kích hoạt hoặc dừng đèn chớp (`white_light`) hoặc loa hú (`speaker`) trên **Dahua/Imou**, **TVT** (`WhiteLight`/`AudioAlarmOut`) & IPC **Xiongmai** (`Camera.WhiteLight`) |
-| `kspcam_get_imou_ptz_extras` | `id`, `channel` | Đọc trạng thái SmartTrack & LensMask trên **Imou**, hoặc **TVT SmartTrack** (`supportedLensMask: false`) trên **TVT** (Web Admin); trả không hỗ trợ trên Xiongmai |
-| `kspcam_set_imou_ptz_extras` | `id`, `channel`, `smartTrack`, `lensMask` | Bật/tắt Imou SmartTrack/LensMask hoặc **TVT SmartTrack** (`editBallIPCATCfg`); trả không hỗ trợ trên Xiongmai |
+| `kspcam_get_smd` | `id`, `channel` | Đọc trạng thái SMD / AI: SMD 4.0 (**Dahua**), **Seetong** (`HumanFormDetection` + `VehicleDetection` trên `TR38Y22`), `ObjectFilter` Người/Ô tô/Xe máy + `Tripwire`/`Perimeter` (**TVT**), và IPC `HumanDetection` / NVR `Analyze`+`CarShape` (**Xiongmai**) |
+| `kspcam_set_smd` | `id`, `channel`, `enabled`, `sensitivity`, `human`, `vehicle`, `animal` | Bật/tắt và chỉnh bộ lọc AI SMD trên **Dahua**, **Seetong**, **TVT** (Web Admin) & **Xiongmai** |
+| `kspcam_get_deterrence` | `id`, `channel` | Kiểm tra khả năng và trạng thái Răn đe chủ động (Đèn chớp / Loa hú) trên **Dahua/Imou**, **Seetong** (`LightConfig`+`LightAudioAlarm`+`IotDriveAway`), **TVT** (Web Admin) & camera IP hai đèn **Xiongmai** |
+| `kspcam_trigger_deterrence` | `id`, `target`, `enable`, `channel` | Kích hoạt hoặc dừng đèn chớp (`white_light`) hoặc loa hú (`speaker`) trên **Dahua/Imou**, **Seetong**, **TVT** (`WhiteLight`/`AudioAlarmOut`) & IPC **Xiongmai** (`Camera.WhiteLight`) |
+| `kspcam_get_imou_ptz_extras` | `id`, `channel` | Đọc trạng thái SmartTrack & LensMask trên **Imou**, **TVT SmartTrack**, hoặc **Seetong `TR38Y51` `TrackEnable`** (`supportedLensMask: false`); trả không hỗ trợ trên Xiongmai |
+| `kspcam_set_imou_ptz_extras` | `id`, `channel`, `smartTrack`, `lensMask` | Bật/tắt Imou SmartTrack/LensMask, **TVT SmartTrack** (`editBallIPCATCfg`), hoặc **Seetong `TR38Y51` `TrackEnable`**; trả không hỗ trợ trên Xiongmai |
 | `kspcam_get_nvr_channels_live` | `id` | Lấy danh sách kênh trực tiếp NVR (trạng thái, IP, cổng, giao thức, bitrate; không trả mật khẩu) trên **Dahua**, **TVT** (kèm PoE Power, và chế độ chỉ xem đủ cả Kênh 16/4 trên tài khoản ONVIF) & **Xiongmai** (`RemoteDeviceV3`+`ChnStatus`+`WorkState`) |
 | `kspcam_discover_nvr_lan` | `id`, `ipBegin`, `ipEnd` | Quét tìm camera IP LAN sẵn sàng gắn kênh NVR trên **Dahua**, **TVT** (Web Admin) & **Xiongmai** (UDP `:34569`) |
 | `kspcam_manage_nvr_channel` | `id`, `action`, `channel` | Thêm (`add`), sửa (`update`) hoặc xóa (`delete`) camera IP trên kênh NVR **Dahua**, **TVT** (Web Admin) & **Xiongmai** (`RemoteDeviceV3`) |
 | `kspcam_query_device_logs` | `id`, `start`, `end`, `limit` | Tra cứu nhật ký kiểm toán phân trang (đã lọc bỏ trường nhạy cảm) trên **Dahua**, **TVT** (Web Admin) & **Xiongmai** (`OPLogQuery`, 128 dòng/trang) |
 | `kspcam_get_users_sessions` | `id` | Liệt kê tài khoản, nhóm quyền (không trả mật khẩu/hash) trên **Dahua**, **TVT** (kèm phiên online trên Web Admin, `authorityLimited` trên ONVIF) & **Xiongmai** (`authorityLimited` khi `Ret = 107`) |
 | `kspcam_kick_session` | `id`, `sessionId` | Ngắt cưỡng bức phiên đăng nhập đang hoạt động trên **Dahua / KBVision / Imou**; trả không hỗ trợ trung thực trên **TVT** và **Xiongmai** (firmware không có RPC đá phiên) |
+
+### Quản lý Sự kiện Thời gian thực (EventBus V2) & Luật AI Cục bộ
+
+Bộ công cụ cho phép trợ lý AI theo dõi cảnh báo của cả **10 hãng camera**, cấu
+hình Telegram/Webhook/MQTT (tuyệt đối không lộ bí mật), đăng ký Webhook 1-chạm
+và chỉnh quy tắc AI trên **Raysharp** & **Seetong**:
+
+| Công cụ MCP | Tham số chính | Chức năng |
+|---|---|---|
+| `kspcam_events_list` | `device_id`, `vendor`, `event_type`, `limit` | Đọc danh sách sự kiện gần nhất từ vòng đệm EventBus V2 |
+| `kspcam_events_status` | *(không bắt buộc)* | Xem sức khỏe EventBus, dung lượng bộ đệm ảnh LRU, bộ đếm MQTT/Hub/Telegram/Webhook và trạng thái từng bộ thu camera |
+| `kspcam_events_config` | `action` (`get`/`set`), các trường cấu hình | Đọc hoặc cập nhật cấu hình EventBus V2 (luôn che bí mật, chỉ trả cờ `*_set`) |
+| `kspcam_events_provision` | `id`, `callback_host`, `callback_port` | Cấp phát Webhook đẩy 1-chạm có mã ký HMAC cho Hikvision, Uniview, Raysharp hoặc ONVIF |
+| `kspcam_ai_get_capabilities` | `id` | Đọc danh sách năng lực AI và trạng thái Bật/Tắt theo kênh (Raysharp & Seetong) |
+| `kspcam_ai_get_setting` | `id`, `channel`, `ability` | Đọc tham số & dải giá trị của một luật AI (vd. `region_detection`, `cross_boundary`, `human_form`, `HumanVehicle`) |
+| `kspcam_ai_set_setting` | `id`, `channel`, `ability`, `changes` | Ghi cập nhật luật AI kèm xác minh đọc lại |
+| `kspcam_ai_get_linkage` | `id`, `channel`, `ability` | Đọc liên kết báo động (Đèn, Loa hú, Email, ghi hình) của một luật AI |
+| `kspcam_ai_set_linkage` | `id`, `channel`, `ability`, `changes` | Cập nhật liên kết báo động cho một luật AI |
 
 ### Quản lý Shinobi NVR & RedBida
 
@@ -186,12 +206,14 @@ thiếu quyền trả `ErrAuthorityDenied`):
   `kspcam_get_hdd_smart`, và trả thông báo không hỗ trợ sạch cho các tính năng
   không có trên phần cứng (như Răn đe trên đầu ghi NVR thuần hay Imou PTZ Extras).
 - Với camera **Seetong / Topsee (`vendor: "seetong"`, cổng `8091`)**, các công
-  cụ chỉ dành cho thiết bị có thẻ nhớ/ổ cứng hoặc đặc thù NVR/Dahua (như
-  `kspcam_format_storage`, `kspcam_get_record_schedule`, `kspcam_get_hdd_smart`,
-  `kspcam_get_smd`, `kspcam_get_security`, `kspcam_get_wifi`) sẽ tự trả thông
-  báo không hỗ trợ an toàn thay vì gây lỗi phiên. Khi đồng bộ lên Shinobi qua
-  `shinobi_sync_to_shinobi`, công cụ tự gắn URL RTSP `/mpeg4` (xác thực MD5) và
-  `acodec=no` cho luồng âm thanh G.711.
+  cụ AI cục bộ (`kspcam_get_smd`/`set_smd`, `kspcam_get_deterrence`/`trigger_deterrence`,
+  `kspcam_ai_*`, `kspcam_get_imou_ptz_extras` trên `TR38Y51`) hoạt động trực tiếp
+  trên phiên ghép kênh `:8091`. Các công cụ chỉ dành cho thiết bị có thẻ nhớ/ổ
+  cứng hoặc đặc thù NVR/Dahua (như `kspcam_format_storage`,
+  `kspcam_get_record_schedule`, `kspcam_get_hdd_smart`, `kspcam_get_security`,
+  `kspcam_get_wifi`) sẽ tự trả thông báo không hỗ trợ an toàn thay vì gây lỗi
+  phiên. Khi đồng bộ lên Shinobi qua `shinobi_sync_to_shinobi`, công cụ tự gắn
+  URL RTSP `/mpeg4` (xác thực MD5) và `acodec=no` cho luồng âm thanh G.711.
 - Luôn ưu tiên dùng các công cụ đọc (`kspcam_get_*`) để kiểm tra trạng thái thực
   tế trước khi gọi các công cụ thay đổi cấu hình (`kspcam_set_*`,
   `kspcam_manage_nvr_channel`, `kspcam_kick_session`).

@@ -15,6 +15,7 @@ const ICONS = {
   reload: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>',
   help: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 0 1 5.1.8c0 1.6-2.6 2.2-2.6 3.5"/><path d="M12 17h.01"/></svg>',
   video: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect width="14" height="12" x="2" y="6" rx="2"/></svg>',
+  bell: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5a2 2 0 1 1 4 0 7 7 0 0 1 4 6v3a4 4 0 0 0 2 3H4a4 4 0 0 0 2-3v-3a7 7 0 0 1 4-6"/><path d="M9 17v1a3 3 0 0 0 6 0v-1"/></svg>',
   settings: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.8 1.8-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V20h-2.55v-.1a1.7 1.7 0 0 0-1.03-1.56 1.7 1.7 0 0 0-1.88.34l-.06.06-1.8-1.8.06-.06A1.7 1.7 0 0 0 8.1 15a1.7 1.7 0 0 0-1.56-1.03H6v-2.55h.1A1.7 1.7 0 0 0 7.66 10a1.7 1.7 0 0 0-.34-1.88l-.06-.06 1.8-1.8.06.06A1.7 1.7 0 0 0 11 6.1a1.7 1.7 0 0 0 1.03-1.56V4h2.55v.1A1.7 1.7 0 0 0 15.6 5.66a1.7 1.7 0 0 0 1.88-.34l.06-.06 1.8 1.8-.06.06A1.7 1.7 0 0 0 18.9 9a1.7 1.7 0 0 0 1.56 1.03h.1v2.55h-.1A1.7 1.7 0 0 0 18.9 15Z"/></svg>',
 };
 
@@ -26,6 +27,7 @@ const NAV_ITEMS = [
   { group: 'Vận hành', hash: 'cameras', label: 'Kho camera', short: 'Camera', icon: ICONS.camera, bottom: true },
   { group: 'Vận hành', hash: 'review', label: 'Xem lại', short: 'Xem lại', icon: ICONS.video, bottom: true },
   { group: 'Vận hành', hash: 'scan', label: 'Quét mạng', short: 'Quét', icon: ICONS.radar, bottom: true },
+  { group: 'Vận hành', hash: 'events', label: 'Sự kiện', short: 'Sự kiện', icon: ICONS.bell, bottom: false },
   { group: 'NVR & Tự động', hash: 'nvr', label: 'Đầu ghi NVR', short: 'Đầu ghi', icon: ICONS.camera, bottom: false },
   { group: 'NVR & Tự động', hash: 'shinobi', label: 'Shinobi NVR', short: 'Shinobi', icon: ICONS.video, bottom: false },
   { group: 'NVR & Tự động', hash: 'import', label: 'Nhập Shinobi', short: 'Nhập', icon: ICONS.upload, bottom: false },
@@ -186,6 +188,7 @@ function setRoute() {
   if (resolveLegacyHash()) return;
   let hash = currentHash();
   if (hash !== 'cameras') window.__kspDetail?.close?.();
+  if (hash !== 'events') window.__kspEvents?.hide?.();
   if (hash !== 'automation' && typeof stopTrafficStream === 'function') stopTrafficStream();
   // A viewer is locked to the review view — bounce any other route back.
   if (appRole === 'viewer' && hash !== 'review') { location.hash = '#review'; return; }
@@ -201,6 +204,7 @@ function setRoute() {
   if (hash === 'nvr') window.__kspNvr?.render?.();
   if (hash === 'automation') renderAutomationTask();
   if (hash === 'dashboard') renderDashboard();
+  if (hash === 'events' && window.__kspEvents?.show) window.__kspEvents.show();
   if (hash === 'system' && window.__kspSystem?.show) window.__kspSystem.show();
   if (hash === 'shinobi') renderShinobiView();
   if (hash === 'redbida') {

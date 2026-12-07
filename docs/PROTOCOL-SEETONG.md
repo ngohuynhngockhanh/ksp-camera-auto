@@ -1,8 +1,8 @@
 # Đặc Tả Giao Thức Seetong / Topsee (`internal/seetong` — TCP 8091 Binary-Framed XML, UDP 3001 & RTSP)
 
-Tài liệu kỹ thuật chi tiết cho dòng Camera IP **Seetong / Topsee (`TpseeCAM`)** được triển khai thuần Go (`CGO_ENABLED=0`, không phụ thuộc thư viện ngoài) trong package `internal/seetong`. Toàn bộ mã lệnh và cấu trúc gói tin đã được xác minh thực địa (read-only) trên hai thế hệ phần cứng phổ biến: **`TR38Y22` (Novatek NT9856x)** và **`TR38Y51` (HiSilicon Hi3516CV610)**.
+Tài liệu kỹ thuật chi tiết cho dòng Camera IP **Seetong / Topsee (`TpseeCAM`)** được triển khai thuần Go (`CGO_ENABLED=0`, không phụ thuộc thư viện ngoài) trong package `internal/seetong`. Toàn bộ mã lệnh điều khiển, AI cục bộ, răn đe chủ động và cấu trúc gói tin đã được xác minh thực địa (kèm vòng RMW bảo toàn trên phần cứng thật) trên hai thế hệ phổ biến: **`TR38Y22` (Novatek NT9856x)** và **`TR38Y51` (HiSilicon Hi3516CV610)**.
 
-Để xem tài liệu REST API, bộ công cụ MCP, ma trận khả năng `vendor: "seetong"`, tích hợp Shinobi NVR và quy trình vận hành Web UI, xem thêm [SEETONG-CONFIG-API.md](SEETONG-CONFIG-API.md). Các đặc tả giao thức hãng khác trong cùng hệ thống: [PROTOCOL-DAHUA.md](PROTOCOL-DAHUA.md), [PROTOCOL-HIKVISION.md](PROTOCOL-HIKVISION.md).
+Để xem tài liệu REST API, bộ công cụ MCP, ma trận khả năng `vendor: "seetong"`, tích hợp Shinobi NVR và quy trình vận hành Web UI, xem thêm [SEETONG-CONFIG-API.md](SEETONG-CONFIG-API.md). Để xem kiến trúc thu thập cảnh báo thời gian thực 10 hãng (bao gồm ghép kênh đơn phiên `:8091`), xem [EVENTS-NOTIFICATIONS.md](EVENTS-NOTIFICATIONS.md). Các đặc tả giao thức hãng khác trong cùng hệ thống: [PROTOCOL-DAHUA.md](PROTOCOL-DAHUA.md), [PROTOCOL-HIKVISION.md](PROTOCOL-HIKVISION.md).
 
 ---
 
@@ -21,8 +21,12 @@ Tài liệu kỹ thuật chi tiết cho dòng Camera IP **Seetong / Topsee (`Tps
 | **ISP nâng cao (`GET 501`)** | Có `<Capture>` + **`<LightConfig>`** + **`<AdvacedMediaConfig>`** (`AEConfig`, `ExposureConfig`, `AWBConfig`, `DRCConfig`, `DenoiseConfig`, `ColorStyle`, `LDCConfig`, `StarlightConfig`, `DefogConfig`, `DoubleLight`) | Chỉ có `<Capture>` chuẩn (`Brightness..Sharpness`, Flip/Rotation, TNF/SNF, LDC, IR-Cut, LightBoard) |
 | **Lưu trữ cục bộ (SD/NVR)** | **Không hỗ trợ** (`NO_LOCAL_STOARGE`, `no_record`, `CTRL 1014` → `Msg_flag="-1"`) | **Không hỗ trợ** (`NO_LOCAL_STOARGE`, `no_record`, `CTRL 1014` → `Msg_flag="-1"`) |
 | **Chụp ảnh tĩnh HTTP/8091** | **Không hỗ trợ** (`no_picture_capture`; dùng RTSP `/mpeg4cif` → `/mpeg4`) | **Không hỗ trợ** (`no_picture_capture`; dùng RTSP `/mpeg4cif` → `/mpeg4`) |
+| **AI Phát hiện Người & Xe** | **Người (`1417/1416`)** + **Xe (`1415/1414`)** (kèm thuộc tính `Def*` mặc định) | **Chỉ Người (`1417/1416`)**; `1415` trả `Msg_flag="-1"` (`ErrUnsupported`) |
+| **Vùng cấm & Vượt rào (`1600×900`)** | **Người (`1402/1403`)** + **Xe (`1412/1413`)** (`Region` 4 đỉnh + `CrossBoundary` 2 điểm) | **Chỉ Người (`1402/1403`)** kèm **`TrackEnable`/`DefTrackEnable`**; `1412` trả `<SmartConfig/>` rỗng |
+| **Răn đe chủ động & Đèn** | `LightConfig` (`1300/1301`, **lỗi dư `>` trước `LightModeRange=`**) + `LightAudioAlarm` (`1492/1493`) + `IotDriveAway`/`IotDefense` (`800/820`) | `LightConfig` (`1300/1301`, XML chuẩn, bỏ `LightModeRange`) + `LightAudioAlarm` (`1492/1493`) + `IotDriveAway`/`IotDefense` (`800/820`) |
+| **Cảnh báo thời gian thực** | Đẩy sự kiện qua TCP `:8091` (`ALARM_REPORT_MESSAGE`, ghép kênh đơn phiên); **ONVIF PullPoint là stub hỏng** (`WSPullPointSupport="false"`, `1970-01-01`) | Giống hệt (chỉ dùng TCP `:8091` ghép kênh; không fallback sang ONVIF PullPoint) |
 
-> **Lưu ý ONVIF vs TCP 8091:** Dịch vụ ONVIF Media1 trên `:80/onvif/media` báo sai `<tt:Encoding>H264</tt:Encoding>` ngay cả khi camera đang phát `H265` (chỉ `/onvif/media2` báo đúng). Giao thức gốc **TCP `8091`** là mặt phẳng điều khiển chính (1 socket duy nhất, lộ đầy đủ `H265+`, Flip/Rotation, Audio volume, P2P, Auto-Reboot, MTU/Ports, nhiệt độ SoC `TSENSOR`, thời gian chạy `MAX_UPTIME`, và Serial gốc).
+> **Lưu ý ONVIF vs TCP 8091:** Dịch vụ ONVIF Media1 trên `:80/onvif/media` báo sai `<tt:Encoding>H264</tt:Encoding>` ngay cả khi camera đang phát `H265` (chỉ `/onvif/media2` báo đúng), `/onvif/analytics` chỉ có `CellMotion` `4×3` (không có luật AI), và `/onvif/events` trả về `WSPullPointSupport="false"` / `MaxPullPoints="0"` với mốc giả `1970-01-01T00:00:00Z`. Giao thức gốc **TCP `8091`** là mặt phẳng điều khiển và thu nhận cảnh báo duy nhất (1 socket ghép kênh, lộ đầy đủ AI Người/Xe, Vùng cấm/Vượt rào `1600×900`, Răn đe chủ động, `H265+`, Flip/Rotation, Audio volume, P2P, Auto-Reboot, MTU/Ports, nhiệt độ SoC `TSENSOR`, thời gian chạy `MAX_UPTIME` và Serial gốc).
 
 ---
 
@@ -69,20 +73,50 @@ Mọi khung điều khiển gửi/nhận trên cổng TCP **`8091`** (`comm_serv
   ```
 - Phản hồi có `Msg_flag < 0`, `Result="fail"` hoặc `Sessionid` rỗng được ánh xạ sang `ErrAuthFailed` (và **không** kích hoạt thử lại tự động).
 
-### 3.2 Xen kẽ khung cảnh báo không yêu cầu (`Unsolicited Alarm Interleaving`)
-Trên firmware thực tế (`TR38Y51` & `TR38Y22`), camera có thể chủ động đẩy khung:
+### 3.2 Xen kẽ khung cảnh báo & Ngữ nghĩa `Alarm_flag="0"|"1"` (`alarm.go`)
+Trên firmware thực tế (`TR38Y51` & `TR38Y22`), camera chủ động đẩy khung:
 - `ALARM_REPORT_MESSAGE` (`Msg_code="CMD_REPORT_ALARM"`), ví dụ:
   ```xml
-  <ALARM_INFO Alarm_code="40" Alarm_data="HumanFormAlarmOn"/>
+  <ALARM_INFO Alarm_code="14" Alarm_flag="1" Alarm_level="1" Alarm_data="motion detect" Alarm_absTime="2026-12-08 02:15:00"/>
+  <ALARM_TIME Year="2026" Month="12" Day="8" Hour="2" Minute="15" Second="0"/>
+  ```
+  hoặc phát hiện người:
+  ```xml
+  <ALARM_INFO Alarm_code="40" Alarm_flag="1" Alarm_data="HumanFormAlarmOn"/>
   ```
 - `AUXPTZ_HEARTBEAT_MESSAGE`
 
-**ngay cả TRƯỚC KHI trả về `USER_AUTH_RESPONSE`!**  
-Do đó mọi vòng đọc trong `Client` (bao gồm bước đăng nhập) đều đi qua `recvUntilLocked(wantType, wantCode)` để bỏ qua `AUXPTZ_HEARTBEAT_MESSAGE` và thu thập/chuyển tiếp `ALARM_REPORT_MESSAGE` tới callback `SetAlarmHandler` (gọi ngoài `sync.Mutex` để chống deadlock).
+**ngay cả TRƯỚC KHI trả về `USER_AUTH_RESPONSE`!**
 
-### 3.3 Hành vi đơn phiên (`Single-Session comm_server`) & Tự động kết nối lại
-- Tiến trình `comm_server` trên camera giữ slot phiên ngắn hạn sau khi socket đứt đột ngột; kết nối lại quá dày có thể bị từ chối cho đến khi phiên cũ hết hạn.
-- `seetong.Client` dùng **một phiên TCP 8091 bền bỉ** (khởi tạo lười khi gọi RPC đầu tiên), tuần tự hóa qua `sync.Mutex`, đóng gọn khi gọi `Close()`, và chỉ tự động kết nối lại tối đa **1 lần** khi gặp `EOF` / `EPIPE` / `ECONNRESET` trên kết nối cũ.
+Quy tắc giải mã cạnh kích hoạt / kết thúc trong `internal/seetong/alarm.go` (`AlarmReport` / alias `AlarmEvent`):
+- **Ngữ nghĩa `Alarm_flag` (Start / Clear):**
+  - `Alarm_flag="1"` (hoặc `true`/`on`/`start`) → cạnh kích hoạt (**`IsActive() == true`**, **`NormalizedState() == "start"`**).
+  - `Alarm_flag="0"` (hoặc `false`/`off`/`end`/`stop`) → cạnh kết thúc / giải trừ (**`IsActive() == false`**, **`NormalizedState() == "end"`**). Quy tắc này khắc phục lỗi coi khung giải trừ `motion detect` (`Alarm_flag="0"`) là cảnh báo đang kích hoạt.
+  - Chuỗi `Alarm_data` kết thúc bằng `Off` (vd. `HumanFormAlarmOff`), `stop`, `end`, `clear` cũng luôn ánh xạ sang `IsActive() == false` / `State = "end"`.
+- **Trường bổ sung:** Giải mã đầy đủ `Alarm_level`, `Alarm_absTime` và `<ALARM_TIME>` (cả dạng thuộc tính tách `Year/Month/Day/Hour/Minute/Second` lẫn văn bản/thuộc tính ghép) sang `Timestamp`.
+- **Chuẩn hóa loại sự kiện (`CanonicalEventType()`):**
+  - `CrossBoundary` / `linecross` / `tripwire` → `"line_cross"`
+  - `Region` / `intrusion` / `perimeter` → `"intrusion"`
+  - `Vehicle` / `car` → `"vehicle"`
+  - `Alarm_code="40"` hoặc `HumanForm`/`human`/`person` → `"human"`
+  - `Alarm_code="14"` hoặc `motion` → `"motion"`
+  - Ngoài ra hỗ trợ `tamper`, `audio`, `io_alarm`, `videoloss`.
+
+### 3.3 Ghép kênh Đơn Phiên `:8091` (`internal/seetong/mux.go` — `SharedPool`)
+Tiến trình `comm_server` trên camera Seetong là **đơn phiên tuyệt đối (strictly single-session)** và giữ slot phiên ngắn hạn sau khi socket đứt; mở một kết nối TCP `:8091` thứ hai để nghe cảnh báo sẽ đá văng mọi phiên RPC cấu hình/PTZ/`ForceIFrame`!
+
+Để vừa lắng nghe sự kiện thời gian thực liên tục cho `EventBus`, vừa gọi RPC cấu hình mà không xung đột, `internal/seetong/mux.go` triển khai **`SharedPool`** (`DefaultSharedPool()`):
+- **Khóa phiên (`muxKey`):** Đúng **1 kết nối TCP `:8091`** được xác thực cho mỗi bộ `(host, port, credHash, proxyHash)` — dùng chung cho toàn bộ `seetong.Client` (`camera.Open()`, `ForceIFrame()`, PTZ, đọc/ghi AI) và mọi bộ thu sự kiện (`SubscribeAlarmsShared`).
+- **Một goroutine đọc duy nhất (`readLoop`):** Phân loại mọi khung `58 91 58 51` đến:
+  - `ALARM_REPORT_MESSAGE` → phân tích qua `ParseAlarmReport` và đẩy **không chặn (non-blocking)** vào hàng đợi riêng từng subscriber (dung lượng cố định **`64`**, cơ chế **drop-oldest** để consumer chậm không bao giờ làm treo vòng đọc hoặc nghẽn RPC).
+  - `AUXPTZ_HEARTBEAT_MESSAGE` → bỏ qua sạch sẽ.
+  - Khung phản hồi RPC → chuyển trực tiếp cho yêu cầu đang đợi duy nhất (tuần tự hóa bởi `rpcMu`, giữ đúng bán song công của `comm_server`).
+- **Keepalive & Dọn dẹp tức thì:**
+  - Tự động gửi `AUXPTZ_HEARTBEAT_MESSAGE` (`<HEARTBEAT/>`) định kỳ mỗi **`20 giây`** (`defaultMuxHeartbeatInterval`) khi còn ít nhất 1 subscriber cảnh báo gắn trên phiên.
+  - Ngay khi `rpcRefs == 0 && len(subs) == 0`, socket và goroutine đọc/keepalive được đóng ngay lập tức (không rò rỉ goroutine/FD khi EventBus tắt).
+  - Thứ tự khóa nghiêm ngặt (`pool.mu` → `slot.dialMu` → `mc.mu`, `mc.rpcMu` → `mc.mu` / `mc.writeMu`) bảo đảm 0 deadlock và vượt qua `go test -race`.
+  - Hỗ trợ `SubscribeAlarmsShared(ctx, host, port, user, pass, dialer, emit)` để EventBus V2 cắm trực tiếp (kể cả qua Outbound Proxy).
+  - Lỗi đường truyền nhất thời (`EOF` / `EPIPE` / `ECONNRESET`) chỉ tự kết nối lại tối đa **1 lần** trên RPC, tuyệt đối không retry khi `ErrAuthFailed`.
 
 ---
 
@@ -106,11 +140,21 @@ Do đó mọi vòng đọc trong `Client` (bao gồm bước đăng nhập) đ�
 | `502` | `<Audio>`: `<Capture>`, `<Encode>`, `<Play>` | `GetAudio` | Mic volume, G.711 encode, Speaker volume |
 | `600` | `<MediaStreamConfig><StreamAccess .../></MediaStreamConfig>` | `GetStreamAccess` | Auth, `VideoPort=554`, `RTPOverRTSP`, `PTZPort=8091`, `WEBPort=80`, `RTSPClientNumber`, `RTPPacketSize` |
 | `700` | `<RecordConfig>` | — | Rỗng trên `TR38Y22`/`TR38Y51` (`no_record`) |
-| `800` / `802` | `<MotionDetectAlarm>` (`<EnableTimeList>`, `<AlarmAction>`) | `GetMotionConfig` | Lưới phát hiện chuyển động & liên kết báo động |
+| `800` | `<AlarmConfig>` (`<OFFLINE_MSG_PUSH>`, `<IotDriveAway>`, `<IotDefense>`, `<MotionDetectAlarm>`, `<EmailConfig>`) | `GetAlarmConfig` | Công tắc tổng phòng vệ `IotDefense`, xua đuổi `IotDriveAway`, đẩy thông báo `OFFLINE_MSG_PUSH` (cả hai thế hệ) |
+| `802` | `<MotionDetectAlarm>` (`<EnableTimeList>`, `<AlarmAction>`) | `GetMotionConfig` | Lưới phát hiện chuyển động (`4×3` hoặc `22×18`) & liên kết báo động |
+| `1300` | `<LightConfig LightMode LightCtrl LightVal LightModeRange/>` | `GetLightConfig` | Đèn trợ sáng/đèn kép (cả hai thế hệ); **`TR38Y22` bị lỗi dư dấu `>` trước `LightModeRange=`**, bắt buộc lọc qua `SanitizeLightConfigXML` |
+| `1402` | `<SmartConfig>`: `<RegionDetection>` (4 đỉnh) + `<CrossBoundaryDetection>` (2 điểm) | `GetSmartPerimeter` | Khung ảo **`1600×900`**, độ nhạy `1..100`, OSD đường/đếm, liên kết Đèn/Email/Loa; **`TR38Y51` có thêm `TrackEnable`/`DefTrackEnable`** |
+| `1412` | `<SmartConfig>`: `<VehicleRegion>` (4 đỉnh) + `<VehicleCrossBoundary>` (2 điểm) | `GetVehiclePerimeter` | Chỉ **`TR38Y22`** (khung ảo `1600×900`); `TR38Y51` trả `<SmartConfig/>` rỗng → `ErrUnsupported` |
+| `1415` | `<SmartConfig>`: `<VehicleDetection>` + `<VehicleShapeAlarmPushTime>` | `GetVehicleDetection` | Chỉ **`TR38Y22`** (4 khung giờ đẩy + `OfflinePush`); `TR38Y51` trả `Msg_flag="-1"` → `ErrUnsupported`. **Lưu ý SET là `1414` (`GET - 1`)!** |
+| `1417` | `<SmartConfig>`: `<HumanFormDetection>` + `<HumanDetectAlarmPushTime>` | `GetHumanFormDetection` | Cả hai thế hệ (`DetectionSens 1..100`, Đèn `1..60s`, Loa `1..10` lần, 4 khung giờ đẩy). **Lưu ý SET là `1416` (`GET - 1`)!** |
+| `1492` | `<LightAudioAlarm LightAudioAlarmEnable="0\|1"/>` | `GetLightAudioAlarm` | Công tắc tổng răn đe Đèn & Loa (cả hai thế hệ) |
+| `1498` | `<SmartDetection>` (`RegionDetectionEnable`, `CrossBoundaryDetectionEnable`) | `GetSmartDetection` | Tóm tắt trạng thái bật/tắt Vùng cấm & Vượt rào (cả hai thế hệ) |
 
 ### 4.2 Ghi cấu hình (`SYSTEM_CONFIG_SET_MESSAGE` — Lossless Read-Modify-Write)
 
-Mọi thao tác ghi trong `internal/seetong` đều thực hiện **Read-Modify-Write không mất mát (lossless RMW)** trên cây phần tử XML giữ nguyên thứ tự thuộc tính và mọi phần tử/thuộc tính ẩn của firmware:
+Mọi thao tác ghi trong `internal/seetong` đều thực hiện **Read-Modify-Write không mất mát (lossless RMW)** trên cây phần tử XML giữ nguyên thứ tự thuộc tính và mọi phần tử/thuộc tính ẩn của firmware (kể cả nhóm `Def*` trên `TR38Y22`):
+
+> **PHÁT HIỆN QUAN TRỌNG TRÊN PHẦN CỨNG THẬT (`SET = GET - 1`):** Khác với các mã `1300/1301`, `1402/1403`, `1412/1413`, `1492/1493`, `1498/1499` dùng quy luật `SET = GET + 1`, hai bảng **`VehicleDetection` (`GET 1415` → `SET 1414`)** và **`HumanFormDetection` (`GET 1417` → `SET 1416`)** dùng **`SET = GET - 1`**! Gửi `SET 1416` cho Vehicle hoặc `SET 1418` cho HumanForm đều bị cả `TR38Y22` lẫn `TR38Y51` từ chối (`Msg_flag="-1"`).
 
 | `Msg_code` | Phần tử XML gửi đi | Phương thức `internal/seetong` | Quy tắc bảo toàn & kiểm tra hợp lệ |
 |---|---|---|---|
@@ -126,7 +170,15 @@ Mọi thao tác ghi trong `internal/seetong` đều thực hiện **Read-Modify-
 | `527` | `<Capture Volume="..."/>` (+ `<Play Volume="..."/>`) | `SetAudio` | Kiểm tra âm lượng `[0..100]` |
 | `529` | `<Mask>...</Mask>` | `SetPrivacyMask` | Ghi đồng bộ 4 vùng dạng thuộc tính phẳng `Area1PosX`..`Area4Height` cho cả `<MainStream/>` & `<SubStream/>` trên khung `704×576`; tắt mask sẽ đặt toàn bộ 4 vùng về `0` |
 | `620` | `<MediaStreamConfig><StreamAccess .../></MediaStreamConfig>` | `SetStreamAccess` | Kiểm tra cổng `[1..65535]` |
+| `820` | `<AlarmConfig>...</AlarmConfig>` | `SetAlarmConfig` | Cập nhật `<OFFLINE_MSG_PUSH>`, `<IotDriveAway>` (`IotAlarmTime ∈ [1..300]`), `<IotDefense>`; **bảo toàn nguyên vẹn `<MotionDetectAlarm>` và `<EmailConfig>`** |
 | `822` | `<MotionDetectAlarm>...</MotionDetectAlarm>` | `SetMotionConfig` | Bảo toàn nguyên vẹn `<EnableTimeList>` và `<AlarmAction>` |
+| `1301` | `<LightConfig .../>` | `SetLightConfig` | Kiểm tra `LightMode ∈ [0..2]` (đối chiếu `LightModeRange` nếu có), `LightVal ∈ [0..100]`; xuất XML đã làm sạch không còn dấu `>` dư trên `TR38Y22` |
+| `1403` | `<SmartConfig><RegionDetection .../><CrossBoundaryDetection .../></SmartConfig>` | `SetSmartPerimeter` | Ghim tọa độ `[0..1600]×[0..900]` có dấu phẩy cuối; `DetectionSens ∈ [1..100]`, `Lightduration ∈ [1..60]`, `AudioAlarmTimes ∈ [1..10]`, `EmailDuration ∈ [0..240]`; giữ `TrackEnable` trên `TR38Y51` |
+| `1413` | `<SmartConfig><VehicleRegion .../><VehicleCrossBoundary .../></SmartConfig>` | `SetVehiclePerimeter` | Chỉ **`TR38Y22`** (`TR38Y51` trả `ErrUnsupported`); cùng quy chuẩn tọa độ `1600×900` như `1403` |
+| `1414` | `<SmartConfig><VehicleDetection .../><VehicleShapeAlarmPushTime .../></SmartConfig>` | `SetVehicleDetection` | **`SET = GET - 1` (`1415 → 1414`)**, chỉ **`TR38Y22`**; giữ nguyên thuộc tính `Def*` và 4 khe giờ đẩy |
+| `1416` | `<SmartConfig><HumanFormDetection .../><HumanDetectAlarmPushTime .../></SmartConfig>` | `SetHumanFormDetection` | **`SET = GET - 1` (`1417 → 1416`)**, cả hai thế hệ; giữ nguyên thuộc tính `Def*` và 4 khe giờ đẩy |
+| `1493` | `<LightAudioAlarm LightAudioAlarmEnable="0\|1"/>` | `SetLightAudioAlarm` | Bật/tắt răn đe tổng Đèn + Loa (cả hai thế hệ) |
+| `1499` | `<SmartDetection .../>` | `SetSmartDetection` | Cập nhật cờ tóm tắt Vùng cấm / Vượt rào (cả hai thế hệ) |
 
 ### 4.3 Lệnh điều khiển (`SYSTEM_CONTROL_MESSAGE`)
 
@@ -151,12 +203,12 @@ Mọi thao tác ghi trong `internal/seetong` đều thực hiện **Read-Modify-
   <xml><cmd>up|down|left|right|left_up|left_down|right_up|right_down|zoomtele|zoomwide|callpreset|setpreset|clearpreset|stop</cmd><panspeed>N</panspeed><tiltspeed>N</tiltspeed></xml>
   ```
   - Tốc độ quay/quét/zoom giới hạn `[1..8]` (`stop` gửi `0/0`); lệnh preset (`callpreset`/`setpreset`/`clearpreset`) đặt chỉ số preset `[1..255]` trong `<panspeed>`.
-- **Đăng ký cảnh báo:** `ALARM_MESSAGE` / `Msg_code="CMD_ALARM_SUBSCRIBE"` với `<ALARM_SUBSCRIBE Enable="1"/>`.
-- **Sự kiện đẩy về:** `ALARM_REPORT_MESSAGE` / `Msg_code="CMD_REPORT_ALARM"` chứa `<ALARM_INFO Alarm_code="40" Alarm_data="HumanFormAlarmOn|HumanFormAlarmOff"/>`.
+- **Đăng ký cảnh báo:** `ALARM_MESSAGE` / `Msg_code="CMD_ALARM_SUBSCRIBE"` với `<ALARM_SUBSCRIBE Enable="1"/>` (được `SharedPool` tự động gửi lại mỗi khi tái kết nối phiên `:8091`).
+- **Sự kiện đẩy về:** `ALARM_REPORT_MESSAGE` / `Msg_code="CMD_REPORT_ALARM"` chứa `<ALARM_INFO Alarm_code="..." Alarm_flag="1|0" Alarm_level="..." Alarm_data="..." Alarm_absTime="..."/>` và `<ALARM_TIME .../>` (ví dụ `Alarm_code="14"` `motion detect` hoặc `Alarm_code="40"` `HumanFormAlarmOn`/`HumanFormAlarmOff`).
 
 ---
 
-## 5. Công Thức Quy Đổi Tham Số Đặc Thù
+## 5. Công Thức Quy Đổi Tham Số Đặc Thù & Ba Hệ Tọa Độ
 
 1. **Múi giờ (`TimeZone`):**
    $$\text{TimeZone} = 720 + \text{offsetMinutes}$$
@@ -169,13 +221,15 @@ Mọi thao tác ghi trong `internal/seetong` đều thực hiện **Read-Modify-
 3. **`Initquant` ↔ `GOP` & `H265+`:**
    - Thuộc tính `Initquant` trên `EncodeConfig` lưu trực tiếp chu kỳ I-frame theo số khung hình (vd. `40`, `80`).
    - Bật SmartCodec trên H.265 thiết lập đồng thời `EncodeFormat="H265+"` và `AdvanceEncodeConfig@H265plus="1"` (main) hoặc `H265subplus="1"` (sub).
-4. **Lưới phát hiện chuyển động (`BlockCount`):**
-   $$\text{BlockCount} = (\text{cols} \ll 16) \mid \text{rows}$$
-   - Lưới mặc định `4×3`: `(4 << 16) | 3 = 0x00040003 = 262147` (`BlockConfig` dài 12 ký tự `'0'/'1'`).
-   - Lưới chi tiết `22×18`: `(22 << 16) | 18 = 0x00160012 = 1441810` (`BlockConfig` dài 396 ký tự `'0'/'1'`).
-5. **Vùng che riêng tư (`PrivacyMask`):**
-   - Hệ tọa độ gốc PAL **`704 × 576`**, tối đa **4 vùng** (`Area1..Area4`) đồng bộ cho `<MainStream/>` và `<SubStream/>`.
-   - Các hàm `NormalizeMaskZone` / `DenormalizeMaskZone` quy đổi qua lại giữa khung `704×576` và hệ chuẩn hóa `0..1000`.
+4. **Ba hệ tọa độ hoàn toàn tách biệt trên Seetong:**
+   - **AI Vùng cấm / Vượt rào (`1402/1403` & `1412/1413`):** Khung ảo 16:9 **`1600 × 900`** (`SmartCanvasW=1600`, `SmartCanvasH=900`, độc lập với độ phân giải luồng chính `2560×1440`!). Thuộc tính `LineCoordinates` có dấu phẩy kết thúc: `"[x1,y1],[x2,y2],[x3,y3],[x4,y4],"` (4 đỉnh cho Region) hoặc `"[x1,y1],[x2,y2],"` (2 điểm cho CrossBoundary). `NormalizeSmartPoint` / `DenormalizeSmartPoint` quy đổi hai chiều giữa `1600×900` và không gian chuẩn hóa `0..1000` của `AIConfig` và Web UI.
+   - **Vùng che riêng tư (`PrivacyMask`, `501/529`):** Hệ tọa độ gốc PAL **`704 × 576`**, tối đa **4 vùng** (`Area1..Area4`) đồng bộ cho `<MainStream/>` và `<SubStream/>`. `NormalizeMaskZone` / `DenormalizeMaskZone` quy đổi hai chiều với `0..1000`.
+   - **Lưới phát hiện chuyển động (`BlockCount`, `802/822`):**
+     $$\text{BlockCount} = (\text{cols} \ll 16) \mid \text{rows}$$
+     - Lưới mặc định `4×3`: `(4 << 16) | 3 = 0x00040003 = 262147` (`BlockConfig` dài 12 ký tự `'0'/'1'`).
+     - Lưới chi tiết `22×18`: `(22 << 16) | 18 = 0x00160012 = 1441810` (`BlockConfig` dài 396 ký tự `'0'/'1'`).
+5. **Định dạng khoảng giờ cảnh báo (`ParsePeriodList` / `FormatPeriodList`):**
+   - Firmware lưu khung giờ dạng ngoặc vuông `"[00:00:00-23:59:59], "` (có dấu phẩy cuối ở `1415`/`1417`, không dấu phẩy cuối ở `1402`/`1412`). `FormatPeriodList(periods, trailingComma)` giữ đúng định dạng theo từng mã lệnh.
 
 ---
 
@@ -225,6 +279,51 @@ Bốn cấu trúc gói tin dưới đây đã được bắt trực tiếp từ 
    - `<MaintainConfig Enable="0" Day="0" Time=" 0: 0: 0"/>` đệm khoảng trắng trước chữ số đơn (`%2d:%2d:%2d`): `GetMaintain` / `SetMaintain` loại khoảng trắng nội bộ và chuẩn hóa thành `HH:MM:SS` (`"00:00:00"`) mà vẫn giữ nguyên các thuộc tính lạ khi RMW.
    - Trên `TR38Y51`, `<EncodeConfig EncodeFormat="H265+"/>` có thể đi kèm `<AdvanceEncodeConfig H265plus="0" H265subplus="0"/>`; `parseVideoEncodeElem` vẫn nhận diện chính xác `SmartCodec=true`.
 
+5. **`GET 1300` / `SET 1301` — Lỗi dư dấu `>` trên `<LightConfig>` của `TR38Y22` (`light.go`):**
+   Firmware `TR38Y22` trả nguyên văn XML lỗi cú pháp với một dấu `>` thừa ngay trước `LightModeRange=`:
+   ```xml
+   <LightConfig
+   LightMode="2"
+   LightCtrl="0"
+   LightVal="100">
+   LightModeRange="0,1,2">
+   </LightConfig>
+   ```
+   - `SanitizeLightConfigXML` trong `internal/seetong/light.go` sửa mẫu `(<LightConfig\b[^<]*?)>\s*([A-Za-z_][A-Za-z0-9_]*\s*=)` thành `$1 $2` trước khi chạy `parseXMLFragment`, đồng thời giữ nguyên XML chuẩn của `TR38Y51` (không có `LightModeRange`). Khi ghi lại bằng `SET 1301`, XML đã làm sạch được cả `TR38Y22` lẫn `TR38Y51` chấp nhận với `Msg_flag="0"`.
+
+6. **`GET 1417`/`1415` (`SET 1416`/`1414`), `GET 1402`/`1412` (`SET 1403`/`1413`) & `GET 800` (`SET 820`):**
+   ```xml
+   <!-- GET 1417 / SET 1416 (HumanFormDetection) -->
+   <SmartConfig>
+     <HumanFormDetection Enable="1" ShowAlarmCount="0" DetectionSens="50"
+       LightAlarmEnable="0" Lightduration="10" LightScheduleMode="2" LightAlarmPeriodNum="1"
+       LightAlarmPeriod="[00:00:00-23:59:59]," AudioAlarmEnable="0" AudioAlarmTimes="3"
+       AudioScheduleMode="2" AudioAlarmPeriodNum="1" AudioAlarmPeriod="[00:00:00-23:59:59],"
+       AudioAlarmFileSize="128"/>
+     <HumanDetectAlarmPushTime OfflinePush="0" ScheduleMode="2"
+       AlarmStartTime="00:00:00" AlarmEndTime="23:59:59"/>
+   </SmartConfig>
+
+   <!-- GET 1402 / SET 1403 (SmartPerimeter — TR38Y51 có thêm TrackEnable/DefTrackEnable) -->
+   <SmartConfig>
+     <RegionDetection Enable="0" DetectionAttr="0" DetectionSens="50" ShowAlarmCount="0" ShowAlarmLine="1"
+       VideoResolution="1600*900" MaxCoordinateCapability="4" LineCoordinatesNum="4"
+       LineCoordinates="[200,150],[1400,150],[1400,750],[200,750]," TrackEnable="0" .../>
+     <CrossBoundaryDetection Enable="0" DetectionAttr="0" DetectionSens="50" ShowAlarmCount="0" ShowAlarmLine="1"
+       VideoResolution="1600*900" MaxCoordinateCapability="2" LineCoordinatesNum="2"
+       LineCoordinates="[800,100],[800,800]," TrackEnable="0" .../>
+   </SmartConfig>
+
+   <!-- GET 800 / SET 820 (AlarmConfig — bảo toàn MotionDetectAlarm & EmailConfig) -->
+   <AlarmConfig>
+     <OFFLINE_MSG_PUSH Enable="0"/>
+     <IotDriveAway IotAlarmTime="60" IotAlarmLightEnable="0" IotAlarmSoundEnable="0"/>
+     <IotDefense DefenseSet="1"/>
+     <MotionDetectAlarm .../>
+     <EmailConfig .../>
+   </AlarmConfig>
+   ```
+
 ---
 
 ## 6. Khám Phá Mạng LAN Qua UDP `3001` (`discovery.go`)
@@ -253,6 +352,7 @@ Bốn cấu trúc gói tin dưới đây đã được bắt trực tiếp từ 
 
 ## 8. Tài Liệu Liên Quan
 
-- [SEETONG-CONFIG-API.md](SEETONG-CONFIG-API.md) — Tài liệu REST API, MCP tools, ánh xạ `camera_ivms_types.go`, khám phá mạng, đồng bộ Shinobi (`acodec="no"`) và hướng dẫn Web UI cho `vendor: "seetong"`.
+- [SEETONG-CONFIG-API.md](SEETONG-CONFIG-API.md) — Tài liệu REST API, MCP tools, ánh xạ `camera_ivms_types.go`, AI cục bộ (`SMD`, `Deterrence`, `AIConfig`), khám phá mạng, đồng bộ Shinobi (`acodec="no"`) và hướng dẫn Web UI cho `vendor: "seetong"`.
+- [EVENTS-NOTIFICATIONS.md](EVENTS-NOTIFICATIONS.md) — Ma trận thông báo thời gian thực 10 hãng, kiến trúc EventBus V2 (1GB RAM), ghép kênh đơn phiên Seetong `:8091`, HTTP API và công cụ MCP sự kiện.
 - [PROTOCOL-DAHUA.md](PROTOCOL-DAHUA.md) & [SMARTPSS-DVRIP-API.md](SMARTPSS-DVRIP-API.md) — Đặc tả & API cho Dahua / KBVision / Imou.
 - [PROTOCOL-HIKVISION.md](PROTOCOL-HIKVISION.md) & [EZVIZ-IVMS-CONFIG-API.md](EZVIZ-IVMS-CONFIG-API.md) — Đặc tả & API cho Hikvision / EZVIZ.

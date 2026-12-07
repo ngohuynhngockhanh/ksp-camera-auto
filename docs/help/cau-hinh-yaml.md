@@ -3,10 +3,10 @@ id: cau-hinh-yaml
 title: "Tệp cấu hình config.yaml"
 section: admin
 order: 10
-keywords: [config, cấu hình, config.yaml, yaml, cổng, port, đăng nhập, mật khẩu, password_hash, bcrypt, khóa, mã hóa, timeout, defaults, admin]
+keywords: [config, cấu hình, config.yaml, yaml, cổng, port, đăng nhập, mật khẩu, password_hash, bcrypt, khóa, mã hóa, timeout, defaults, admin, events, eventbus, telegram, webhook, mqtt]
 ui: ""
 covers: []
-related: [dong-lenh, dang-nhap, outbound-proxy, loi-thuong-gap]
+related: [dong-lenh, su-kien-canh-bao, dang-nhap, outbound-proxy, loi-thuong-gap]
 ---
 ## Mục đích
 
@@ -70,6 +70,8 @@ Các nhóm trường chính:
 | `defaults.new_password` | Mật khẩu mới mặc định khi đổi mật khẩu hàng loạt. |
 | `proxy.enabled` / `proxy.url` | Bật/tắt Outbound Proxy toàn cục (`http://`, `https://`, `socks5://`, `socks5h://`); mật khẩu được mã hóa AES-256-GCM khi lưu. Xem [Outbound Proxy](#help/outbound-proxy). |
 | `proxy.no_proxy` / `proxy.strict` | Danh sách CIDR/tên miền bỏ qua proxy toàn cục và chế độ fail-closed (mặc định `true`). |
+| `events.enabled` / `cooldown_seconds` / `capture_snapshots` | Bật/tắt EventBus V2 thu sự kiện 10 hãng, thời gian chống lặp (giây) và tự chụp ảnh lưu đệm LRU (tối đa `3 MB`). Xem [Sự kiện & Cảnh báo thời gian thực](#help/su-kien-canh-bao). |
+| `events.telegram_*` / `events.webhook_*` / `events.mqtt_*` | Cấu hình gửi cảnh báo Telegram Bot, Outbound HMAC Webhook, MQTT Broker và Hub Push; mọi token/secret/mật khẩu được mã hóa AES-256-GCM (`enc:`) khi lưu từ giao diện [Sự kiện](#events). |
 
 ## Lưu ý
 

@@ -76,6 +76,7 @@ import {
 } from './views/traffic.js';
 import { initHelpView, helpOnShow } from './views/help.js';
 import { initRedbidaView, redbidaOnShow } from './views/redbida/index.js';
+import { initEventsView, showEventsView, hideEventsView } from './views/events.js';
 
 const SIDEBAR_COLLAPSED_KEY = 'kspcam_sidebar_collapsed';
 
@@ -91,6 +92,7 @@ function syncSidebarCollapse(collapsed) {
 window.__kspCore = { store };
 window.__kspDashboard = { render: renderDashboard };
 window.__kspSystem = { show: renderSystemView };
+window.__kspEvents = { show: showEventsView, hide: hideEventsView };
 window.__kspHelp = { show: helpOnShow };
 window.__kspRedbida = { show: redbidaOnShow };
 window.helpOnShow = helpOnShow;
@@ -167,6 +169,11 @@ window.__kspOps = {
     init: initSystemView,
     show: renderSystemView,
   },
+  events: {
+    init: initEventsView,
+    show: showEventsView,
+    hide: hideEventsView,
+  },
 };
 window.renderSchedulerPanel = renderSchedulerPanel;
 window.openSchedulerModal = openSchedulerModal;
@@ -190,6 +197,7 @@ function flushPendingOps() {
   const isAdmin = (store.get('session.role') || window.__kspBootState?.role) === 'admin';
   if (isAdmin) {
     if (document.getElementById('view-system')?.classList.contains('active')) rendered.add('system');
+    if (document.getElementById('view-events')?.classList.contains('active')) rendered.add('events');
     if (document.getElementById('view-nvr')?.classList.contains('active')) rendered.add('nvr');
     const schedPanel = document.getElementById('camera-task-scheduler');
     if (document.getElementById('view-automation')?.classList.contains('active') && schedPanel && !schedPanel.hidden) {
@@ -202,12 +210,14 @@ function flushPendingOps() {
   if (rendered.has('traffic')) renderTrafficPanel();
   if (rendered.has('scheduler')) renderSchedulerPanel();
   if (rendered.has('system')) renderSystemView();
+  if (rendered.has('events')) showEventsView();
 }
 
 function boot() {
   initAppShell();
   initDashboardView();
   initSystemView();
+  initEventsView();
   initCameraListView();
   initCameraDetail();
   initBulkView();

@@ -3,16 +3,17 @@ id: giao-dien
 title: "Điều hướng giao diện & giao diện sáng/tối"
 section: start
 order: 30
-keywords: [giao diện, điều hướng, menu, thanh bên, sidebar, thanh dưới, bottom nav, drawer, giao diện sáng tối, dark mode, light mode, đổi giao diện, thông báo, toast, đăng xuất]
+keywords: [giao diện, điều hướng, menu, thanh bên, sidebar, thanh dưới, bottom nav, drawer, giao diện sáng tối, dark mode, light mode, đổi giao diện, thông báo, toast, đăng xuất, sự kiện]
 ui: ""
 covers: ["/api/config"]
-related: [tong-quan, dang-nhap]
+related: [tong-quan, su-kien-canh-bao, dang-nhap]
 ---
 ## Mục đích
 
-kspcam có các khu vực chính: **Tổng quan**, **Quét mạng**, **Camera**,
-**Xem lại**, **Nhập Shinobi** và **Trợ giúp**. Bài này giải thích cách di chuyển giữa các khu vực đó trên
-máy tính lẫn điện thoại, và cách đổi giao diện sáng/tối.
+kspcam có các khu vực chính: **Tổng quan**, **Kho camera**, **Sự kiện**,
+**Xem lại**, **Quét mạng**, **Đầu ghi NVR**, **Shinobi NVR**, **Nhập Shinobi**,
+**Tự động hóa**, **Hệ thống** và **Trợ giúp**. Bài này giải thích cách di chuyển
+giữa các khu vực đó trên máy tính lẫn điện thoại, và cách đổi giao diện sáng/tối.
 
 ## Cách dùng
 

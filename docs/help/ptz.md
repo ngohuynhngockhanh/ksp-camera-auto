@@ -87,9 +87,12 @@ Có khung **ảnh xem trước / Xem trực tiếp** ngay bên trái để canh 
    - Bật/tắt **Chế độ riêng tư (gập ống kính / `lens_mask`)** để cụp ống kính
      khi cần riêng tư và bật/tắt **Tự động bám theo (`target_track`)** để camera
      tự xoay theo chuyển động.
-4. **Trên camera PTZ Raysharp (`AutoHumanTrace`) & Uniview (`Auto-Tracking`)**:
+4. **Trên camera PTZ Raysharp (`AutoHumanTrace`), Uniview (`Auto-Tracking`) &
+   Seetong (`TR38Y51` `TrackEnable`)**:
    - Bật/tắt công tắc tự động bám theo người/đối tượng ngay trong thẻ tính năng
-     mở rộng ở tab **PTZ** (mẫu cố định không hỗ trợ sẽ tự ẩn).
+     mở rộng ở tab **PTZ** (trên Seetong `TR38Y51`, tùy chọn bám mục tiêu cũng
+     có thể chỉnh ngay trong thẻ **Vùng cấm & Vượt rào AI**; mẫu cố định không
+     hỗ trợ sẽ tự ẩn).
 
 ## Lưu ý
 

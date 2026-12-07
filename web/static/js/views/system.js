@@ -152,26 +152,34 @@ function renderEventsHTML(st, cfg, err) {
   store.set('system.eventsStatus', st);
   eventsConfigCache = cfg || {};
   const lastAt = st?.last_event_at && !String(st.last_event_at).startsWith('0001') ? formatDateTime(st.last_event_at) : '—';
-  const enabledVal = cfg?.Enabled ?? st?.enabled ?? false;
-  const mqttEnabled = cfg?.MQTTEnabled ?? st?.mqtt_enabled ?? false;
-  const mqttSnap = cfg?.MQTTIncludeSnapshot ?? st?.mqtt_include_snapshot ?? false;
-  const hubEnabled = cfg?.HubPushEnabled ?? st?.hub_push_enabled ?? false;
+  const enabledVal = cfg?.Enabled ?? cfg?.enabled ?? st?.enabled ?? false;
+  const mqttEnabled = cfg?.MQTTEnabled ?? cfg?.mqtt_enabled ?? st?.mqtt_enabled ?? false;
+  const mqttSnap = cfg?.MQTTIncludeSnapshot ?? cfg?.mqtt_include_snapshot ?? st?.mqtt_include_snapshot ?? false;
+  const hubEnabled = cfg?.HubPushEnabled ?? cfg?.hub_push_enabled ?? st?.hub_push_enabled ?? false;
+  const tgEnabled = !!(st?.telegram_enabled ?? cfg?.TelegramEnabled ?? cfg?.telegram_enabled);
+  const whEnabled = !!(st?.webhook_enabled ?? cfg?.WebhookEnabled ?? cfg?.webhook_enabled);
+  const collectors = Array.isArray(st?.collectors) ? st.collectors : [];
+  const connCols = collectors.filter(c => c.connected).length;
 
   return `<div class="card" data-testid="sys-events-panel">
     <div class="sys-panel-head">
-      <div><div class="card-title" style="margin:0;">Event Bus (AI &amp; Alarm Telemetry)</div>
-        <p class="card-sub" style="margin:4px 0 0;">Thu thập sự kiện AI từ camera/NVR, đẩy lên MQTT broker và đồng bộ về Hub.</p></div>
+      <div><div class="card-title" style="margin:0;">Event Bus V2 (AI &amp; Alarm Telemetry — 10 Hãng)</div>
+        <p class="card-sub" style="margin:4px 0 0;">Thu thập sự kiện thời gian thực từ mọi camera/NVR, đẩy lên SSE, MQTT, Hub, Telegram và Outbound Webhook.</p></div>
       <div class="sys-panel-actions">
         <span class="badge ${st?.enabled ? 'badge-ok' : 'badge-warn'}">${st?.enabled ? 'Bus Đang bật' : 'Bus Đang tắt'}</span>
+        <span class="badge ${connCols > 0 ? 'badge-ok' : ''}" data-testid="sys-events-collectors">Collectors: ${escapeHtml(String(connCols))}/${escapeHtml(String(collectors.length))}</span>
         <span class="badge ${st?.mqtt_connected ? 'badge-ok' : ''}">${st?.mqtt_connected ? 'MQTT Đã kết nối' : 'MQTT Ngắt kết nối'}</span>
+        <span class="badge ${tgEnabled ? 'badge-ok' : ''}" data-testid="sys-events-telegram">Telegram: ${tgEnabled ? 'BẬT' : 'Tắt'}</span>
+        <span class="badge ${whEnabled ? 'badge-ok' : ''}" data-testid="sys-events-webhook">Webhook: ${whEnabled ? 'BẬT' : 'Tắt'}</span>
         <button class="btn btn-secondary btn-sm" type="button" id="sys-events-poll-btn" data-testid="sys-events-poll">Quét sự kiện ngay</button>
+        <a class="btn btn-primary btn-sm" href="#events" data-testid="sys-events-open">Mở Trung tâm Sự kiện ↗</a>
       </div>
     </div>
     <div class="sys-ev-kpis">
       <div class="sys-ev-kpi"><div class="sys-ev-kpi-label">Tổng sự kiện</div><div class="sys-ev-kpi-val">${escapeHtml(String(st?.total_events ?? 0))}</div></div>
       <div class="sys-ev-kpi"><div class="sys-ev-kpi-label">MQTT đã đẩy</div><div class="sys-ev-kpi-val">${escapeHtml(String(st?.mqtt_published ?? 0))}</div></div>
-      <div class="sys-ev-kpi"><div class="sys-ev-kpi-label">Hub đã đẩy / Lưu giữ</div><div class="sys-ev-kpi-val">${escapeHtml(String(st?.hub_pushed ?? 0))} / ${escapeHtml(String(st?.retained_count ?? 0))}</div></div>
-      <div class="sys-ev-kpi"><div class="sys-ev-kpi-label">Sự kiện gần nhất</div><div class="sys-ev-kpi-val" style="font-size:0.82rem;">${escapeHtml(lastAt)}</div></div>
+      <div class="sys-ev-kpi"><div class="sys-ev-kpi-label">Hub / Telegram / Webhook</div><div class="sys-ev-kpi-val">${escapeHtml(String(st?.hub_pushed ?? 0))} / ${escapeHtml(String(st?.telegram_sent ?? 0))} / ${escapeHtml(String(st?.webhook_sent ?? 0))}</div></div>
+      <div class="sys-ev-kpi"><div class="sys-ev-kpi-label">Lưu giữ / Sự kiện gần nhất</div><div class="sys-ev-kpi-val" style="font-size:0.82rem;">${escapeHtml(String(st?.retained_count ?? 0))} · ${escapeHtml(lastAt)}</div></div>
     </div>
     <form id="sys-events-config-form" data-testid="sys-events-config-form">
       <div class="sys-form-toggles">
@@ -181,16 +189,16 @@ function renderEventsHTML(st, cfg, err) {
         <label class="checkbox-row compact"><input type="checkbox" id="ev-cfg-hub-enabled"${hubEnabled ? ' checked' : ''}> Bật đẩy lên Hub</label>
       </div>
       <div class="sys-form-grid">
-        <div class="field field-sm"><label for="ev-cfg-box-id">Box ID</label><input id="ev-cfg-box-id" value="${escapeHtml(cfg?.BoxID || st?.box_id || '')}"></div>
-        <div class="field field-sm"><label for="ev-cfg-poll-sec">Chu kỳ quét (giây)</label><input id="ev-cfg-poll-sec" type="number" min="1" max="300" value="${escapeHtml(String(cfg?.PollIntervalSeconds ?? st?.poll_interval_seconds ?? 2))}"></div>
-        <div class="field field-sm"><label for="ev-cfg-mqtt-host">MQTT Broker Host</label><input id="ev-cfg-mqtt-host" value="${escapeHtml(cfg?.MQTTBrokerHost || '127.0.0.1')}"></div>
-        <div class="field field-sm"><label for="ev-cfg-mqtt-port">MQTT Broker Port</label><input id="ev-cfg-mqtt-port" type="number" min="1" max="65535" value="${escapeHtml(String(cfg?.MQTTBrokerPort ?? 12369))}"></div>
-        <div class="field field-sm"><label for="ev-cfg-mqtt-topic">MQTT Topic Prefix</label><input id="ev-cfg-mqtt-topic" value="${escapeHtml(cfg?.MQTTTopicPrefix || st?.mqtt_topic_prefix || 'kspcam/events')}"></div>
-        <div class="field field-sm"><label for="ev-cfg-max-retained">Số sự kiện lưu tối đa</label><input id="ev-cfg-max-retained" type="number" min="10" max="5000" value="${escapeHtml(String(cfg?.MaxRetainedEvents ?? 200))}"></div>
-        <div class="field field-sm"><label for="ev-cfg-hub-url">Hub URL</label><input id="ev-cfg-hub-url" placeholder="https://hub.example/events" value="${escapeHtml(cfg?.HubURL || st?.hub_url || '')}"></div>
+        <div class="field field-sm"><label for="ev-cfg-box-id">Box ID</label><input id="ev-cfg-box-id" value="${escapeHtml(cfg?.BoxID || cfg?.box_id || st?.box_id || '')}"></div>
+        <div class="field field-sm"><label for="ev-cfg-poll-sec">Chu kỳ quét (giây)</label><input id="ev-cfg-poll-sec" type="number" min="1" max="300" value="${escapeHtml(String(cfg?.PollIntervalSeconds ?? cfg?.poll_interval_seconds ?? st?.poll_interval_seconds ?? 2))}"></div>
+        <div class="field field-sm"><label for="ev-cfg-mqtt-host">MQTT Broker Host</label><input id="ev-cfg-mqtt-host" value="${escapeHtml(cfg?.MQTTBrokerHost || cfg?.mqtt_broker_host || '127.0.0.1')}"></div>
+        <div class="field field-sm"><label for="ev-cfg-mqtt-port">MQTT Broker Port</label><input id="ev-cfg-mqtt-port" type="number" min="1" max="65535" value="${escapeHtml(String(cfg?.MQTTBrokerPort ?? cfg?.mqtt_broker_port ?? 12369))}"></div>
+        <div class="field field-sm"><label for="ev-cfg-mqtt-topic">MQTT Topic Prefix</label><input id="ev-cfg-mqtt-topic" value="${escapeHtml(cfg?.MQTTTopicPrefix || cfg?.mqtt_topic_prefix || st?.mqtt_topic_prefix || 'kspcam/events')}"></div>
+        <div class="field field-sm"><label for="ev-cfg-max-retained">Số sự kiện lưu tối đa</label><input id="ev-cfg-max-retained" type="number" min="10" max="5000" value="${escapeHtml(String(cfg?.MaxRetainedEvents ?? cfg?.max_retained_events ?? 200))}"></div>
+        <div class="field field-sm"><label for="ev-cfg-hub-url">Hub URL</label><input id="ev-cfg-hub-url" placeholder="https://hub.example/events" value="${escapeHtml(cfg?.HubURL || cfg?.hub_url || st?.hub_url || '')}"></div>
       </div>
       <div class="sys-form-footer">
-        <span class="muted" style="font-size:0.78rem;">Broker: <code>${escapeHtml(st?.mqtt_broker || '127.0.0.1:12369')}</code></span>
+        <span class="muted" style="font-size:0.78rem;">Broker: <code>${escapeHtml(st?.mqtt_broker || '127.0.0.1:12369')}</code> · Cấu hình Telegram &amp; Webhook chi tiết tại <a href="#events">tab Sự kiện</a>.</span>
         <button class="btn btn-primary btn-sm" type="submit" id="sys-events-save-btn" data-testid="sys-events-save">Lưu cấu hình Event Bus</button>
       </div>
     </form>
@@ -309,7 +317,16 @@ async function handleEventsConfigSubmit(form) {
     HubPushEnabled: !!form.querySelector('#ev-cfg-hub-enabled')?.checked,
     HubURL: (form.querySelector('#ev-cfg-hub-url')?.value || '').trim(),
     MaxRetainedEvents: parseInt(form.querySelector('#ev-cfg-max-retained')?.value, 10) || 200,
+    // Keep secret fields empty so backend preserves existing encrypted secrets.
+    MQTTPassword: '',
+    HubSecret: '',
+    TelegramBotToken: '',
+    WebhookSecret: '',
   };
+  delete payload.telegram_bot_token_set;
+  delete payload.webhook_secret_set;
+  delete payload.hub_secret_set;
+  delete payload.mqtt_password_set;
   try {
     await api.post('api/events/config', payload);
     showToast('Đã lưu cấu hình Event Bus.', 'ok');
