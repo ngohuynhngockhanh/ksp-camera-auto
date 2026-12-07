@@ -7,6 +7,7 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -45,12 +46,88 @@ func buildWSSEHeader(user, pass string) (string, error) {
 		xmlEscapeText(user), digestB64, nonceB64, created), nil
 }
 
+type onvifHTTPError struct {
+	Path       string
+	StatusCode int
+	Body       string
+	Subcode    string
+	Reason     string
+}
+
+func (e *onvifHTTPError) Error() string {
+	if e.Subcode != "" || e.Reason != "" {
+		return fmt.Sprintf("tvt onvif %s HTTP %d SOAP Fault (%s: %s)", e.Path, e.StatusCode, e.Subcode, e.Reason)
+	}
+	return fmt.Sprintf("tvt onvif %s HTTP %d: %s", e.Path, e.StatusCode, e.Body)
+}
+
+func isONVIFNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var he *onvifHTTPError
+	if errors.As(err, &he) {
+		return he.StatusCode == http.StatusNotFound
+	}
+	return false
+}
+
+func parseONVIFSOAPFault(data []byte) (subcode, reason string, isFault bool) {
+	if !bytes.Contains(data, []byte(":Fault")) && !bytes.Contains(data, []byte("<Fault")) {
+		return "", "", false
+	}
+	var env struct {
+		Body struct {
+			Fault *struct {
+				Code struct {
+					Value   string `xml:"Value"`
+					Subcode struct {
+						Value   string `xml:"Value"`
+						Subcode struct {
+							Value string `xml:"Value"`
+						} `xml:"Subcode"`
+					} `xml:"Subcode"`
+				} `xml:"Code"`
+				Reason struct {
+					Text []string `xml:"Text"`
+				} `xml:"Reason"`
+				FaultCode   string `xml:"faultcode"`
+				FaultString string `xml:"faultstring"`
+			} `xml:"Fault"`
+		} `xml:"Body"`
+	}
+	if err := xml.Unmarshal(data, &env); err != nil || env.Body.Fault == nil {
+		return "", "", false
+	}
+	f := env.Body.Fault
+	subcode = strings.TrimSpace(f.Code.Subcode.Subcode.Value)
+	if subcode == "" {
+		subcode = strings.TrimSpace(f.Code.Subcode.Value)
+	}
+	if subcode == "" {
+		subcode = strings.TrimSpace(f.Code.Value)
+	}
+	if subcode == "" {
+		subcode = strings.TrimSpace(f.FaultCode)
+	}
+	for _, t := range f.Reason.Text {
+		if s := strings.TrimSpace(t); s != "" {
+			reason = s
+			break
+		}
+	}
+	if reason == "" {
+		reason = strings.TrimSpace(f.FaultString)
+	}
+	return subcode, reason, true
+}
+
 func (c *Client) soapCall(ctx context.Context, path, bodyXML string) ([]byte, error) {
 	hdr, err := buildWSSEHeader(c.username, c.password)
 	if err != nil {
 		return nil, err
 	}
-	envelope := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tr2="http://www.onvif.org/ver20/media/wsdl" xmlns:trc="http://www.onvif.org/ver10/recording/wsdl" xmlns:tse="http://www.onvif.org/ver10/search/wsdl" xmlns:trp="http://www.onvif.org/ver10/replay/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema" xmlns:tns1="http://www.onvif.org/ver10/topics">%s<s:Body>%s</s:Body></s:Envelope>`,
+	envelope := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tr2="http://www.onvif.org/ver20/media/wsdl" xmlns:timg="http://www.onvif.org/ver20/imaging/wsdl" xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" xmlns:tmd="http://www.onvif.org/ver10/deviceIO/wsdl" xmlns:trc="http://www.onvif.org/ver10/recording/wsdl" xmlns:tse="http://www.onvif.org/ver10/search/wsdl" xmlns:trp="http://www.onvif.org/ver10/replay/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema" xmlns:tns1="http://www.onvif.org/ver10/topics">%s<s:Body>%s</s:Body></s:Envelope>`,
 		hdr, bodyXML)
 
 	u := fmt.Sprintf("%s/%s", c.baseURL, strings.TrimLeft(path, "/"))
@@ -74,10 +151,41 @@ func (c *Client) soapCall(ctx context.Context, path, bodyXML string) ([]byte, er
 	if bytes.Contains(data, []byte("NotAuthorized")) || bytes.Contains(data, []byte("FailedAuthentication")) {
 		return nil, fmt.Errorf("%w: onvif %s SOAP Fault", ErrAuthFailed, path)
 	}
+	if sub, reason, isFault := parseONVIFSOAPFault(data); isFault {
+		if strings.Contains(sub, "ActionNotSupported") || strings.Contains(sub, "OptionalActionNotImplemented") {
+			return nil, fmt.Errorf("%w: onvif %s (%s: %s)", ErrUnsupported, path, sub, reason)
+		}
+		return nil, &onvifHTTPError{
+			Path:       path,
+			StatusCode: resp.StatusCode,
+			Body:       strings.TrimSpace(string(data)),
+			Subcode:    sub,
+			Reason:     reason,
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("tvt onvif %s HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(data)))
+		return nil, &onvifHTTPError{
+			Path:       path,
+			StatusCode: resp.StatusCode,
+			Body:       strings.TrimSpace(string(data)),
+		}
 	}
 	return data, nil
+}
+
+func (c *Client) soapCallPaths(ctx context.Context, paths []string, bodyXML string) ([]byte, error) {
+	var lastErr error
+	for _, p := range paths {
+		data, err := c.soapCall(ctx, p, bodyXML)
+		if err == nil {
+			return data, nil
+		}
+		lastErr = err
+		if !isONVIFNotFoundErr(err) {
+			return nil, err
+		}
+	}
+	return nil, lastErr
 }
 
 func (c *Client) getDeviceInfoONVIF(ctx context.Context) (DeviceInfo, error) {
@@ -209,9 +317,16 @@ func normalizeONVIFAudio(enc string) string {
 // probeStreamsONVIF queries /onvif/Media2 GetVideoEncoderConfigurations (which
 // accurately distinguishes H265 vs H264 on TVT NVRs) and falls back to /onvif/Media1 GetProfiles.
 func (c *Client) probeStreamsONVIF(ctx context.Context) ([]StreamInfo, error) {
-	audioByCh := c.queryAudioCodecMapONVIF(ctx)
+	return c.probeStreamsONVIFWithNames(ctx, nil)
+}
 
-	if data2, err := c.soapCall(ctx, "/onvif/Media2", `<tr2:GetVideoEncoderConfigurations/>`); err == nil {
+func (c *Client) probeStreamsONVIFWithNames(ctx context.Context, osdNames map[int]string) ([]StreamInfo, error) {
+	audioByCh := c.queryAudioCodecMapONVIF(ctx)
+	if osdNames == nil {
+		osdNames = c.queryOSDNameMapONVIF(ctx)
+	}
+
+	if data2, err := c.soapCallPaths(ctx, onvifMedia2Paths, `<tr2:GetVideoEncoderConfigurations/>`); err == nil {
 		var env2 struct {
 			Body struct {
 				Resp struct {
@@ -250,6 +365,10 @@ func (c *Client) probeStreamsONVIF(ctx context.Context) ([]StreamInfo, error) {
 					mode = "CBR"
 				}
 				ac, aen := audioByCh[ch1], audioByCh[ch1] != ""
+				chName := osdNames[ch1]
+				if chName == "" {
+					chName = fmt.Sprintf("Channel %02d", ch1)
+				}
 				out = append(out, StreamInfo{
 					Channel:        ch1,
 					Stream:         st,
@@ -263,7 +382,7 @@ func (c *Client) probeStreamsONVIF(ctx context.Context) ([]StreamInfo, error) {
 					GOP:            cfg.GovLength,
 					BitRate:        cfg.RateControl.BitrateLimit,
 					BitRateControl: mode,
-					Name:           fmt.Sprintf("Channel %02d", ch1),
+					Name:           chName,
 				})
 			}
 			if len(out) > 0 {
@@ -279,7 +398,7 @@ func (c *Client) probeStreamsONVIF(ctx context.Context) ([]StreamInfo, error) {
 	}
 
 	// Fallback: ONVIF Media1 GetProfiles
-	data1, err := c.soapCall(ctx, "/onvif/Media1", `<trt:GetProfiles/>`)
+	data1, err := c.soapCallPaths(ctx, onvifMedia1Paths, `<trt:GetProfiles/>`)
 	if err != nil {
 		return nil, err
 	}
@@ -328,6 +447,10 @@ func (c *Client) probeStreamsONVIF(ctx context.Context) ([]StreamInfo, error) {
 			continue
 		}
 		ac := normalizeONVIFAudio(p.Audio.Encoding)
+		chName := osdNames[ch1]
+		if chName == "" {
+			chName = fmt.Sprintf("Channel %02d", ch1)
+		}
 		out = append(out, StreamInfo{
 			Channel:        ch1,
 			Stream:         st,
@@ -341,7 +464,7 @@ func (c *Client) probeStreamsONVIF(ctx context.Context) ([]StreamInfo, error) {
 			GOP:            p.Video.H264.GovLength,
 			BitRate:        p.Video.RateControl.BitrateLimit,
 			BitRateControl: "VBR",
-			Name:           fmt.Sprintf("Channel %02d", ch1),
+			Name:           chName,
 		})
 	}
 	if len(out) == 0 {
@@ -401,49 +524,90 @@ func (c *Client) getStreamInfoONVIF(ctx context.Context, channel0Based, stream i
 	return StreamInfo{}, fmt.Errorf("tvt onvif stream not found for channel=%d stream=%d", wantCh1, stream)
 }
 
-func (c *Client) snapshotONVIF(ctx context.Context, channel0Based, stream int) ([]byte, error) {
-	profToken := fmt.Sprintf("Profile_%d_%d", channel0Based+1, stream)
-	data, err := c.soapCall(ctx, "/onvif/Media1", fmt.Sprintf(`<trt:GetSnapshotUri><trt:ProfileToken>%s</trt:ProfileToken></trt:GetSnapshotUri>`, xmlEscapeText(profToken)))
-	if err != nil {
-		return nil, err
-	}
-	var env struct {
-		Body struct {
-			Resp struct {
-				MediaUri struct {
-					Uri string `xml:"Uri"`
-				} `xml:"MediaUri"`
-			} `xml:"GetSnapshotUriResponse"`
-		} `xml:"Body"`
-	}
-	if err := xml.Unmarshal(data, &env); err != nil || strings.TrimSpace(env.Body.Resp.MediaUri.Uri) == "" {
-		return nil, fmt.Errorf("tvt onvif GetSnapshotUri empty")
-	}
-	snapURL := strings.TrimSpace(env.Body.Resp.MediaUri.Uri)
-	if u, err := url.Parse(snapURL); err == nil {
-		u.Host = net.JoinHostPort(c.host, strconv.Itoa(c.port))
-		snapURL = u.String()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, snapURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.SetBasicAuth(c.username, c.password)
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	img, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil || len(img) < 200 || img[0] != 0xff || img[1] != 0xd8 {
-		return nil, fmt.Errorf("tvt onvif snapshot HTTP %d did not return JPEG", resp.StatusCode)
-	}
-	return img, nil
+func isValidJPEGBytes(b []byte) bool {
+	return len(b) > 200 && b[0] == 0xff && b[1] == 0xd8
 }
 
+// snapshotONVIF fetches a live JPEG snapshot for (0-based channel, stream) using
+// HTTP Digest (RFC 2617 MD5) and HTTP Basic authentication.
+//
+// Live-verified TVT off-by-one last-channel quirk (Ch16 on NVR-0816B2-16P,
+// Ch04 on NVR-0804B1-4P): TVT's ONVIF server omits the last channel from
+// Media1/Media2 profiles and returns ter:NoProfile on GetSnapshotUri, yet
+// GET http://<host>:<port>/onvif/snapshot?<ch0+1>_<stream> succeeds directly!
+func (c *Client) snapshotONVIF(ctx context.Context, channel0Based, stream int) ([]byte, error) {
+	ch1 := channel0Based + 1
+	if ch1 < 1 {
+		ch1 = 1
+	}
+	if stream < 0 {
+		stream = 0
+	}
+
+	var triedSnapURL string
+	var firstErr error
+	profToken := fmt.Sprintf("Profile_%d_%d", ch1, stream)
+	if data, err := c.soapCallPaths(ctx, onvifMedia1Paths,
+		fmt.Sprintf(`<trt:GetSnapshotUri><trt:ProfileToken>%s</trt:ProfileToken></trt:GetSnapshotUri>`, xmlEscapeText(profToken))); err == nil {
+		var env struct {
+			Body struct {
+				Resp struct {
+					MediaUri struct {
+						Uri string `xml:"Uri"`
+					} `xml:"MediaUri"`
+				} `xml:"GetSnapshotUriResponse"`
+			} `xml:"Body"`
+		}
+		if xml.Unmarshal(data, &env) == nil && strings.TrimSpace(env.Body.Resp.MediaUri.Uri) != "" {
+			snapURL := strings.TrimSpace(env.Body.Resp.MediaUri.Uri)
+			if u, perr := url.Parse(snapURL); perr == nil {
+				u.Host = net.JoinHostPort(c.host, strconv.Itoa(c.port))
+				snapURL = u.String()
+			}
+			triedSnapURL = snapURL
+			img, status, herr := c.httpGetDigestBasic(ctx, snapURL)
+			if herr == nil && isValidJPEGBytes(img) {
+				return img, nil
+			}
+			if herr != nil {
+				firstErr = herr
+			} else {
+				firstErr = fmt.Errorf("tvt onvif snapshot HTTP %d did not return JPEG", status)
+			}
+		} else {
+			firstErr = fmt.Errorf("tvt onvif GetSnapshotUri empty")
+		}
+	} else {
+		firstErr = err
+	}
+
+	// Direct TVT fallback: GET http://<host>:<port>/onvif/snapshot?<ch1>_<stream>
+	directURL := fmt.Sprintf("%s/onvif/snapshot?%d_%d", c.baseURL, ch1, stream)
+	if directURL != triedSnapURL {
+		img, status, err := c.httpGetDigestBasic(ctx, directURL)
+		if err == nil && isValidJPEGBytes(img) {
+			return img, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("tvt onvif snapshot ch=%d stream=%d fallback failed (%v); uri err: %v", ch1, stream, err, firstErr)
+		}
+		return nil, fmt.Errorf("tvt onvif snapshot ch=%d stream=%d fallback HTTP %d invalid JPEG (uri err: %v)", ch1, stream, status, firstErr)
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return nil, fmt.Errorf("tvt onvif snapshot ch=%d stream=%d failed", ch1, stream)
+}
+
+// getRemoteDevicesONVIF merges Recording.GetRecordings + Media2.GetOSDs +
+// Media2.GetVideoEncoderConfigurations/Media1.GetProfiles so EVERY channel 1..N
+// (including TVT's off-by-one last channel Ch16 / Ch04) is enumerated with its
+// real OSD channel name (e.g. "Table 15", "Table 2") rather than generic labels.
 func (c *Client) getRemoteDevicesONVIF(ctx context.Context) ([]dahua.RemoteChannel, error) {
 	seen := make(map[int]bool)
-	if data, err := c.soapCall(ctx, "/onvif/Recording", `<trc:GetRecordings/>`); err == nil {
+	osdNames := make(map[int]string)
+
+	if data, err := c.soapCallPaths(ctx, onvifRecordingPaths, `<trc:GetRecordings/>`); err == nil {
 		var env struct {
 			Body struct {
 				Resp struct {
@@ -463,13 +627,29 @@ func (c *Client) getRemoteDevicesONVIF(ctx context.Context) ([]dahua.RemoteChann
 			}
 		}
 	}
-	if streams, err := c.probeStreamsONVIF(ctx); err == nil {
+
+	if osds, err := c.GetOSDsONVIF(ctx); err == nil {
+		for _, osd := range osds {
+			if osd.Channel <= 0 {
+				continue
+			}
+			seen[osd.Channel] = true
+			if isPlainTextOSD(osd) && strings.TrimSpace(osd.PlainText) != "" {
+				if _, exists := osdNames[osd.Channel]; !exists {
+					osdNames[osd.Channel] = strings.TrimSpace(osd.PlainText)
+				}
+			}
+		}
+	}
+
+	if streams, err := c.probeStreamsONVIFWithNames(ctx, osdNames); err == nil {
 		for _, s := range streams {
 			if s.Stream == 0 && s.Channel > 0 {
 				seen[s.Channel] = true
 			}
 		}
 	}
+
 	if len(seen) == 0 {
 		return nil, fmt.Errorf("tvt onvif GetRemoteDevices found no channels")
 	}
@@ -481,9 +661,13 @@ func (c *Client) getRemoteDevicesONVIF(ctx context.Context) ([]dahua.RemoteChann
 
 	out := make([]dahua.RemoteChannel, 0, len(chList))
 	for _, ch1 := range chList {
+		name := osdNames[ch1]
+		if name == "" {
+			name = fmt.Sprintf("Channel %02d", ch1)
+		}
 		out = append(out, dahua.RemoteChannel{
 			Channel: ch1 - 1,
-			Name:    fmt.Sprintf("Channel %02d", ch1),
+			Name:    name,
 			Enable:  true,
 		})
 	}

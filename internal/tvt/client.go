@@ -50,11 +50,36 @@ const (
 )
 
 var (
-	ErrAuthFailed     = errors.New("tvt: authentication failed")
-	ErrAccountLocked  = errors.New("tvt: user account temporarily locked")
-	ErrSessionExpired = errors.New("tvt: session expired")
-	ErrUnsupported    = errors.New("tvt: operation unsupported")
+	ErrAuthFailed      = errors.New("tvt: authentication failed")
+	ErrAccountLocked   = errors.New("tvt: user account temporarily locked")
+	ErrAuthorityDenied = errors.New("tvt: authority denied")
+	ErrInvalidParam    = errors.New("tvt: invalid parameter")
+	ErrSessionTimeout  = errors.New("tvt: session timeout")
+	ErrSessionExpired  = ErrSessionTimeout
+	ErrUnsupported     = errors.New("tvt: operation unsupported")
 )
+
+// mapNVMSError maps NVMS-9000 numeric errorCode values to typed sentinel errors.
+func mapNVMSError(action, code string) error {
+	c := strings.TrimSpace(code)
+	switch c {
+	case "536870953":
+		return fmt.Errorf("tvt %s: %w (code %s)", action, ErrAuthorityDenied, c)
+	case "536870943", "536871004":
+		return fmt.Errorf("tvt %s: %w (code %s)", action, ErrInvalidParam, c)
+	case "536870947", "536870948":
+		return fmt.Errorf("tvt %s: %w (code %s)", action, ErrAuthFailed, c)
+	case "536870951":
+		return fmt.Errorf("tvt %s: %w (code %s)", action, ErrAccountLocked, c)
+	case "536871011":
+		return fmt.Errorf("tvt %s: %w (code %s)", action, ErrSessionTimeout, c)
+	default:
+		if c == "" {
+			return fmt.Errorf("tvt %s failed", action)
+		}
+		return fmt.Errorf("tvt %s failed (errorCode=%s)", action, c)
+	}
+}
 
 var chIDParamRe = regexp.MustCompile(`(?i)(?:^|[/?&])chid=(\d+)`)
 
@@ -113,9 +138,13 @@ type Client struct {
 	onvifOnly   bool
 	sessionID   string
 	token       string
+	nonce       string
 	sessionKey  string
 	securityVer string
 	nvrLoc      *time.Location
+	chIDCache   map[int]string
+	idToCh0     map[string]int
+	chIDLoaded  bool
 }
 
 // New constructs a TVT Client. No network I/O is performed until the first method call.
@@ -257,6 +286,86 @@ func DecryptECBZeroPad(b64Cipher, keyStr string) string {
 	return string(bytes.TrimRight(out, "\x00"))
 }
 
+// EncryptECBZeroPad encrypts plain using pure-Go AES-ECB with trailing zero
+// padding and returns Base64-encoded ciphertext (used for NVMS-9000 IPC
+// passwords in createDevList / editDev).
+func EncryptECBZeroPad(plain string, key []byte) string {
+	if plain == "" || (len(key) != 16 && len(key) != 24 && len(key) != 32) {
+		return ""
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return ""
+	}
+	raw := []byte(plain)
+	if rem := len(raw) % aes.BlockSize; rem != 0 {
+		raw = append(raw, make([]byte, aes.BlockSize-rem)...)
+	}
+	out := make([]byte, len(raw))
+	for off := 0; off < len(raw); off += aes.BlockSize {
+		block.Encrypt(out[off:off+aes.BlockSize], raw[off:off+aes.BlockSize])
+	}
+	return base64.StdEncoding.EncodeToString(out)
+}
+
+// PasswordMD5Base64 encodes a password for NVMS-9000 /editUserPassword as
+// base64(hex_lower(MD5(pw))).
+func PasswordMD5Base64(pw string) string {
+	m := md5.Sum([]byte(pw))
+	md5Hex := hex.EncodeToString(m[:])
+	return base64.StdEncoding.EncodeToString([]byte(md5Hex))
+}
+
+// IsXMLAuthed reports whether the client currently holds an authenticated
+// NVMS-9000 HTTP XML session.
+func (c *Client) IsXMLAuthed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.xmlAuthed
+}
+
+// IsONVIFOnly reports whether the client fell back to ONVIF-only access
+// (for example, an ONVIF/RTSP media account such as "rtsp").
+func (c *Client) IsONVIFOnly() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.onvifOnly
+}
+
+// AuthBlockXML builds the NVMS-9000 high-privilege <auth> block required by
+// formatDisk, restoreDefaults, editDiskMode, createUser, and editDevDefaultPwd:
+// <auth><userName>...</userName><password>SHA512(MD5(pw)+"#"+nonce)</password></auth>.
+func (c *Client) AuthBlockXML() string {
+	c.mu.Lock()
+	user := c.username
+	pass := c.password
+	nonce := c.nonce
+	c.mu.Unlock()
+	shaPw, _ := ComputePasswordDigest(pass, nonce)
+	return fmt.Sprintf(`<auth><userName>%s</userName><password>%s</password></auth>`,
+		xmlEscapeText(user), shaPw)
+}
+
+// encryptIPCField encrypts a write-only credential for createDevList / editDev
+// using the negotiated AES sessionKey when valid, returning the encoded value
+// and securityVer attribute.
+func (c *Client) encryptIPCField(plain string) (encoded, secVer string) {
+	if plain == "" {
+		return "", ""
+	}
+	c.mu.Lock()
+	sk := c.sessionKey
+	sv := c.securityVer
+	c.mu.Unlock()
+	if len(sk) == 16 || len(sk) == 24 || len(sk) == 32 {
+		if sv == "" {
+			sv = "1"
+		}
+		return EncryptECBZeroPad(plain, []byte(sk)), sv
+	}
+	return base64.StdEncoding.EncodeToString([]byte(plain)), ""
+}
+
 // ProbePreLogin checks whether baseURL is a TVT NVMS-9000 HTTP endpoint via POST /reqLogin.
 func ProbePreLogin(ctx context.Context, baseURL string, timeout time.Duration) (*PreLoginInfo, error) {
 	if timeout <= 0 {
@@ -379,14 +488,15 @@ func (c *Client) loginXML(ctx context.Context) error {
 		return fmt.Errorf("tvt doLogin parse: %w", err)
 	}
 	if !strings.EqualFold(r2.Status, "success") {
-		switch strings.TrimSpace(r2.ErrorCode) {
-		case "536870951":
-			return fmt.Errorf("%w (code %s)", ErrAccountLocked, r2.ErrorCode)
-		case "536870947", "536870948":
-			return fmt.Errorf("%w (code %s)", ErrAuthFailed, r2.ErrorCode)
-		default:
-			return fmt.Errorf("%w: status=%s errorCode=%s", ErrAuthFailed, r2.Status, r2.ErrorCode)
+		code := strings.TrimSpace(r2.ErrorCode)
+		if code == "" {
+			return fmt.Errorf("%w: status=%s", ErrAuthFailed, r2.Status)
 		}
+		err := mapNVMSError("doLogin", code)
+		if !errors.Is(err, ErrAccountLocked) && !errors.Is(err, ErrAuthFailed) && !errors.Is(err, ErrAuthorityDenied) {
+			return fmt.Errorf("%w: %v", ErrAuthFailed, err)
+		}
+		return err
 	}
 
 	c.mu.Lock()
@@ -395,6 +505,7 @@ func (c *Client) loginXML(ctx context.Context) error {
 	c.onvifOnly = false
 	c.sessionID = sid
 	c.token = tok
+	c.nonce = nonce
 	c.sessionKey = DecryptECBZeroPad(r2.Content.SessionKey, md5Pw)
 	c.securityVer = strings.TrimSpace(r2.Content.SecurityVer)
 	c.mu.Unlock()
@@ -409,8 +520,15 @@ func (c *Client) Close() error {
 	tok := c.token
 	c.authed = false
 	c.xmlAuthed = false
+	c.onvifOnly = false
 	c.sessionID = ""
 	c.token = ""
+	c.nonce = ""
+	c.sessionKey = ""
+	c.securityVer = ""
+	c.chIDCache = nil
+	c.idToCh0 = nil
+	c.chIDLoaded = false
 	c.mu.Unlock()
 
 	if !xmlAuthed || sid == "" {
@@ -450,21 +568,32 @@ func (c *Client) rawXMLPost(ctx context.Context, action, xmlBody, sessionID stri
 
 // CallXML executes an authenticated NVMS-9000 XML action, re-authenticating once on 536871011 (session timeout).
 func (c *Client) CallXML(ctx context.Context, action, innerXML string) ([]byte, error) {
+	return c.callXMLBuilder(ctx, action, func() string { return innerXML })
+}
+
+// callXMLBuilder executes an authenticated NVMS-9000 XML action where the inner
+// payload is built lazily (so high-privilege <auth> blocks recompute their
+// nonce-salted digest cleanly if session timeout 536871011 triggers a relogin).
+func (c *Client) callXMLBuilder(ctx context.Context, action string, buildInner func() string) ([]byte, error) {
 	if err := c.ensureAuth(ctx); err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
 	if !c.xmlAuthed {
 		c.mu.Unlock()
-		return nil, fmt.Errorf("%w: account %q has ONVIF/RTSP access only", ErrUnsupported, c.username)
+		return nil, fmt.Errorf("%w: account %q has ONVIF/RTSP access only", ErrAuthorityDenied, c.username)
 	}
 	sid := c.sessionID
 	tok := c.token
 	c.mu.Unlock()
 
 	buildBody := func(t string) string {
+		inner := ""
+		if buildInner != nil {
+			inner = buildInner()
+		}
 		return fmt.Sprintf(`%s<request version="1.0" systemType="NVMS-9000" clientType="WEB"><token>%s</token>%s</request>`,
-			xmlHeader, xmlEscapeText(t), innerXML)
+			xmlHeader, xmlEscapeText(t), inner)
 	}
 	respBytes, err := c.rawXMLPost(ctx, action, buildBody(tok), sid)
 	if err != nil {
@@ -489,6 +618,217 @@ func (c *Client) CallXML(ctx context.Context, action, innerXML string) ([]byte, 
 		return c.rawXMLPost(ctx, action, buildBody(tok), sid)
 	}
 	return respBytes, nil
+}
+
+// InvalidateChannelIDCache clears the cached 0-based channel -> opaque NVMS
+// channel ID mapping (called after adding/removing NVR channels).
+func (c *Client) InvalidateChannelIDCache() {
+	c.mu.Lock()
+	c.chIDCache = nil
+	c.idToCh0 = nil
+	c.chIDLoaded = false
+	c.mu.Unlock()
+}
+
+// cacheChannelIDMapping records one 0-based channel -> opaque NVMS string ID mapping.
+func (c *Client) cacheChannelIDMapping(ch0 int, id string) {
+	id = strings.TrimSpace(id)
+	if ch0 < 0 || id == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.chIDCache == nil {
+		c.chIDCache = make(map[int]string)
+	}
+	if c.idToCh0 == nil {
+		c.idToCh0 = make(map[string]int)
+	}
+	c.chIDCache[ch0] = id
+	c.idToCh0[id] = ch0
+	c.mu.Unlock()
+}
+
+// ChannelID resolves a 0-based channel index to its opaque NVMS-9000 string ID
+// (e.g. "{GUID-...}" or "1"), lazily populating the cache via queryDevList /
+// queryNodeList and falling back to strconv.Itoa(ch0+1) when numeric or absent.
+func (c *Client) ChannelID(ctx context.Context, ch0 int) string {
+	if ch0 < 0 {
+		ch0 = 0
+	}
+	c.mu.Lock()
+	if id, ok := c.chIDCache[ch0]; ok && id != "" {
+		c.mu.Unlock()
+		return id
+	}
+	loaded := c.chIDLoaded
+	c.mu.Unlock()
+
+	if !loaded {
+		c.loadChannelIDCache(ctx)
+		c.mu.Lock()
+		if id, ok := c.chIDCache[ch0]; ok && id != "" {
+			c.mu.Unlock()
+			return id
+		}
+		c.mu.Unlock()
+	}
+	return strconv.Itoa(ch0 + 1)
+}
+
+// resolveChannelNumFromID converts an opaque NVMS channel ID (GUID or numeric)
+// plus optional explicit 1-based index into a 1-based channel number.
+func (c *Client) resolveChannelNumFromID(ctx context.Context, id string, explicitIdx, fallbackPos int) int {
+	id = strings.TrimSpace(id)
+	if explicitIdx > 0 {
+		if id != "" {
+			c.cacheChannelIDMapping(explicitIdx-1, id)
+		}
+		return explicitIdx
+	}
+	if id != "" {
+		if n, err := strconv.Atoi(id); err == nil && n > 0 {
+			c.cacheChannelIDMapping(n-1, id)
+			return n
+		}
+		c.mu.Lock()
+		ch0, ok := c.idToCh0[id]
+		loaded := c.chIDLoaded
+		c.mu.Unlock()
+		if ok {
+			return ch0 + 1
+		}
+		if !loaded {
+			c.loadChannelIDCache(ctx)
+			c.mu.Lock()
+			ch0, ok = c.idToCh0[id]
+			c.mu.Unlock()
+			if ok {
+				return ch0 + 1
+			}
+		}
+	}
+	ch1 := fallbackPos + 1
+	if ch1 <= 0 {
+		ch1 = 1
+	}
+	if id != "" {
+		c.cacheChannelIDMapping(ch1-1, id)
+	}
+	return ch1
+}
+
+// loadChannelIDCache populates c.chIDCache from queryDevList (falling back to
+// queryNodeList) sorted by chlIndex / chlNum / index.
+func (c *Client) loadChannelIDCache(ctx context.Context) {
+	if err := c.ensureAuth(ctx); err != nil {
+		return
+	}
+	if !c.IsXMLAuthed() {
+		c.mu.Lock()
+		c.chIDLoaded = true
+		c.mu.Unlock()
+		return
+	}
+
+	type rawChItem struct {
+		ID       string `xml:"id,attr"`
+		ChlIndex *int   `xml:"chlIndex"`
+		ChlNum   *int   `xml:"chlNum"`
+		Index    *int   `xml:"index"`
+	}
+	parseItems := func(data []byte) []rawChItem {
+		var env struct {
+			Status  string `xml:"status"`
+			Content struct {
+				Items []rawChItem `xml:"item"`
+			} `xml:"content"`
+		}
+		if xml.Unmarshal(data, &env) != nil || !strings.EqualFold(env.Status, "success") {
+			return nil
+		}
+		return env.Content.Items
+	}
+
+	var items []rawChItem
+	if data, err := c.CallXML(ctx, "queryDevList", `<requireField><name/><chlIndex/><chlNum/><index/></requireField>`); err == nil {
+		items = parseItems(data)
+	}
+	if len(items) == 0 {
+		if data, err := c.CallXML(ctx, "queryNodeList", `<requireField><name/><chlIndex/><chlNum/><index/></requireField>`); err == nil {
+			items = parseItems(data)
+		}
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.chIDLoaded = true
+	if len(items) == 0 {
+		return
+	}
+	if c.chIDCache == nil {
+		c.chIDCache = make(map[int]string, len(items))
+	}
+	if c.idToCh0 == nil {
+		c.idToCh0 = make(map[string]int, len(items))
+	}
+	// Detect if any explicit <index> is 0-based.
+	indexIsZeroBased := false
+	for _, it := range items {
+		if it.Index != nil && *it.Index == 0 {
+			indexIsZeroBased = true
+			break
+		}
+	}
+	explicitCh0 := func(it rawChItem) (int, bool) {
+		if it.ChlIndex != nil && *it.ChlIndex > 0 {
+			return *it.ChlIndex - 1, true
+		}
+		if it.ChlNum != nil && *it.ChlNum > 0 {
+			return *it.ChlNum - 1, true
+		}
+		if it.Index != nil && *it.Index >= 0 {
+			if indexIsZeroBased {
+				return *it.Index, true
+			}
+			if *it.Index > 0 {
+				return *it.Index - 1, true
+			}
+		}
+		if n, err := strconv.Atoi(strings.TrimSpace(it.ID)); err == nil && n > 0 {
+			return n - 1, true
+		}
+		return 0, false
+	}
+	// Assign explicit indices first, then sequential slots for remaining opaque IDs.
+	used := make(map[int]bool, len(items))
+	for _, it := range items {
+		id := strings.TrimSpace(it.ID)
+		if id == "" {
+			continue
+		}
+		if ch0, ok := explicitCh0(it); ok {
+			c.chIDCache[ch0] = id
+			c.idToCh0[id] = ch0
+			used[ch0] = true
+		}
+	}
+	nextCh0 := 0
+	for _, it := range items {
+		id := strings.TrimSpace(it.ID)
+		if id == "" {
+			continue
+		}
+		if _, ok := explicitCh0(it); ok {
+			continue
+		}
+		for used[nextCh0] {
+			nextCh0++
+		}
+		c.chIDCache[nextCh0] = id
+		c.idToCh0[id] = nextCh0
+		used[nextCh0] = true
+		nextCh0++
+	}
 }
 
 // GetSerialNumber returns the NVR/camera hardware serial number.
@@ -710,4 +1050,9 @@ func xmlEscapeText(s string) string {
 	var b bytes.Buffer
 	_ = xml.EscapeText(&b, []byte(s))
 	return b.String()
+}
+
+// xmlEscapeCDATA safely escapes any embedded "]]>" inside CDATA content.
+func xmlEscapeCDATA(s string) string {
+	return strings.ReplaceAll(s, "]]>", "]]]]><![CDATA[>")
 }
