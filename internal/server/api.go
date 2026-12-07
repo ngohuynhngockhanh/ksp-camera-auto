@@ -28,8 +28,8 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/dahua"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/importer"
-	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mediaexport"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
@@ -1960,6 +1960,7 @@ type wifiSetReq struct {
 	SSID           string `json:"ssid"`
 	Password       string `json:"password"`
 	Encryption     string `json:"encryption"`
+	Disable        bool   `json:"disable,omitempty"`
 	TimeoutSeconds int    `json:"timeoutSeconds"`
 }
 
@@ -1967,6 +1968,26 @@ func (s *Server) handleWiFiSet(w http.ResponseWriter, r *http.Request) {
 	var req wifiSetReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if req.Disable {
+		cam, ctx, cancel, ok := s.openDeviceCamera(w, r, req.ID, req.TimeoutSeconds)
+		if !ok {
+			return
+		}
+		defer cancel()
+		defer cam.Close()
+
+		wd, ok := cam.(camera.WiFiDisabler)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, notDahuaErr)
+			return
+		}
+		if err := wd.DisableWiFi(ctx); err != nil {
+			writeCameraErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": "Đã gửi lệnh tắt Wi-Fi (CloseWiFi)."})
 		return
 	}
 	if req.Interface == "" || req.SSID == "" {
@@ -2039,9 +2060,24 @@ func writeCameraErr(w http.ResponseWriter, err error) {
 	writeErr(w, http.StatusBadGateway, err.Error())
 }
 
-// handlePTZ handles POST /api/ptz: issue one PTZ start/stop command for a
-// Dahua camera. The UI's PTZ pad posts {start:true} on button press and
-// {start:false} on release (same code), so pan/tilt runs while held.
+func isPTZPresetCode(code string) bool {
+	base := strings.TrimSpace(code)
+	if idx := strings.IndexByte(base, ':'); idx >= 0 {
+		base = strings.TrimSpace(base[:idx])
+	}
+	switch base {
+	case "GotoPreset", "SetPreset", "ClearPreset":
+		return true
+	default:
+		return false
+	}
+}
+
+// handlePTZ handles POST /api/ptz: issue one PTZ start/stop or preset command.
+// The UI's PTZ pad posts {start:true} on button press and {start:false} on
+// release (same code), so pan/tilt runs while held. Preset commands
+// (GotoPreset/SetPreset/ClearPreset) also accept an optional "preset": 1..32
+// field and default start=true when omitted.
 func (s *Server) handlePTZ(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2052,12 +2088,34 @@ func (s *Server) handlePTZ(w http.ResponseWriter, r *http.Request) {
 		Channel        int    `json:"channel"`
 		Code           string `json:"code"`
 		Speed          int    `json:"speed"`
-		Start          bool   `json:"start"`
+		Preset         int    `json:"preset,omitempty"`
+		Start          *bool  `json:"start,omitempty"`
 		TimeoutSeconds int    `json:"timeoutSeconds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
+	}
+	if req.Preset < 0 {
+		writeErr(w, http.StatusBadRequest, "preset must be >= 1")
+		return
+	}
+	speed := req.Speed
+	start := false
+	if req.Start != nil {
+		start = *req.Start
+	}
+	if isPTZPresetCode(req.Code) {
+		if req.Preset > 0 {
+			if req.Preset > 32 {
+				writeErr(w, http.StatusBadRequest, "preset must be between 1 and 32")
+				return
+			}
+			speed = req.Preset
+		}
+		if req.Start == nil {
+			start = true
+		}
 	}
 	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, req.ID, req.TimeoutSeconds)
 	if !ok {
@@ -2071,7 +2129,7 @@ func (s *Server) handlePTZ(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, notDahuaErr)
 		return
 	}
-	if err := ptz.PTZMove(ctx, req.Channel, req.Code, req.Speed, req.Start); err != nil {
+	if err := ptz.PTZMove(ctx, req.Channel, req.Code, speed, start); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -2242,6 +2300,34 @@ func (s *Server) handleStorageFormat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type deviceTimeResponse struct {
+	dahua.TimeConfig
+	TimezoneIndex *int                     `json:"timezoneIndex,omitempty"`
+	DSTEnabled    *bool                    `json:"dstEnabled,omitempty"`
+	DSTBiasMin    *int                     `json:"dstBiasMin,omitempty"`
+	BeginPoint    *camera.DSTTimePointInfo `json:"beginPoint,omitempty"`
+	EndPoint      *camera.DSTTimePointInfo `json:"endPoint,omitempty"`
+}
+
+func populateDeviceTimeZoneDST(ctx context.Context, cam camera.Camera, resp *deviceTimeResponse) {
+	zm, ok := cam.(camera.ZoneDSTManager)
+	if !ok {
+		return
+	}
+	z, err := zm.GetZoneAndDST(ctx)
+	if err != nil {
+		return
+	}
+	tzIdx := z.TimezoneIndex
+	dstEn := z.DSTEnabled
+	dstBias := z.DSTBiasMin
+	resp.TimezoneIndex = &tzIdx
+	resp.DSTEnabled = &dstEn
+	resp.DSTBiasMin = &dstBias
+	resp.BeginPoint = z.BeginPoint
+	resp.EndPoint = z.EndPoint
+}
+
 func (s *Server) handleDeviceTime(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -2262,17 +2348,37 @@ func (s *Server) handleDeviceTime(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, cfg)
+		resp := deviceTimeResponse{TimeConfig: cfg}
+		populateDeviceTimeZoneDST(ctx, cam, &resp)
+		writeJSON(w, http.StatusOK, resp)
 	case http.MethodPost:
+		rawBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "read body: "+err.Error())
+			return
+		}
 		var req struct {
 			ID             string `json:"id"`
 			TimeoutSeconds int    `json:"timeoutSeconds"`
 			dahua.TimeConfig
+			camera.ZoneAndDSTUpdate
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.Unmarshal(rawBody, &req); err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 			return
 		}
+		var rawFields map[string]json.RawMessage
+		_ = json.Unmarshal(rawBody, &rawFields)
+		hasZoneDST := req.TimezoneIndex != nil || req.DSTEnabled != nil || req.DSTBiasMin != nil ||
+			req.BeginPoint != nil || req.EndPoint != nil
+		hasTimeFields := false
+		for _, k := range []string{"currentTime", "ntpEnable", "ntpAddress", "ntpPort", "updatePeriod", "timeZone", "timeZoneDesc"} {
+			if _, present := rawFields[k]; present {
+				hasTimeFields = true
+				break
+			}
+		}
+
 		cam, ctx, cancel, ok := s.openDeviceCamera(w, r, req.ID, req.TimeoutSeconds)
 		if !ok {
 			return
@@ -2284,16 +2390,31 @@ func (s *Server) handleDeviceTime(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, notDahuaErr)
 			return
 		}
-		if err := tc.SetTimeConfig(ctx, req.TimeConfig); err != nil {
-			writeErr(w, http.StatusBadGateway, err.Error())
-			return
+		if hasTimeFields || !hasZoneDST {
+			if err := tc.SetTimeConfig(ctx, req.TimeConfig); err != nil {
+				writeErr(w, http.StatusBadGateway, err.Error())
+				return
+			}
+		}
+		if hasZoneDST {
+			zm, ok := cam.(camera.ZoneDSTManager)
+			if !ok {
+				writeErr(w, http.StatusBadRequest, notDahuaErr)
+				return
+			}
+			if _, err := zm.SetZoneAndDST(ctx, req.ZoneAndDSTUpdate); err != nil {
+				writeIVMSCameraErr(w, err)
+				return
+			}
 		}
 		cfg, err := tc.GetTimeConfig(ctx)
 		if err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 			return
 		}
-		writeJSON(w, http.StatusOK, cfg)
+		resp := deviceTimeResponse{TimeConfig: cfg}
+		populateDeviceTimeZoneDST(ctx, cam, &resp)
+		writeJSON(w, http.StatusOK, resp)
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}

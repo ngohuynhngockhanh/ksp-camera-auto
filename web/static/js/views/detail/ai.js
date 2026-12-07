@@ -1,9 +1,11 @@
 /**
- * Camera Detail — Raysharp AI & Sự kiện tab (#ce-panel-ai):
- * Capabilities table, rule editor with range sensitivity slider, Alarm Linkage
- * editor (GET/POST api/ai/linkage), Event Push webhook setup (POST api/ai/event-push),
- * live SSE event feed (api.openEventSource('api/events/stream') + api/events/list
- * backfill, closed on detail close), and Raysharp Raw RPC console.
+ * Camera Detail — AI & Sự kiện tab (#ce-panel-ai):
+ * - Raysharp / Dahua: Preserves existing Raysharp AI workspace 100% (capabilities
+ *   table, rule editor, Alarm Linkage, Event Push webhook, live SSE event feed,
+ *   and Raysharp Raw RPC console).
+ * - Hikvision / EZVIZ (Port 8000): Motion Detection (22×18 interactive drag grid,
+ *   sensitivity 0–5, full-screen toggle, 24/7 schedule, 5 alarm linkages via
+ *   GET/POST api/motion) + 5-event System Exceptions table (GET/POST api/exceptions).
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
@@ -14,9 +16,36 @@ const $ = id => document.getElementById(id);
 const DEFAULT_LINKAGE_KEYS = ['record', 'buzzer', 'email', 'push'];
 const MAX_FEED_ITEMS = 50;
 
+const MOTION_ROWS = 18;
+const MOTION_COLS = 22;
+const MOTION_TOTAL_CELLS = MOTION_ROWS * MOTION_COLS;
+
+const EXCEPTION_LABELS = {
+  diskFull: 'Ổ đầy',
+  diskError: 'Lỗi thẻ / ổ cứng',
+  nicBroken: 'Mất mạng',
+  ipConflict: 'Trùng IP',
+  illAccess: 'Đăng nhập sai',
+};
+const EXCEPTION_ORDER = ['diskFull', 'diskError', 'nicBroken', 'ipConflict', 'illAccess'];
+
 let ctx = null;
 let eventStream = null;
 let liveEvents = [];
+let hikMotionState = null;
+let hikExceptionsState = null;
+let cleanupMotionDrag = null;
+
+function isHikvision() {
+  const v = (ctx?.cam?.()?.vendor || '').toLowerCase();
+  return v === 'hikvision' || v === 'ezviz';
+}
+
+function clampInt(v, min, max, fallback = min) {
+  const n = parseInt(v, 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
 
 function setMsg(text, cls) {
   const el = $('ce-ai-msg');
@@ -25,16 +54,462 @@ function setMsg(text, cls) {
   el.className = 'msg' + (cls ? ' ' + cls : '');
 }
 
+function setScopedMsg(id, text, cls) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'msg' + (cls ? ' ' + cls : '');
+}
+
+function detachMotionDrag() {
+  if (cleanupMotionDrag) {
+    cleanupMotionDrag();
+    cleanupMotionDrag = null;
+  }
+}
+
 export function close() {
   if (eventStream) { eventStream.close(); eventStream = null; }
+  detachMotionDrag();
 }
 
 export function reset() {
   close();
   liveEvents = [];
+  hikMotionState = null;
+  hikExceptionsState = null;
   setMsg('');
   if ($('ce-ai-body')) $('ce-ai-body').innerHTML = '';
 }
+
+/* ---------- Hikvision / EZVIZ Motion Detection & Exception Linkages ---------- */
+
+function normalizeMotionGrid(rawGrid, fullScreen) {
+  const hasGrid = Array.isArray(rawGrid) && rawGrid.length > 0;
+  const grid = [];
+  for (let r = 0; r < MOTION_ROWS; r++) {
+    const row = [];
+    const srcRow = hasGrid && Array.isArray(rawGrid[r]) ? rawGrid[r] : null;
+    for (let c = 0; c < MOTION_COLS; c++) {
+      row.push(hasGrid ? !!(srcRow && srcRow[c]) : !!fullScreen);
+    }
+    grid.push(row);
+  }
+  return grid;
+}
+
+function countActiveCells(grid) {
+  let n = 0;
+  for (let r = 0; r < MOTION_ROWS; r++) {
+    for (let c = 0; c < MOTION_COLS; c++) {
+      if (grid[r]?.[c]) n++;
+    }
+  }
+  return n;
+}
+
+function renderHikMotion(tile, data) {
+  const host = $('hik-motion-host');
+  if (!host) return;
+  detachMotionDrag();
+
+  const grid = normalizeMotionGrid(data?.grid, !!data?.fullScreen);
+  const cellCount = countActiveCells(grid);
+  hikMotionState = {
+    enabled: !!data?.enabled,
+    sensitivity: clampInt(data?.sensitivity, 0, 5, 3),
+    fullScreen: !!data?.fullScreen || cellCount === MOTION_TOTAL_CELLS,
+    grid,
+    recordTrigger: !!data?.recordTrigger,
+    notifyCenter: !!data?.notifyCenter,
+    audibleWarning: !!data?.audibleWarning,
+    monitorWarning: !!data?.monitorWarning,
+    emailWarning: !!data?.emailWarning,
+    schedule24x7: data?.schedule24x7 !== undefined ? !!data.schedule24x7 : true,
+  };
+
+  const cellsHtml = [];
+  for (let r = 0; r < MOTION_ROWS; r++) {
+    for (let c = 0; c < MOTION_COLS; c++) {
+      const on = grid[r][c];
+      cellsHtml.push(
+        `<div class="motion-cell${on ? ' is-active' : ''}" data-r="${r}" data-c="${c}" role="gridcell" aria-selected="${on ? 'true' : 'false'}"></div>`,
+      );
+    }
+  }
+
+  host.innerHTML = `
+    <section class="pf-group" data-testid="hik-motion-section">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">1. Phát hiện chuyển động (Motion Detection — K${tile.channel + 1})</h4>
+        <span class="badge ${hikMotionState.enabled ? 'ok' : ''}" id="hik-md-status-badge">${hikMotionState.enabled ? 'Đang BẬT' : 'Đang TẮT'}</span>
+      </header>
+      <div class="pf-group-body">
+        <div class="pf-row">
+          <label class="pf-toggle-row" for="hik-md-enabled">
+            <input type="checkbox" id="hik-md-enabled" data-testid="hik-md-enabled" ${hikMotionState.enabled ? 'checked' : ''}>
+            <span class="pf-toggle-label">Bật phát hiện chuyển động</span>
+          </label>
+        </div>
+        <div class="pf-row">
+          <label class="pf-toggle-row" for="hik-md-sched247">
+            <input type="checkbox" id="hik-md-sched247" data-testid="hik-md-sched247" ${hikMotionState.schedule24x7 ? 'checked' : ''}>
+            <span class="pf-toggle-label">Lịch kích hoạt 24/7 (cả tuần)</span>
+          </label>
+        </div>
+        <div class="field field-sm pf-row pf-row-wide">
+          <label for="hik-md-sens">Độ nhạy chuyển động (0–5)</label>
+          <div class="range-row">
+            <input type="range" id="hik-md-sens" data-testid="hik-md-sens" min="0" max="5" step="1" value="${hikMotionState.sensitivity}">
+            <output class="pf-range-out" id="hik-md-sens-out" for="hik-md-sens">${hikMotionState.sensitivity}</output>
+          </div>
+          <span class="muted" style="font-size:0.75rem">0 = Thấp nhất · 3 = Trung bình · 5 = Nhạy nhất</span>
+        </div>
+
+        <div class="pf-row pf-row-wide">
+          <div class="ai-section-head" style="margin-bottom:6px">
+            <span style="font-size:0.84rem;font-weight:600">Vùng phát hiện (Lưới 22×18 — nhấn/kéo để vẽ vùng)</span>
+            <span class="badge info" id="hik-md-cell-count">${cellCount} / ${MOTION_TOTAL_CELLS} ô</span>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
+            <button type="button" class="btn btn-sm btn-secondary${hikMotionState.fullScreen ? ' is-active' : ''}" id="hik-md-fullscreen" data-testid="hik-md-fullscreen" aria-pressed="${hikMotionState.fullScreen ? 'true' : 'false'}">Toàn màn hình</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="hik-md-select-all" data-testid="hik-md-select-all">Chọn hết</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="hik-md-clear-all" data-testid="hik-md-clear-all">Xóa hết</button>
+          </div>
+          <div class="motion-grid-wrap">
+            <div class="motion-grid" id="hik-md-grid" data-testid="hik-md-grid" role="grid" aria-label="Lưới phát hiện chuyển động 22x18">
+              ${cellsHtml.join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="pf-row pf-row-wide">
+          <div style="font-size:0.84rem;font-weight:600;margin-bottom:6px">Liên kết hành động khi có chuyển động</div>
+          <div class="ai-linkage-grid">
+            <label class="pf-toggle-row" for="hik-md-record">
+              <input type="checkbox" id="hik-md-record" data-testid="hik-md-record" ${hikMotionState.recordTrigger ? 'checked' : ''}>
+              <span class="pf-toggle-label">Ghi thẻ nhớ</span>
+            </label>
+            <label class="pf-toggle-row" for="hik-md-notify">
+              <input type="checkbox" id="hik-md-notify" data-testid="hik-md-notify" ${hikMotionState.notifyCenter ? 'checked' : ''}>
+              <span class="pf-toggle-label">Đẩy trung tâm / App</span>
+            </label>
+            <label class="pf-toggle-row" for="hik-md-audible">
+              <input type="checkbox" id="hik-md-audible" data-testid="hik-md-audible" ${hikMotionState.audibleWarning ? 'checked' : ''}>
+              <span class="pf-toggle-label">Còi / Tiếng bíp</span>
+            </label>
+            <label class="pf-toggle-row" for="hik-md-monitor">
+              <input type="checkbox" id="hik-md-monitor" data-testid="hik-md-monitor" ${hikMotionState.monitorWarning ? 'checked' : ''}>
+              <span class="pf-toggle-label">Cảnh báo màn hình</span>
+            </label>
+            <label class="pf-toggle-row" for="hik-md-email">
+              <input type="checkbox" id="hik-md-email" data-testid="hik-md-email" ${hikMotionState.emailWarning ? 'checked' : ''}>
+              <span class="pf-toggle-label">Gửi Email</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="pf-row pf-row-wide">
+          <div class="msg" id="hik-md-msg"></div>
+          <div class="row" style="margin-top:8px">
+            <button type="button" class="btn btn-primary" id="hik-md-save" data-testid="detail-save-motion">Lưu phát hiện chuyển động</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+
+  const gridEl = $('hik-md-grid');
+  const countEl = $('hik-md-cell-count');
+  const fsBtn = $('hik-md-fullscreen');
+
+  const syncGridCounters = () => {
+    const cnt = countActiveCells(hikMotionState.grid);
+    hikMotionState.fullScreen = cnt === MOTION_TOTAL_CELLS;
+    if (countEl) countEl.textContent = `${cnt} / ${MOTION_TOTAL_CELLS} ô`;
+    if (fsBtn) {
+      fsBtn.classList.toggle('is-active', hikMotionState.fullScreen);
+      fsBtn.setAttribute('aria-pressed', hikMotionState.fullScreen ? 'true' : 'false');
+    }
+  };
+
+  const applyCell = (cellEl, value) => {
+    if (!cellEl || !cellEl.classList.contains('motion-cell')) return;
+    const r = parseInt(cellEl.dataset.r, 10);
+    const c = parseInt(cellEl.dataset.c, 10);
+    if (!Number.isFinite(r) || !Number.isFinite(c) || !hikMotionState.grid[r]) return;
+    if (hikMotionState.grid[r][c] === value) return;
+    hikMotionState.grid[r][c] = value;
+    cellEl.classList.toggle('is-active', value);
+    cellEl.setAttribute('aria-selected', value ? 'true' : 'false');
+    syncGridCounters();
+  };
+
+  const setAllCells = value => {
+    for (let r = 0; r < MOTION_ROWS; r++) {
+      for (let c = 0; c < MOTION_COLS; c++) {
+        hikMotionState.grid[r][c] = value;
+      }
+    }
+    gridEl?.querySelectorAll('.motion-cell').forEach(cell => {
+      cell.classList.toggle('is-active', value);
+      cell.setAttribute('aria-selected', value ? 'true' : 'false');
+    });
+    syncGridCounters();
+  };
+
+  let dragging = false;
+  let paintVal = true;
+
+  const onPointerDown = ev => {
+    const cell = ev.target.closest('.motion-cell');
+    if (!cell || !gridEl?.contains(cell)) return;
+    ev.preventDefault();
+    const r = parseInt(cell.dataset.r, 10);
+    const c = parseInt(cell.dataset.c, 10);
+    paintVal = !hikMotionState.grid[r]?.[c];
+    dragging = true;
+    applyCell(cell, paintVal);
+  };
+
+  const onPointerMove = ev => {
+    if (!dragging) return;
+    const hit = document.elementFromPoint(ev.clientX, ev.clientY);
+    const cell = hit && hit.closest ? hit.closest('.motion-cell') : null;
+    if (cell && gridEl?.contains(cell)) {
+      applyCell(cell, paintVal);
+    }
+  };
+
+  const stopDrag = () => { dragging = false; };
+
+  gridEl?.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', stopDrag);
+  window.addEventListener('pointercancel', stopDrag);
+  cleanupMotionDrag = () => {
+    gridEl?.removeEventListener('pointerdown', onPointerDown);
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', stopDrag);
+    window.removeEventListener('pointercancel', stopDrag);
+  };
+
+  $('hik-md-enabled')?.addEventListener('change', ev => {
+    const on = ev.currentTarget.checked;
+    const badge = $('hik-md-status-badge');
+    if (badge) {
+      badge.textContent = on ? 'Đang BẬT' : 'Đang TẮT';
+      badge.className = 'badge' + (on ? ' ok' : '');
+    }
+  });
+
+  $('hik-md-sens')?.addEventListener('input', ev => {
+    const out = $('hik-md-sens-out');
+    if (out) out.textContent = ev.currentTarget.value;
+  });
+
+  $('hik-md-fullscreen')?.addEventListener('click', () => setAllCells(true));
+  $('hik-md-select-all')?.addEventListener('click', () => setAllCells(true));
+  $('hik-md-clear-all')?.addEventListener('click', () => setAllCells(false));
+
+  $('hik-md-save')?.addEventListener('click', () => onSaveHikMotion(tile));
+}
+
+async function onSaveHikMotion(tile) {
+  if (!ctx || ctx.tile !== tile || !hikMotionState) return;
+  const btn = $('hik-md-save');
+  const cellCount = countActiveCells(hikMotionState.grid);
+  const fullScreen = cellCount === MOTION_TOTAL_CELLS;
+
+  const body = {
+    id: tile.camId,
+    channel: tile.channel,
+    enabled: !!$('hik-md-enabled')?.checked,
+    sensitivity: clampInt($('hik-md-sens')?.value, 0, 5, 3),
+    fullScreen,
+    grid: hikMotionState.grid.map(row => row.map(Boolean)),
+    recordTrigger: !!$('hik-md-record')?.checked,
+    notifyCenter: !!$('hik-md-notify')?.checked,
+    audibleWarning: !!$('hik-md-audible')?.checked,
+    monitorWarning: !!$('hik-md-monitor')?.checked,
+    emailWarning: !!$('hik-md-email')?.checked,
+    schedule24x7: !!$('hik-md-sched247')?.checked,
+    timeoutSeconds: store.timeoutSec(),
+  };
+
+  setBusy(btn, true, 'Đang lưu...');
+  setScopedMsg('hik-md-msg', '');
+  try {
+    const res = await api.post('api/motion', body);
+    if (!ctx || ctx.tile !== tile) return;
+    if (res && res.motion) {
+      renderHikMotion(tile, res.motion);
+    }
+    setScopedMsg('hik-md-msg', `Đã lưu cấu hình phát hiện chuyển động (${body.enabled ? 'BẬT' : 'TẮT'}, độ nhạy ${body.sensitivity}, ${cellCount} ô).`, 'ok');
+    showToast('Đã lưu phát hiện chuyển động.', 'ok');
+  } catch (e) {
+    if (!ctx || ctx.tile !== tile) return;
+    setScopedMsg('hik-md-msg', 'Lỗi lưu chuyển động: ' + e.message, 'err');
+    showToast('Lỗi lưu chuyển động: ' + e.message, 'err');
+  } finally {
+    if (btn && btn.isConnected) setBusy(btn, false);
+  }
+}
+
+function normalizeExceptionItems(rawItems) {
+  const byKey = new Map();
+  if (Array.isArray(rawItems)) {
+    for (const item of rawItems) {
+      if (item && item.key) byKey.set(item.key, item);
+    }
+  }
+  const orderedKeys = [...EXCEPTION_ORDER];
+  for (const k of byKey.keys()) {
+    if (!orderedKeys.includes(k)) orderedKeys.push(k);
+  }
+  return orderedKeys.map(key => {
+    const src = byKey.get(key) || {};
+    return {
+      key,
+      label: EXCEPTION_LABELS[key] || src.label || key,
+      rawLabel: src.label || EXCEPTION_LABELS[key] || key,
+      monitorWarning: !!src.monitorWarning,
+      audibleWarning: !!src.audibleWarning,
+      notifyCenter: !!src.notifyCenter,
+      alarmOut: !!src.alarmOut,
+      email: !!src.email,
+    };
+  });
+}
+
+function renderHikExceptions(tile, data) {
+  const host = $('hik-exceptions-host');
+  if (!host) return;
+
+  hikExceptionsState = normalizeExceptionItems(data?.items);
+
+  const rowsHtml = hikExceptionsState.map((item, idx) => `
+    <tr data-exc-key="${escapeHtml(item.key)}">
+      <td><strong>${escapeHtml(item.label)}</strong></td>
+      <td style="text-align:center"><input type="checkbox" class="exc-cb" data-exc-idx="${idx}" data-exc-field="audibleWarning" aria-label="${escapeHtml(item.label)} — Âm báo" ${item.audibleWarning ? 'checked' : ''}></td>
+      <td style="text-align:center"><input type="checkbox" class="exc-cb" data-exc-idx="${idx}" data-exc-field="notifyCenter" aria-label="${escapeHtml(item.label)} — Đẩy trung tâm" ${item.notifyCenter ? 'checked' : ''}></td>
+      <td style="text-align:center"><input type="checkbox" class="exc-cb" data-exc-idx="${idx}" data-exc-field="monitorWarning" aria-label="${escapeHtml(item.label)} — Màn hình" ${item.monitorWarning ? 'checked' : ''}></td>
+      <td style="text-align:center"><input type="checkbox" class="exc-cb" data-exc-idx="${idx}" data-exc-field="email" aria-label="${escapeHtml(item.label)} — Email" ${item.email ? 'checked' : ''}></td>
+    </tr>
+  `).join('');
+
+  host.innerHTML = `
+    <section class="pf-group section-gap" data-testid="hik-exceptions-section">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">2. Cảnh báo Ngoại lệ hệ thống (Exceptions)</h4>
+        <span class="pf-group-badge">5 sự kiện</span>
+      </header>
+      <div class="pf-group-body">
+        <div class="pf-row pf-row-wide">
+          <p class="muted" style="margin-bottom:8px;font-size:0.8rem">Chọn hành động cảnh báo khi thiết bị gặp sự cố lưu trữ, mạng hoặc đăng nhập trái phép.</p>
+          <div class="table-wrap">
+            <table class="mini-table exceptions-table">
+              <thead>
+                <tr>
+                  <th>Sự kiện ngoại lệ</th>
+                  <th style="text-align:center">Âm báo</th>
+                  <th style="text-align:center">Đẩy trung tâm</th>
+                  <th style="text-align:center">Màn hình</th>
+                  <th style="text-align:center">Email</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+        <div class="pf-row pf-row-wide">
+          <div class="msg" id="hik-exc-msg"></div>
+          <div class="row" style="margin-top:8px">
+            <button type="button" class="btn btn-primary" id="hik-exc-save" data-testid="detail-save-exceptions">Lưu cảnh báo ngoại lệ</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+
+  $('hik-exc-save')?.addEventListener('click', () => onSaveHikExceptions(tile));
+}
+
+async function onSaveHikExceptions(tile) {
+  if (!ctx || ctx.tile !== tile || !hikExceptionsState) return;
+  const host = $('hik-exceptions-host');
+  const btn = $('hik-exc-save');
+
+  const items = hikExceptionsState.map(it => ({
+    key: it.key,
+    label: it.rawLabel,
+    monitorWarning: it.monitorWarning,
+    audibleWarning: it.audibleWarning,
+    notifyCenter: it.notifyCenter,
+    alarmOut: it.alarmOut,
+    email: it.email,
+  }));
+
+  host?.querySelectorAll('.exc-cb').forEach(cb => {
+    const idx = parseInt(cb.dataset.excIdx, 10);
+    const field = cb.dataset.excField;
+    if (items[idx] && field in items[idx]) {
+      items[idx][field] = cb.checked;
+    }
+  });
+
+  setBusy(btn, true, 'Đang lưu...');
+  setScopedMsg('hik-exc-msg', '');
+  try {
+    const res = await api.post('api/exceptions', {
+      id: tile.camId,
+      items,
+      timeoutSeconds: store.timeoutSec(),
+    });
+    if (!ctx || ctx.tile !== tile) return;
+    if (res && res.exceptions) {
+      renderHikExceptions(tile, res.exceptions);
+    }
+    setScopedMsg('hik-exc-msg', 'Đã lưu cấu hình cảnh báo ngoại lệ.', 'ok');
+    showToast('Đã lưu cảnh báo ngoại lệ.', 'ok');
+  } catch (e) {
+    if (!ctx || ctx.tile !== tile) return;
+    setScopedMsg('hik-exc-msg', 'Lỗi lưu cảnh báo ngoại lệ: ' + e.message, 'err');
+    showToast('Lỗi lưu cảnh báo ngoại lệ: ' + e.message, 'err');
+  } finally {
+    if (btn && btn.isConnected) setBusy(btn, false);
+  }
+}
+
+async function loadHikEvents(tile) {
+  const body = $('ce-ai-body');
+  if (!tile || !body) return;
+  const timeoutSeconds = store.timeoutSec();
+
+  const [motionRes, excRes] = await Promise.allSettled([
+    api.get('api/motion', { id: tile.camId, channel: tile.channel, timeoutSeconds }),
+    api.get('api/exceptions', { id: tile.camId, timeoutSeconds }),
+  ]);
+  if (!ctx || ctx.tile !== tile) return;
+
+  body.innerHTML = '<div id="hik-motion-host"></div><div id="hik-exceptions-host"></div>';
+
+  if (motionRes.status === 'fulfilled' && motionRes.value && typeof motionRes.value === 'object') {
+    renderHikMotion(tile, motionRes.value);
+  } else {
+    const reason = motionRes.status === 'rejected' ? motionRes.reason?.message : 'không có dữ liệu';
+    $('hik-motion-host').innerHTML = `<p class="msg warn">Không đọc được cấu hình phát hiện chuyển động: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
+  }
+
+  if (excRes.status === 'fulfilled' && excRes.value && typeof excRes.value === 'object') {
+    renderHikExceptions(tile, excRes.value);
+  } else {
+    const reason = excRes.status === 'rejected' ? excRes.reason?.message : 'không có dữ liệu';
+    $('hik-exceptions-host').innerHTML = `<p class="msg warn section-gap">Không đọc được cấu hình cảnh báo ngoại lệ: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
+  }
+}
+
+/* ---------- Raysharp / Dahua AI & Live SSE Workspace (Preserved 100%) ---------- */
 
 function renderEventRows(events) {
   const tbody = $('ce-ai-events-tbody');
@@ -239,9 +714,16 @@ export async function load(tile) {
   const body = $('ce-ai-body');
   if (!tile || !body) return;
   close();
+  hikMotionState = null;
+  hikExceptionsState = null;
   body.innerHTML = '<span class="spinner"></span>';
   setMsg('');
   try {
+    if (isHikvision()) {
+      await loadHikEvents(tile);
+      return;
+    }
+
     const [capRes, evRes] = await Promise.all([
       api.get('api/ai/capabilities', { id: tile.camId }),
       api.get('api/events/list', { device_id: tile.camId, limit: 20 }),

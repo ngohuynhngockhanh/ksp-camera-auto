@@ -42,23 +42,23 @@ const sessionCookie = "kspcam_session"
 
 // Server is the HTTP server and its dependencies.
 type Server struct {
-	cfg         config.Config
-	inv         *config.Inventory
-	shinobi     *shinobi.Client
-	mcp         *mcp.Server
-	mux         *http.ServeMux
-	static      fs.FS
-	session     *sessionStore
-	limiter     *loginLimiter
-	snaps       *snapCache
-	dlKey       []byte // HMAC key for short-lived tokenized playback/download links (QR)
-	nvrWatch    *nvrWatchdog
-	antiA       *antiAGuardian
-	redbida     *redbida.Service
-	traffic     *traffic.Manager
-	events      *eventbus.Bus
-	uploadsDir  string
-	uploadsStop chan struct{}
+	cfg                       config.Config
+	inv                       *config.Inventory
+	shinobi                   *shinobi.Client
+	mcp                       *mcp.Server
+	mux                       *http.ServeMux
+	static                    fs.FS
+	session                   *sessionStore
+	limiter                   *loginLimiter
+	snaps                     *snapCache
+	dlKey                     []byte // HMAC key for short-lived tokenized playback/download links (QR)
+	nvrWatch                  *nvrWatchdog
+	antiA                     *antiAGuardian
+	redbida                   *redbida.Service
+	traffic                   *traffic.Manager
+	events                    *eventbus.Bus
+	uploadsDir                string
+	uploadsStop               chan struct{}
 	bridge                    *nvrBridge
 	bridgeStream              *bridgeStreamHub
 	bridgeChannelProbeTimeout time.Duration
@@ -306,6 +306,8 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/scheduler/jobs/toggle", api(s.handleSchedulerJobToggle))
 	s.mux.Handle("/api/scheduler/jobs/run", api(s.handleSchedulerJobRun))
 	s.mux.Handle("/api/scheduler/history", api(s.handleSchedulerHistory))
+	s.registerIVMSABRoutes(s.mux)
+	s.registerIVMSDRoutes(s.mux)
 	s.mux.HandleFunc("/logo.png", s.handleLogoFile)
 	s.mux.Handle("/api/upload-logo", api(s.handleUploadLogo))
 	s.mux.HandleFunc("/uploads/", s.handleUploads)
@@ -366,6 +368,9 @@ func viewerAllowed(path, method string) bool {
 	case "/api/redbida/catalog", "/api/redbida/time-status":
 		return method == http.MethodGet
 	case "/api/events/status", "/api/events/list", "/api/events/stream":
+		return method == http.MethodGet
+	case "/api/record-schedule", "/api/audio", "/api/osd-config", "/api/privacy-mask", "/api/motion",
+		"/api/exceptions", "/api/ezviz-cloud", "/api/network-advanced", "/api/security", "/api/capabilities":
 		return method == http.MethodGet
 	case "/api/playback-token":
 		return true

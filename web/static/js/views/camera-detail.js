@@ -13,13 +13,14 @@ import { createLivePreview, supportsLive } from '../components/live-preview.js';
 import * as osd from './detail/osd.js';
 import * as picture from './detail/picture.js';
 import * as media from './detail/media.js';
+import * as audio from './detail/audio.js';
 import * as network from './detail/network.js';
 import * as ptz from './detail/ptz.js';
 import * as ai from './detail/ai.js';
 import * as maint from './detail/maint.js';
 
 export const DETAIL_TABS = ['osd', 'picture', 'video', 'audio', 'network', 'ptz', 'ai', 'maint'];
-const PER_CHANNEL_TABS = ['picture', 'video', 'audio', 'ai'];
+const PER_CHANNEL_TABS = ['picture', 'video', 'audio', 'ptz', 'ai'];
 const bridge = () => window.__kspCamerasBridge || {};
 const $ = id => document.getElementById(id);
 
@@ -38,8 +39,9 @@ export const ctx = {
 const LOADERS = {
   picture: t => picture.load(t),
   video: t => media.loadVideo(t),
-  audio: t => media.loadAudio(t),
+  audio: t => audio.load(t),
   network: () => network.load(ctx.cam()),
+  ptz: t => ptz.load?.(t),
   ai: t => ai.load(t),
   maint: () => maint.load(ctx.cam()),
 };
@@ -136,17 +138,20 @@ function toggleFullscreen() {
 // applyCapabilities disables tabs the vendor can't serve — and says why.
 function applyCapabilities(cam) {
   const isFull = cam.vendor === 'dahua' || cam.vendor === 'raysharp';
-  const supportsPicture = isFull || cam.vendor === 'hikvision';
-  const supportsPTZ = isFull || cam.vendor === 'xiongmai' || cam.vendor === 'hikvision';
-  const supportsMaint = isFull || cam.vendor === 'xiongmai' || cam.vendor === 'hikvision';
-  const fullOnly = `Chỉ Dahua/KBVision và Raysharp hỗ trợ — camera này là ${cam.vendor}.`;
-  const picOnly = `Chỉ Dahua/KBVision, Hikvision/EZVIZ và Raysharp hỗ trợ — camera này là ${cam.vendor}.`;
+  const isHik = cam.vendor === 'hikvision';
+  const supportsPicture = isFull || isHik;
+  const supportsPTZ = isFull || cam.vendor === 'xiongmai' || isHik;
+  const supportsAudio = isFull || isHik;
+  const supportsAI = cam.vendor === 'raysharp' || isHik;
+  const supportsMaint = isFull || cam.vendor === 'xiongmai' || isHik;
+  const picAudioOnly = `Chỉ Dahua/KBVision, Hikvision/EZVIZ và Raysharp hỗ trợ — camera này là ${cam.vendor}.`;
   const ptzMaintOnly = `Chỉ Dahua/KBVision, Hikvision/EZVIZ (cổng 8000), Raysharp và Xiongmai hỗ trợ — camera này là ${cam.vendor}.`;
+  const aiOnly = `Chỉ Raysharp AI và Hikvision/EZVIZ (Chuyển động & Cảnh báo) hỗ trợ — camera này là ${cam.vendor}.`;
   const caps = {
-    picture: [supportsPicture, picOnly],
+    picture: [supportsPicture, picAudioOnly],
     ptz: [supportsPTZ, ptzMaintOnly],
-    audio: [isFull, fullOnly],
-    ai: [cam.vendor === 'raysharp', `Chỉ thiết bị Raysharp AI hỗ trợ tab AI & Sự kiện — camera này là ${cam.vendor}.`],
+    audio: [supportsAudio, picAudioOnly],
+    ai: [supportsAI, aiOnly],
     maint: [supportsMaint, ptzMaintOnly],
     video: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mã hoá cho ${cam.vendor}.`],
     network: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mạng cho ${cam.vendor}.`],
@@ -158,6 +163,10 @@ function applyCapabilities(cam) {
     btn.title = ok ? '' : why;
     btn.classList.toggle('tab-unavailable', !ok);
   });
+  const aiBtn = $('ce-tab-btn-ai');
+  if (aiBtn) {
+    aiBtn.textContent = isHik ? '🔔 Chuyển động & Cảnh báo' : '🧠 AI & Sự kiện';
+  }
   const start = $('cd-live-start');
   const liveOk = supportsLive(cam.vendor);
   start.disabled = !liveOk;
@@ -197,7 +206,9 @@ function resetTabs() {
   osd.reset();
   picture.reset();
   media.reset();
+  audio.reset();
   network.reset();
+  ptz.reset?.();
   ai.reset();
   maint.reset();
 }
@@ -240,6 +251,8 @@ export function closeCameraDetail() {
   revokePreview();
   ctx.tile = null;
   loaded.clear();
+  audio.reset();
+  ptz.reset?.();
   network.reset();
   exitPseudoFullscreen();
 }
@@ -250,6 +263,8 @@ function onChannelChange(ev) {
   PER_CHANNEL_TABS.forEach(t => loaded.delete(t));
   picture.reset();
   media.reset();
+  audio.reset();
+  ptz.reset?.();
   ai.reset();
   const wasLive = live.running();
   live.stop();
@@ -305,6 +320,7 @@ export function initCameraDetail() {
   osd.init(ctx);
   picture.init(ctx);
   media.init(ctx);
+  audio.init(ctx);
   network.init(ctx);
   ptz.init(ctx);
   ai.init(ctx);

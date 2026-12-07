@@ -399,6 +399,482 @@
     font-size: 0.76rem;
   }
 
+  /* ========================================================================
+     iVMS-4200 EZVIZ / Hikvision Controls (Dark Cockpit & Light Themes)
+     ======================================================================== */
+
+  .ivms-warn-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: var(--radius);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    border-left: 3px solid var(--warning);
+    background: var(--warning-bg);
+    color: var(--warning);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+  }
+
+  .ivms-card-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+
+  /* Recording Live Status Bar & Pulsing Badge */
+  .rec-live-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-subtle);
+  }
+
+  .rec-live-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: var(--radius-pill);
+    font-size: 0.76rem;
+    font-weight: 700;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .rec-live-badge.is-recording {
+    background: var(--success-bg);
+    color: var(--success);
+    border-color: rgba(52, 211, 153, 0.38);
+  }
+
+  .rec-live-badge.is-idle {
+    background: var(--surface-2);
+    color: var(--muted);
+    border-color: var(--border);
+  }
+
+  .rec-live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+    flex: 0 0 auto;
+  }
+
+  .rec-live-badge.is-recording .rec-live-dot {
+    animation: ivms-rec-pulse 1.6s ease-in-out infinite;
+  }
+
+  @keyframes ivms-rec-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.8); }
+  }
+
+  .rec-metric-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-2);
+    font-size: 0.75rem;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* Recording Mode 3-Way Segmented Selector */
+  .rec-mode-group {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .rec-mode-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 2px;
+    min-height: 52px;
+    padding: 8px 11px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background var(--transition), border-color var(--transition), color var(--transition);
+  }
+
+  .rec-mode-btn strong {
+    font-size: 0.84rem;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+
+  .rec-mode-btn small {
+    font-size: 0.72rem;
+    color: var(--muted);
+    line-height: 1.25;
+  }
+
+  .rec-mode-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--surface-hover);
+  }
+
+  .rec-mode-btn.is-active {
+    background: var(--glass-bg-accent);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .rec-mode-btn.is-active strong {
+    color: var(--accent);
+  }
+
+  .rec-mode-btn[data-rec-mode="off"].is-active {
+    background: var(--danger-bg);
+    border-color: var(--danger);
+    color: var(--danger);
+  }
+
+  .rec-mode-btn[data-rec-mode="off"].is-active strong {
+    color: var(--danger);
+  }
+
+  /* Disk Quota visual split bar */
+  .rec-quota-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .rec-quota-bar {
+    display: flex;
+    height: 8px;
+    width: 100%;
+    border-radius: var(--radius-pill);
+    overflow: hidden;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+
+  .rec-quota-pic {
+    background: var(--warning);
+    transition: width 160ms ease;
+  }
+
+  .rec-quota-rec {
+    background: var(--accent);
+    transition: width 160ms ease;
+  }
+
+  /* Quick Storage R/W vs R/O Toggle */
+  .sd-attr-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+
+  .sd-attr-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 30px;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-2);
+    font-family: inherit;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background var(--transition), border-color var(--transition), color var(--transition);
+  }
+
+  .sd-attr-btn:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .sd-attr-btn.is-active {
+    background: var(--glass-bg-accent);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .sd-attr-btn[data-sd-attr="2"].is-active {
+    background: var(--warning-bg);
+    border-color: var(--warning);
+    color: var(--warning);
+  }
+
+  /* EZVIZ Cloud Status Badge */
+  .cloud-status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    font-weight: 700;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .cloud-status-badge.is-online {
+    background: var(--success-bg);
+    color: var(--success);
+    border-color: rgba(52, 211, 153, 0.38);
+  }
+
+  .cloud-status-badge.is-offline {
+    background: var(--surface-2);
+    color: var(--muted);
+    border-color: var(--border);
+  }
+
+  /* Capabilities Collapsible & Chip List */
+  .cap-details {
+    margin-top: 12px;
+  }
+
+  .cap-details > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .cap-summary-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border-top: 1px solid var(--border);
+  }
+
+  .cap-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .cap-group-label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+  }
+
+  .cap-chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .cap-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-2);
+    font-size: 0.76rem;
+    font-weight: 600;
+    font-family: var(--font-mono);
+  }
+
+  .cap-chip-ok {
+    background: var(--success-bg);
+    color: var(--success);
+    border-color: rgba(52, 211, 153, 0.35);
+  }
+
+  .cap-chip-accent {
+    background: var(--glass-bg-accent);
+    color: var(--accent);
+    border-color: var(--glass-border-accent);
+  }
+
+  .cap-chip-muted {
+    opacity: 0.55;
+    background: var(--surface-2);
+    color: var(--muted);
+  }
+
+  /* 22x18 Interactive Motion Detection Grid (ai.js) */
+  .motion-grid-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .motion-grid {
+    display: grid;
+    grid-template-columns: repeat(22, minmax(0, 1fr));
+    gap: 2px;
+    width: 100%;
+    max-width: 560px;
+    aspect-ratio: 22 / 18;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg);
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+
+  .motion-cell {
+    min-width: 0;
+    min-height: 10px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--surface-2);
+    cursor: pointer;
+    transition: background 80ms ease, border-color 80ms ease;
+  }
+
+  .motion-cell:hover {
+    border-color: var(--accent);
+  }
+
+  .motion-cell.is-active {
+    background: var(--accent);
+    border-color: var(--accent-strong);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+  }
+
+  /* Alarm Sound 3-Way Selector (audio.js) */
+  .alarm-sound-group {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .alarm-sound-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 38px;
+    padding: 6px 10px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background var(--transition), border-color var(--transition), color var(--transition);
+  }
+
+  .alarm-sound-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--surface-hover);
+  }
+
+  .alarm-sound-btn.is-active {
+    background: var(--glass-bg-accent);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  /* PTZ Preset Grid (ptz.js) */
+  .ptz-preset-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+    gap: 6px;
+    width: 100%;
+  }
+
+  .ptz-preset-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    padding: 4px 8px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: background var(--transition), border-color var(--transition), color var(--transition);
+  }
+
+  .ptz-preset-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--surface-hover);
+  }
+
+  .ptz-preset-btn.is-active {
+    background: var(--glass-bg-accent);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  /* Privacy Mask 4-Zone Table (osd.js) */
+  .privacy-mask-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.8125rem;
+  }
+
+  .privacy-mask-table th,
+  .privacy-mask-table td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: middle;
+  }
+
+  .privacy-mask-table input[type="number"] {
+    width: 78px;
+    min-width: 60px;
+    padding: 5px 7px;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
   /* Mobile / narrow tablet: column stack with compact sticky collapsible preview & pill tabs */
   @media (max-width: 899px) {
     html:has(#camera-detail:not([hidden])) {
@@ -481,7 +957,11 @@
     .detail-preview-actions .btn,
     .pf-preset-btn,
     .pf-flip180-btn,
-    .pf-toggle-row {
+    .pf-toggle-row,
+    .rec-mode-btn,
+    .alarm-sound-btn,
+    .ptz-preset-btn,
+    .sd-attr-btn {
       min-height: var(--tap-min);
     }
     .pf-group-body {
@@ -491,6 +971,17 @@
     #ce-panel-ptz .ptz-pad {
       max-width: 240px;
       margin-inline: auto;
+    }
+    .rec-mode-group,
+    .alarm-sound-group {
+      grid-template-columns: 1fr;
+    }
+    .motion-grid {
+      gap: 1px;
+      padding: 3px;
+    }
+    .privacy-mask-table input[type="number"] {
+      width: 66px;
     }
   }
 

@@ -1477,6 +1477,10 @@ func (h *hikCamera) Apply(ctx context.Context, profile Profile, emit func(StepRe
 				add(h.applyAudioAAC(ctx, ch, s, streamName))
 			}
 		}
+
+		if profile.SetOSD {
+			add(h.applyOSD(ctx, pc, profile.OSDLines))
+		}
 	}
 
 	return steps

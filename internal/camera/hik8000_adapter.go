@@ -2453,3 +2453,51 @@ func (h *hikCamera) ScanWiFi(ctx context.Context) ([]dahua.WiFiAP, error) {
 	})
 	return out, nil
 }
+
+// applyOSD applies bulk-profile OSD text lines for one 0-based channel on
+// Hikvision/EZVIZ, expanding "{name}" to the device's probed channel name
+// (falling back to inventory name). Works on both ISAPI TextOverlay and pure-Go
+// Port 8000/8443 binary PicCfg (ChanName + ShowChanName).
+func (h *hikCamera) applyOSD(ctx context.Context, pc int, lines []string) StepResult {
+	step := StepResult{Step: fmt.Sprintf("OSD K%d", pc+1)}
+	camName := h.device.ChannelName
+	if camName == "" {
+		camName = h.device.Name
+	}
+	expanded := make([]string, len(lines))
+	en := make([]bool, len(lines))
+	for i, l := range lines {
+		expanded[i] = strings.ReplaceAll(l, "{name}", camName)
+		en[i] = strings.TrimSpace(expanded[i]) != ""
+	}
+	if len(expanded) == 0 {
+		expanded = []string{""}
+		en = []bool{false}
+	}
+	applied, err := h.SetOSDLines(ctx, pc, expanded, en)
+	if err != nil {
+		if errors.Is(err, hik.ErrOverlayUnsupported) && strings.TrimSpace(expanded[0]) != "" {
+			if nerr := h.SetChannelName(ctx, pc, expanded[0]); nerr == nil {
+				step.OK = true
+				step.Detail = "firmware không có OSD nhiều dòng; đã ghi dòng 1 vào tên kênh"
+				return step
+			}
+		}
+		step.Err = err.Error()
+		return step
+	}
+	if h.useBinary(ctx) {
+		ch := h.resolveChannel1(pc)
+		if after, rerr := h.sdk.GetPicCfg(ctx, ch); rerr == nil {
+			wantOn := en[0]
+			gotOn := after.ShowChanName != 0
+			if gotOn != wantOn || (wantOn && len(expanded[0]) <= 32 && after.ChanName != expanded[0]) {
+				step.Detail = fmt.Sprintf("OSD không đổi được (đọc lại: %q, hiện=%v)", after.ChanName, gotOn)
+				return step
+			}
+		}
+	}
+	step.OK = true
+	step.Detail = fmt.Sprintf("đã ghi %d dòng OSD", applied)
+	return step
+}

@@ -33,13 +33,16 @@ và **Hikvision/EZVIZ** qua cổng `8000`/`8443`): xem **trạng thái kết n�
 5. Tick ô xác nhận **"Tôi hiểu đổi Wi-Fi sai có thể khiến camera mất kết nối."**
    — chỉ khi tick thì nút lưu mới bật.
 6. Bấm **Lưu Wi-Fi** và xác nhận ở hộp thoại hiện lên.
+7. Tùy chọn (chỉ dùng trên **Hikvision/EZVIZ đã cắm dây mạng LAN**): bấm
+   **Tắt Wi-Fi** và xác nhận để tắt hoàn toàn bộ thu phát Wi-Fi khi không sử
+   dụng.
 
 ## Lưu ý
 
-> **Lưu ý:** đổi Wi-Fi sai (sai mật khẩu, chọn nhầm mạng) sẽ khiến camera
-> **rớt mạng và biến mất**. Nếu camera đang chỉ kết nối bằng Wi-Fi, hãy chắc
-> chắn SSID và mật khẩu đúng trước khi lưu. Khi rớt, thường phải cắm dây LAN
-> hoặc reset camera để cấu hình lại.
+> **Lưu ý:** đổi Wi-Fi sai (sai mật khẩu, chọn nhầm mạng) hoặc bấm **Tắt Wi-Fi**
+> trên camera đang chỉ kết nối bằng Wi-Fi sẽ khiến camera **rớt mạng và biến
+> mất**. Chỉ bấm **Tắt Wi-Fi** khi camera đã cắm dây mạng LAN ổn định. Khi rớt,
+> thường phải cắm dây LAN hoặc reset camera để cấu hình lại.
 
 - Trên **Hikvision/EZVIZ cổng `8000`/`8443`**, cả đọc/ghi Wi-Fi lẫn nút **Quét
   Wi-Fi** đều chạy trực tiếp qua cổng `8000`/`8443` (có mã hoá AES-128 khi

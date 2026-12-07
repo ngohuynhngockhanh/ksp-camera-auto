@@ -19,6 +19,12 @@ covers:
   - /api/v1/bridge/status
   - /api/v1/bridge/recordings
   - /api/v1/bridge/clip.mp4
+  - /api/v1/bridge/hls/playlist.m3u8
+  - /api/v1/bridge/hls/init.mp4
+  - /api/v1/bridge/hls/seg.m4s
+  - /api/v1/bridge/hls/status
+  - /api/v1/bridge/hls/
+  - /api/v1/bridge/export-progress
   - /api/v1/bridge/flush-cache
   - /api/v1/bridge/stream
   - /api/v1/bridge/channels

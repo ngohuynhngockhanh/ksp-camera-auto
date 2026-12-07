@@ -46,18 +46,13 @@ test('unsupported tabs are disabled with a reason, not hidden', async ({ page })
     },
   });
 
-  // cam-2 is Hikvision/EZVIZ: PTZ, Picture, Maint, Video, Network are unlocked;
-  // Audio and AI remain disabled with a clear reason.
+  // cam-2 is Hikvision/EZVIZ: full iVMS-4200 suite unlocks Picture, PTZ, Maint,
+  // Video, Network, Audio, and Motion/Exceptions (AI tab) cleanly.
   await expect(page.getByTestId('camera-detail')).toBeVisible();
-  for (const tab of ['picture', 'ptz', 'maint', 'video', 'network']) {
+  for (const tab of ['picture', 'ptz', 'maint', 'video', 'network', 'audio', 'ai']) {
     await expect(page.getByTestId('detail-tab-' + tab)).toBeEnabled();
   }
-  for (const tab of ['audio', 'ai']) {
-    const btn = page.getByTestId('detail-tab-' + tab);
-    await expect(btn).toBeVisible();
-    await expect(btn).toBeDisabled();
-    await expect(btn).toHaveAttribute('title', /Chỉ /);
-  }
+  await expect(page.getByTestId('detail-tab-ai')).toContainText('Chuyển động');
 
   // Limited vendor (TVT): picture/ptz/audio/maint/network/ai are visible & disabled with reason.
   await page.evaluate(() => { location.hash = '#cameras/cam/tvt-1/osd'; });
