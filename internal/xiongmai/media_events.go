@@ -2356,8 +2356,72 @@ func xmMediaQueryBlindCoverNum(ctx context.Context, tr Transport) int {
 	return DefaultBlindCoverNum
 }
 
-// GetPrivacyMask reads AVEnc.VideoWidget.[ch].Covers[] and 1360 BlindCapability,
-// converting active cover rectangles from 0..8192 into 704x576 PAL coordinates.
+func xmMediaGetVideoWidgetMap(ctx context.Context, tr Transport, channel int) (map[string]any, error) {
+	_, rawW, wIdx, wErr := xmMediaGetIndexedOrFull(ctx, tr, "AVEnc.VideoWidget", channel)
+	if wErr == nil {
+		if wm, err := xmMediaPickChannelMap(rawW, channel, wIdx, "AVEnc.VideoWidget"); err == nil {
+			return wm, nil
+		}
+	} else if !isXMNotFoundErr(wErr) {
+		return nil, wErr
+	}
+	// Fallback for legacy Sofia firmwares that expose fVideo.VideoWidget instead of AVEnc.VideoWidget.
+	_, rawF, fIdx, fErr := xmMediaGetIndexedOrFull(ctx, tr, "fVideo.VideoWidget", channel)
+	if fErr == nil {
+		if wm, err := xmMediaPickChannelMap(rawF, channel, fIdx, "fVideo.VideoWidget"); err == nil {
+			return wm, nil
+		}
+	}
+	if wErr != nil {
+		return nil, wErr
+	}
+	return nil, fmt.Errorf("xiongmai VideoWidget: channel %d missing in response", channel)
+}
+
+func xmMediaMutateVideoWidgetMap(ctx context.Context, tr Transport, channel int, mutate func(map[string]any) error) error {
+	err := xmMediaMutateChannelMap(ctx, tr, "AVEnc.VideoWidget", channel, mutate)
+	if err == nil || !isXMNotFoundErr(err) {
+		return err
+	}
+	return xmMediaMutateChannelMap(ctx, tr, "fVideo.VideoWidget", channel, mutate)
+}
+
+func xmMediaParseCoverRelPos(cm map[string]any) [4]int {
+	if raw, ok := cm["RelativePos"]; ok && raw != nil {
+		return xmMediaParseRelPos(raw)
+	}
+	if raw, ok := cm["Rect"]; ok && raw != nil {
+		return xmMediaParseRelPos(raw)
+	}
+	return [4]int{}
+}
+
+// xmMediaIsTransparentColor reports whether a Xiongmai ARGB/ABGR hex color
+// string or integer has zero alpha (e.g. "0x00000000" or missing/empty), which
+// renders privacy mask rectangles invisible on Sofia/XMEye firmware.
+func xmMediaIsTransparentColor(v any) bool {
+	if v == nil {
+		return true
+	}
+	u, ok := xmMediaToUint32(v)
+	if !ok {
+		return true
+	}
+	return (u >> 24) == 0
+}
+
+func xmMediaEnsureOpaqueCoverColors(cm map[string]any) {
+	if xmMediaIsTransparentColor(cm["BackColor"]) {
+		cm["BackColor"] = "0xFF000000"
+	}
+	if xmMediaIsTransparentColor(cm["FrontColor"]) {
+		cm["FrontColor"] = "0xFF000000"
+	}
+}
+
+// GetPrivacyMask reads AVEnc.VideoWidget.[ch].Covers[] (with fVideo.VideoWidget
+// fallback), CoversNum, and 1360 BlindCapability, converting active cover
+// rectangles from 0..8192 into 704x576 PAL coordinates.
 func (c *Client) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskConfig, error) {
 	if channel < 0 {
 		return PrivacyMaskConfig{}, fmt.Errorf("xiongmai GetPrivacyMask: invalid channel %d", channel)
@@ -2367,11 +2431,7 @@ func (c *Client) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskCo
 		return PrivacyMaskConfig{}, err
 	}
 
-	_, rawW, wIdx, wErr := xmMediaGetIndexedOrFull(ctx, tr, "AVEnc.VideoWidget", channel)
-	if wErr != nil {
-		return PrivacyMaskConfig{}, wErr
-	}
-	wm, err := xmMediaPickChannelMap(rawW, channel, wIdx, "AVEnc.VideoWidget")
+	wm, err := xmMediaGetVideoWidgetMap(ctx, tr, channel)
 	if err != nil {
 		return PrivacyMaskConfig{}, err
 	}
@@ -2385,13 +2445,19 @@ func (c *Client) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskCo
 		if limit > maxZones {
 			limit = maxZones
 		}
+		// Sofia SDK_CONFIG_VIDEOWIDGET.iCoverNum ("CoversNum") gates how many
+		// leading Covers[] slots the encoder actually renders (0 disables all
+		// covers on live IPCs even if Covers[0].EncodeBlend=true).
+		if cn, hasCN := xmMediaToInt(wm["CoversNum"]); hasCN && cn >= 0 && cn < limit {
+			limit = cn
+		}
 		for i := 0; i < limit; i++ {
 			cm, ok := covers[i].(map[string]any)
 			if !ok {
 				continue
 			}
 			en := boolFieldAny(cm, "EncodeBlend") || boolFieldAny(cm, "PreviewBlend")
-			pos := xmMediaParseRelPos(cm["RelativePos"])
+			pos := xmMediaParseCoverRelPos(cm)
 			if !en || pos[2] <= pos[0] || pos[3] <= pos[1] {
 				continue
 			}
@@ -2410,10 +2476,11 @@ func (c *Client) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskCo
 	}, nil
 }
 
-// SetPrivacyMask writes AVEnc.VideoWidget.[ch].Covers[0..N] (capped by
-// BlindCapability.BlindCoverNum, syncing EncodeBlend & PreviewBlend, converting
-// 704x576 PAL -> 0..8192) while preserving ChannelTitleAttribute,
-// TimeTitleAttribute, and untouched sibling keys.
+// SetPrivacyMask writes AVEnc.VideoWidget.[ch].Covers[0..N] and CoversNum
+// (capped by BlindCapability.BlindCoverNum, syncing EncodeBlend & PreviewBlend,
+// ensuring opaque black colors when slots are transparent, converting 704x576
+// PAL -> 0..8192) while preserving fixed firmware slot count,
+// ChannelTitleAttribute, TimeTitleAttribute, and untouched sibling keys.
 func (c *Client) SetPrivacyMask(ctx context.Context, channel int, upd PrivacyMaskUpdate) (PrivacyMaskConfig, error) {
 	if channel < 0 {
 		return PrivacyMaskConfig{}, fmt.Errorf("xiongmai SetPrivacyMask: invalid channel %d", channel)
@@ -2435,8 +2502,11 @@ func (c *Client) SetPrivacyMask(ctx context.Context, channel int, upd PrivacyMas
 			}
 		}
 	}
+	if upd.Enabled == nil && upd.Zones == nil {
+		return c.GetPrivacyMask(ctx, channel)
+	}
 
-	if err := xmMediaMutateChannelMap(ctx, tr, "AVEnc.VideoWidget", channel, func(wm map[string]any) error {
+	if err := xmMediaMutateVideoWidgetMap(ctx, tr, channel, func(wm map[string]any) error {
 		covers, _ := wm["Covers"].([]any)
 		// Ensure existing slots are valid maps.
 		for i := range covers {
@@ -2452,13 +2522,26 @@ func (c *Client) SetPrivacyMask(ctx context.Context, channel int, upd PrivacyMas
 				if limit > maxZones {
 					limit = maxZones
 				}
+				activeBound := 0
 				for i := 0; i < limit; i++ {
 					cm := covers[i].(map[string]any)
-					pos := xmMediaParseRelPos(cm["RelativePos"])
+					pos := xmMediaParseCoverRelPos(cm)
 					if pos[2] > pos[0] && pos[3] > pos[1] {
 						cm["EncodeBlend"] = *upd.Enabled
 						cm["PreviewBlend"] = *upd.Enabled
+						if *upd.Enabled {
+							xmMediaEnsureOpaqueCoverColors(cm)
+							activeBound = i + 1
+						}
+					} else if !*upd.Enabled {
+						cm["EncodeBlend"] = false
+						cm["PreviewBlend"] = false
 					}
+				}
+				if *upd.Enabled {
+					wm["CoversNum"] = activeBound
+				} else {
+					wm["CoversNum"] = 0
 				}
 			}
 			wm["Covers"] = covers
@@ -2486,6 +2569,9 @@ func (c *Client) SetPrivacyMask(ctx context.Context, channel int, upd PrivacyMas
 				cm["EncodeBlend"] = effEnable
 				cm["PreviewBlend"] = effEnable
 				cm["RelativePos"] = xmMediaRelPosToAny(pos)
+				if effEnable {
+					xmMediaEnsureOpaqueCoverColors(cm)
+				}
 			} else {
 				cm["EncodeBlend"] = false
 				cm["PreviewBlend"] = false
@@ -2493,6 +2579,11 @@ func (c *Client) SetPrivacyMask(ctx context.Context, channel int, upd PrivacyMas
 			}
 		}
 		wm["Covers"] = covers
+		if effEnable && len(inZones) > 0 {
+			wm["CoversNum"] = len(inZones)
+		} else {
+			wm["CoversNum"] = 0
+		}
 		return nil
 	}); err != nil {
 		return PrivacyMaskConfig{}, err
@@ -2503,9 +2594,9 @@ func (c *Client) SetPrivacyMask(ctx context.Context, channel int, upd PrivacyMas
 
 func xmMediaDefaultCoverSlot() map[string]any {
 	return map[string]any{
-		"BackColor":    "0x00000000",
+		"BackColor":    "0xFF000000",
 		"EncodeBlend":  false,
-		"FrontColor":   "0x00000000",
+		"FrontColor":   "0xFF000000",
 		"PreviewBlend": false,
 		"RelativePos":  []any{0, 0, 0, 0},
 	}

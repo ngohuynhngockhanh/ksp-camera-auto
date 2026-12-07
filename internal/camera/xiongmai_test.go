@@ -1218,6 +1218,15 @@ func TestXiongmaiIVMSAll12Interfaces(t *testing.T) {
 	if len(pmAfter.Zones) != 1 || pmAfter.Zones[0].X != 100 || pmAfter.Zones[0].Y != 100 || pmAfter.Zones[0].W != 200 || pmAfter.Zones[0].H != 150 {
 		t.Fatalf("SetPrivacyMask 704x576<->8192 round-trip mismatch: %+v", pmAfter)
 	}
+	// Disable omitting Zones -> CoversNum=0; re-enable omitting Zones -> restores zone & CoversNum=1.
+	pmDis, err := nvrCam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: xmTestBoolPtr(false)})
+	if err != nil || pmDis.Enabled || len(pmDis.Zones) != 0 {
+		t.Fatalf("SetPrivacyMask(false): %+v err=%v", pmDis, err)
+	}
+	pmRe, err := nvrCam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: xmTestBoolPtr(true)})
+	if err != nil || !pmRe.Enabled || len(pmRe.Zones) != 1 || pmRe.Zones[0].X != 100 {
+		t.Fatalf("SetPrivacyMask(re-enable): %+v err=%v", pmRe, err)
+	}
 	badZones := []PrivacyMaskZone{{X: 700, Y: 10, W: 50, H: 50}}
 	if _, err := nvrCam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Zones: &badZones}); !errors.Is(err, ErrInvalidParam) {
 		t.Fatalf("expected ErrInvalidParam on out-of-bounds privacy mask, got %v", err)

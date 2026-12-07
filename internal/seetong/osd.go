@@ -66,13 +66,100 @@ type PrivacyMaskZone struct {
 }
 
 // PrivacyMaskConfig represents GET 501 / SET 529 <Mask>.
+// MainZones and SubZones are normalized onto the canonical 704x576 PAL canvas
+// (CanvasW x CanvasH), converted losslessly to/from each stream's native pixel
+// resolution (NativeCanvasW x NativeCanvasH from GET 501 <Encode>) on the wire.
 type PrivacyMaskConfig struct {
-	Enabled   bool              `json:"enabled"`
-	CanvasW   int               `json:"canvasW"`
-	CanvasH   int               `json:"canvasH"`
-	MaxZones  int               `json:"maxZones"`
-	MainZones []PrivacyMaskZone `json:"mainZones"`
-	SubZones  []PrivacyMaskZone `json:"subZones,omitempty"`
+	Enabled       bool              `json:"enabled"`
+	CanvasW       int               `json:"canvasW"`
+	CanvasH       int               `json:"canvasH"`
+	NativeCanvasW int               `json:"nativeCanvasW,omitempty"`
+	NativeCanvasH int               `json:"nativeCanvasH,omitempty"`
+	MaxZones      int               `json:"maxZones"`
+	MainZones     []PrivacyMaskZone `json:"mainZones"`
+	SubZones      []PrivacyMaskZone `json:"subZones,omitempty"`
+}
+
+// ScaleMaskZone scales a top-left rectangular privacy mask zone from
+// (srcW x srcH) coordinates into (dstW x dstH) coordinates using edge-to-edge
+// rounding so full-frame and adjacent zones stay flush and positive-area zones
+// remain at least 1x1 within bounds.
+func ScaleMaskZone(z PrivacyMaskZone, srcW, srcH, dstW, dstH int) PrivacyMaskZone {
+	if z.W <= 0 || z.H <= 0 || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
+		return PrivacyMaskZone{}
+	}
+	if srcW == dstW && srcH == dstH {
+		x := clampInt(z.X, 0, dstW)
+		y := clampInt(z.Y, 0, dstH)
+		w := clampInt(z.W, 0, dstW-x)
+		h := clampInt(z.H, 0, dstH-y)
+		return PrivacyMaskZone{X: x, Y: y, W: w, H: h}
+	}
+	sx1 := clampInt(z.X, 0, srcW)
+	sy1 := clampInt(z.Y, 0, srcH)
+	sx2 := clampInt(z.X+z.W, sx1, srcW)
+	sy2 := clampInt(z.Y+z.H, sy1, srcH)
+
+	x1 := clampInt(int(math.Round(float64(sx1)*float64(dstW)/float64(srcW))), 0, dstW)
+	y1 := clampInt(int(math.Round(float64(sy1)*float64(dstH)/float64(srcH))), 0, dstH)
+	x2 := clampInt(int(math.Round(float64(sx2)*float64(dstW)/float64(srcW))), x1, dstW)
+	y2 := clampInt(int(math.Round(float64(sy2)*float64(dstH)/float64(srcH))), y1, dstH)
+
+	if sx2 > sx1 && x2 <= x1 {
+		if x1 < dstW {
+			x2 = x1 + 1
+		} else {
+			x1 = dstW - 1
+			x2 = dstW
+		}
+	}
+	if sy2 > sy1 && y2 <= y1 {
+		if y1 < dstH {
+			y2 = y1 + 1
+		} else {
+			y1 = dstH - 1
+			y2 = dstH
+		}
+	}
+	return PrivacyMaskZone{X: x1, Y: y1, W: x2 - x1, H: y2 - y1}
+}
+
+func scaleMaskZones(zones []PrivacyMaskZone, srcW, srcH, dstW, dstH int) []PrivacyMaskZone {
+	out := make([]PrivacyMaskZone, 0, len(zones))
+	for _, z := range zones {
+		if z.W <= 0 || z.H <= 0 {
+			continue
+		}
+		sz := ScaleMaskZone(z, srcW, srcH, dstW, dstH)
+		if sz.W > 0 && sz.H > 0 {
+			out = append(out, sz)
+		}
+	}
+	return out
+}
+
+// parseMaskCanvasDims extracts native MainStream and SubStream pixel dimensions
+// from <Video><Encode>. Live TR38Y22 (NT9856x) and TR38Y51 (Hi3516CV610)
+// firmwares interpret <Mask><MainStream Area1PosX..Area4Height/> in native
+// MainStream pixels (e.g. 2560x1440), top-left origin. Falls back to 704x576
+// only when <Encode> is absent or carries no parseable resolution.
+func parseMaskCanvasDims(videoEl *xmlElem) (mainW, mainH, subW, subH int) {
+	mainW, mainH = PrivacyMaskCanvasW, PrivacyMaskCanvasH
+	if videoEl != nil {
+		if encEl := videoEl.Child("Encode"); encEl != nil {
+			enc := parseVideoEncodeElem(encEl)
+			if ms, ok := enc.StreamByIndex(0); ok && ms.Width > 0 && ms.Height > 0 {
+				mainW, mainH = ms.Width, ms.Height
+			}
+			if ss, ok := enc.StreamByIndex(1); ok && ss.Width > 0 && ss.Height > 0 {
+				subW, subH = ss.Width, ss.Height
+			}
+		}
+	}
+	if subW <= 0 || subH <= 0 {
+		subW, subH = mainW, mainH
+	}
+	return mainW, mainH, subW, subH
 }
 
 // NormalizeMaskZone converts a 704x576 PAL PrivacyMaskZone into normalized
@@ -216,38 +303,55 @@ func (c *Client) SetOSD(ctx context.Context, update OSDUpdate) (*OSDConfig, erro
 	return parseOSDElem(ovlEl), nil
 }
 
-// GetPrivacyMask reads GET 501 and parses <Mask> (4 zones on 704x576 canvas).
+// GetPrivacyMask reads GET 501 and parses <Mask>, scaling wire pixel
+// coordinates (native MainStream/SubStream resolution from <Encode>) onto the
+// canonical 704x576 PAL canvas.
 func (c *Client) GetPrivacyMask(ctx context.Context) (*PrivacyMaskConfig, error) {
 	videoEl, err := c.getVideoElem(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return parsePrivacyMaskFromVideoElem(videoEl), nil
+}
+
+func parsePrivacyMaskFromVideoElem(videoEl *xmlElem) *PrivacyMaskConfig {
+	mainW, mainH, subW, subH := parseMaskCanvasDims(videoEl)
 	maskEl := videoEl.Child("Mask")
 	if maskEl == nil {
 		return &PrivacyMaskConfig{
-			CanvasW:   PrivacyMaskCanvasW,
-			CanvasH:   PrivacyMaskCanvasH,
-			MaxZones:  MaxPrivacyMaskZones,
-			MainZones: []PrivacyMaskZone{},
-			SubZones:  []PrivacyMaskZone{},
-		}, nil
+			CanvasW:       PrivacyMaskCanvasW,
+			CanvasH:       PrivacyMaskCanvasH,
+			NativeCanvasW: mainW,
+			NativeCanvasH: mainH,
+			MaxZones:      MaxPrivacyMaskZones,
+			MainZones:     []PrivacyMaskZone{},
+			SubZones:      []PrivacyMaskZone{},
+		}
 	}
-	return parsePrivacyMaskElem(maskEl), nil
+	return parsePrivacyMaskElemWithDims(maskEl, mainW, mainH, subW, subH)
 }
 
 func parsePrivacyMaskElem(maskEl *xmlElem) *PrivacyMaskConfig {
+	return parsePrivacyMaskElemWithDims(maskEl, PrivacyMaskCanvasW, PrivacyMaskCanvasH, PrivacyMaskCanvasW, PrivacyMaskCanvasH)
+}
+
+func parsePrivacyMaskElemWithDims(maskEl *xmlElem, mainW, mainH, subW, subH int) *PrivacyMaskConfig {
 	cfg := &PrivacyMaskConfig{
-		CanvasW:   PrivacyMaskCanvasW,
-		CanvasH:   PrivacyMaskCanvasH,
-		MaxZones:  MaxPrivacyMaskZones,
-		MainZones: []PrivacyMaskZone{},
-		SubZones:  []PrivacyMaskZone{},
+		CanvasW:       PrivacyMaskCanvasW,
+		CanvasH:       PrivacyMaskCanvasH,
+		NativeCanvasW: mainW,
+		NativeCanvasH: mainH,
+		MaxZones:      MaxPrivacyMaskZones,
+		MainZones:     []PrivacyMaskZone{},
+		SubZones:      []PrivacyMaskZone{},
 	}
 	if mainEl := maskEl.Child("MainStream"); mainEl != nil {
-		cfg.MainZones = parseMaskStreamZones(mainEl)
+		rawMain := parseMaskStreamZones(mainEl)
+		cfg.MainZones = scaleMaskZones(rawMain, mainW, mainH, PrivacyMaskCanvasW, PrivacyMaskCanvasH)
 	}
 	if subEl := maskEl.Child("SubStream"); subEl != nil {
-		cfg.SubZones = parseMaskStreamZones(subEl)
+		rawSub := parseMaskStreamZones(subEl)
+		cfg.SubZones = scaleMaskZones(rawSub, subW, subH, PrivacyMaskCanvasW, PrivacyMaskCanvasH)
 	}
 	if _, hasEnable := maskEl.Attr("Enable"); hasEnable {
 		cfg.Enabled = maskEl.AttrBool("Enable")
@@ -303,18 +407,23 @@ func parseMaskStreamZones(streamEl *xmlElem) []PrivacyMaskZone {
 }
 
 // SetPrivacyMask performs a lossless read-modify-write (GET 501 -> SET 529) on
-// <Mask>, writing up to 4 rectangular zones on the 704x576 PAL canvas as flat
-// attributes (Area1PosX..Area4Height) on both <MainStream/> and <SubStream/>.
-// Passing enabled=false zeroes all 4 areas on both streams.
+// <Mask>, converting up to 4 rectangular zones from the canonical 704x576 PAL
+// canvas into each stream's native pixel resolution (<Encode> Stream 1/2) and
+// writing flat attributes (Area1PosX..Area4Height) on both <MainStream/> and
+// <SubStream/>. Passing enabled=false zeroes all 4 areas on both streams.
 func (c *Client) SetPrivacyMask(ctx context.Context, enabled bool, zones []PrivacyMaskZone) (*PrivacyMaskConfig, error) {
 	if len(zones) > MaxPrivacyMaskZones {
 		return nil, fmt.Errorf("%w: at most %d privacy mask zones supported, got %d", ErrInvalidParam, MaxPrivacyMaskZones, len(zones))
 	}
+	activeZones := make([]PrivacyMaskZone, 0, len(zones))
 	for i, z := range zones {
 		if z.X < 0 || z.Y < 0 || z.W < 0 || z.H < 0 ||
 			z.X+z.W > PrivacyMaskCanvasW || z.Y+z.H > PrivacyMaskCanvasH {
 			return nil, fmt.Errorf("%w: zone %d (%d,%d,%dx%d) out of %dx%d bounds",
 				ErrInvalidParam, i, z.X, z.Y, z.W, z.H, PrivacyMaskCanvasW, PrivacyMaskCanvasH)
+		}
+		if z.W > 0 && z.H > 0 {
+			activeZones = append(activeZones, z)
 		}
 	}
 
@@ -322,6 +431,7 @@ func (c *Client) SetPrivacyMask(ctx context.Context, enabled bool, zones []Priva
 	if err != nil {
 		return nil, err
 	}
+	mainW, mainH, subW, subH := parseMaskCanvasDims(videoEl)
 	maskEl := videoEl.Child("Mask")
 	if maskEl == nil {
 		maskEl = &xmlElem{Name: "Mask"}
@@ -330,19 +440,20 @@ func (c *Client) SetPrivacyMask(ctx context.Context, enabled bool, zones []Priva
 	// Preserve <Mask Enable="..."/> if the device emitted it; live TR38Y22/TR38Y51
 	// firmware omits Enable and encodes active state purely via non-zero Width/Height.
 	if _, hasEnable := maskEl.Attr("Enable"); hasEnable {
-		maskEl.SetAttrBool("Enable", enabled)
+		maskEl.SetAttrBool("Enable", enabled && len(activeZones) > 0)
 	}
-	effectiveZones := zones
-	if !enabled {
-		effectiveZones = nil
+	var mainWireZones, subWireZones []PrivacyMaskZone
+	if enabled && len(activeZones) > 0 {
+		mainWireZones = scaleMaskZones(activeZones, PrivacyMaskCanvasW, PrivacyMaskCanvasH, mainW, mainH)
+		subWireZones = scaleMaskZones(activeZones, PrivacyMaskCanvasW, PrivacyMaskCanvasH, subW, subH)
 	}
-	writeMaskAreas(maskEl.EnsureChild("MainStream"), effectiveZones)
-	writeMaskAreas(maskEl.EnsureChild("SubStream"), effectiveZones)
+	writeMaskAreas(maskEl.EnsureChild("MainStream"), mainWireZones)
+	writeMaskAreas(maskEl.EnsureChild("SubStream"), subWireZones)
 
 	if _, err := c.doOK(ctx, MsgTypeConfigSet, CodeSetMask, 0, maskEl.Serialize()); err != nil {
 		return nil, err
 	}
-	return parsePrivacyMaskElem(maskEl), nil
+	return parsePrivacyMaskElemWithDims(maskEl, mainW, mainH, subW, subH), nil
 }
 
 func writeMaskAreas(streamEl *xmlElem, zones []PrivacyMaskZone) {

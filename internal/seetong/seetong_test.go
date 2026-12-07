@@ -1294,9 +1294,11 @@ const (
 		`<SubStream Area1PosX="0" Area1PosY="0" Area1Width="0" Area1Height="0" Area2PosX="0" Area2PosY="0" Area2Width="0" Area2Height="0" Area3PosX="0" Area3PosY="0" Area3Width="0" Area3Height="0" Area4PosX="0" Area4PosY="0" Area4Width="0" Area4Height="0"/>` +
 		`</Mask>`
 
+	// Native 2560x1440 MainStream / 640x360 SubStream pixel coordinates matching
+	// canonical 704x576 PAL zones (64,48,160,120) and (320,240,100,80).
 	liveFlatMaskActiveXML = `<Mask>` +
-		`<MainStream Area1PosX="64" Area1PosY="48" Area1Width="160" Area1Height="120" Area2PosX="0" Area2PosY="0" Area2Width="0" Area2Height="0" Area3PosX="320" Area3PosY="240" Area3Width="100" Area3Height="80" Area4PosX="0" Area4PosY="0" Area4Width="0" Area4Height="0"/>` +
-		`<SubStream Area1PosX="64" Area1PosY="48" Area1Width="160" Area1Height="120" Area2PosX="0" Area2PosY="0" Area2Width="0" Area2Height="0" Area3PosX="320" Area3PosY="240" Area3Width="100" Area3Height="80" Area4PosX="0" Area4PosY="0" Area4Width="0" Area4Height="0"/>` +
+		`<MainStream Area1PosX="233" Area1PosY="120" Area1Width="582" Area1Height="300" Area2PosX="0" Area2PosY="0" Area2Width="0" Area2Height="0" Area3PosX="1164" Area3PosY="600" Area3Width="363" Area3Height="200" Area4PosX="0" Area4PosY="0" Area4Width="0" Area4Height="0"/>` +
+		`<SubStream Area1PosX="58" Area1PosY="30" Area1Width="146" Area1Height="75" Area2PosX="0" Area2PosY="0" Area2Width="0" Area2Height="0" Area3PosX="291" Area3PosY="150" Area3Width="91" Area3Height="50" Area4PosX="0" Area4PosY="0" Area4Width="0" Area4Height="0"/>` +
 		`</Mask>`
 
 	liveTR38Y22SysConfigXML = `<RESPONSE_PARAM SystemConfigString=" + audio_support + no_picture_capture + no_record + front_replay + media_capabiltiy + profile_setting + system_maitain + linkdown_record + LONG_TITLE + timezone_halfhour + MEDIA_ADVANCE_CONFIG_SUPPORT + dst_support + no_adsl + no_platform + no_ddns + no_videolostalarm + no_log + WITHOUT_ACTIVE_IRCUT + fw_update_v1 + ALL_NET_CONNECT + new_time_synchronize + NETWORK_MTU_ADD + RTP_PACKET_SIZE_ADD + p2p_cfg_support + p2p_function_config + no_udp_transport + MOTION_DETECT_22X18_BLOCK_ADD + SUPPORT_GB28181 + NO_LOCAL_STOARGE + TransparentUploadAudioFile + H265PLUS_ADD + H265SUBPLUS_ADD + RESTORE_WITHOUT_IP + week_display + video_defog + IRCut_Delag_Time + SUPPORT_SCHEDULE_CAPTURE + LightAudioAlarmCtrl"/>`
@@ -1475,9 +1477,10 @@ func TestLiveWireFixturesPrivacyMaskTimeFlagsAndMaintain(t *testing.T) {
 		t.Fatalf("expected disabled empty mask, got %+v", mask0)
 	}
 
-	// Bug #2b: Active flat <Mask> without Enable -> derives Enabled=true & parses Area1 + Area3.
+	// Bug #2b: Active flat <Mask> without Enable -> derives Enabled=true, parses Area1 + Area3,
+	// and scales native 2560x1440 MainStream / 640x360 SubStream pixels -> canonical 704x576 PAL.
 	srv.mu.Lock()
-	srv.videoXML = `<Video><Encode><EncodeConfig Stream="1" Resolution="2560X1440" EncodeFormat="H265" BitRateControl="VBR" Initquant="40" BitRate="3000" FrameRate="20"/></Encode>` +
+	srv.videoXML = `<Video><Encode><EncodeConfig Stream="1" Resolution="2560X1440" EncodeFormat="H265" BitRateControl="VBR" Initquant="40" BitRate="3000" FrameRate="20"/><EncodeConfig Stream="2" Resolution="640X360" EncodeFormat="H265" BitRateControl="VBR" Initquant="40" BitRate="500" FrameRate="20"/></Encode>` +
 		liveFlatMaskActiveXML + `</Video>`
 	srv.mu.Unlock()
 
@@ -1485,34 +1488,60 @@ func TestLiveWireFixturesPrivacyMaskTimeFlagsAndMaintain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPrivacyMask(active): %v", err)
 	}
-	if !maskActive.Enabled || len(maskActive.MainZones) != 2 || len(maskActive.SubZones) != 2 {
-		t.Fatalf("expected enabled 2-zone flat mask, got %+v", maskActive)
+	if !maskActive.Enabled || maskActive.NativeCanvasW != 2560 || maskActive.NativeCanvasH != 1440 ||
+		len(maskActive.MainZones) != 2 || len(maskActive.SubZones) != 2 {
+		t.Fatalf("expected enabled 2-zone flat mask (2560x1440 native), got %+v", maskActive)
 	}
 	if maskActive.MainZones[0] != (PrivacyMaskZone{X: 64, Y: 48, W: 160, H: 120}) ||
 		maskActive.MainZones[1] != (PrivacyMaskZone{X: 320, Y: 240, W: 100, H: 80}) {
 		t.Fatalf("flat mask zones mismatch: %+v", maskActive.MainZones)
 	}
 
-	// Bug #2c: SetPrivacyMask(true, ...) emits flat Area1PosX..Area4Height (zero <Area1> child tags).
+	// Bug #2c: SetPrivacyMask(true, ...) emits flat Area1PosX..Area4Height scaled to native
+	// MainStream (2560x1440) and SubStream (640x360) pixels (zero <Area1> child tags).
+	// PAL (141, 58, 211, 115) = [20..50% X, 10..30% Y] -> Main (513, 145, 767, 288), Sub (128, 36, 192, 72).
 	maskSet, err := c.SetPrivacyMask(ctx, true, []PrivacyMaskZone{
-		{X: 16, Y: 32, W: 128, H: 96},
+		{X: 141, Y: 58, W: 211, H: 115},
 	})
 	if err != nil {
 		t.Fatalf("SetPrivacyMask(true): %v", err)
 	}
-	if !maskSet.Enabled || len(maskSet.MainZones) != 1 || len(maskSet.SubZones) != 1 {
-		t.Fatalf("unexpected SetPrivacyMask(true) return: %+v", maskSet)
+	if !maskSet.Enabled || len(maskSet.MainZones) != 1 || len(maskSet.SubZones) != 1 ||
+		maskSet.MainZones[0] != (PrivacyMaskZone{X: 141, Y: 58, W: 211, H: 115}) {
+		t.Fatalf("unexpected SetPrivacyMask(true) round-trip return: %+v", maskSet)
 	}
 	srv.mu.Lock()
 	sent529On := srv.lastSet529
 	srv.mu.Unlock()
-	if !strings.Contains(sent529On, `Area1PosX="16"`) ||
-		!strings.Contains(sent529On, `Area1Width="128"`) ||
+	if !strings.Contains(sent529On, `<MainStream Area1PosX="513" Area1PosY="145" Area1Width="767" Area1Height="288"`) ||
+		!strings.Contains(sent529On, `<SubStream Area1PosX="128" Area1PosY="36" Area1Width="192" Area1Height="72"`) ||
 		!strings.Contains(sent529On, `Area2Width="0"`) ||
 		!strings.Contains(sent529On, `Area4Height="0"`) ||
 		strings.Contains(sent529On, `<Area1`) {
-		t.Fatalf("SET 529 did not emit flat attributes cleanly: %s", sent529On)
+		t.Fatalf("SET 529 did not emit native-scaled flat attributes cleanly: %s", sent529On)
 	}
+
+	// Verify fallback to 704x576 identity when <Encode> is absent, and lossless 1920x1080 scaling.
+	srv.mu.Lock()
+	srv.videoXML = `<Video>` + liveFlatMaskZeroXML + `</Video>`
+	srv.mu.Unlock()
+	maskFallback, err := c.SetPrivacyMask(ctx, true, []PrivacyMaskZone{{X: 16, Y: 32, W: 128, H: 96}})
+	if err != nil || !maskFallback.Enabled || maskFallback.NativeCanvasW != 704 || maskFallback.NativeCanvasH != 576 ||
+		maskFallback.MainZones[0] != (PrivacyMaskZone{X: 16, Y: 32, W: 128, H: 96}) {
+		t.Fatalf("fallback 704x576 identity failed: %+v err=%v", maskFallback, err)
+	}
+	srv.mu.Lock()
+	sent529Fallback := srv.lastSet529
+	srv.mu.Unlock()
+	if !strings.Contains(sent529Fallback, `Area1PosX="16" Area1PosY="32" Area1Width="128" Area1Height="96"`) {
+		t.Fatalf("fallback SET 529 expected identity 704x576 attrs: %s", sent529Fallback)
+	}
+
+	// Restore 2560x1440 videoXML for disable check.
+	srv.mu.Lock()
+	srv.videoXML = `<Video><Encode><EncodeConfig Stream="1" Resolution="2560X1440" EncodeFormat="H265" BitRateControl="VBR" Initquant="40" BitRate="3000" FrameRate="20"/><EncodeConfig Stream="2" Resolution="800X448" EncodeFormat="H265" BitRateControl="VBR" Initquant="40" BitRate="500" FrameRate="20"/></Encode>` +
+		liveFlatMaskActiveXML + `</Video>`
+	srv.mu.Unlock()
 
 	// Bug #2d: SetPrivacyMask(false, nil) zeroes all 4 flat areas on both MainStream & SubStream.
 	maskOff, err := c.SetPrivacyMask(ctx, false, nil)

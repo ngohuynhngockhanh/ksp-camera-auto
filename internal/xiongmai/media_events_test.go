@@ -999,11 +999,136 @@ func TestMediaFullOSDAndPrivacyMask(t *testing.T) {
 		t.Fatalf("toggle back on failed to restore zones: %+v err=%v", pmRestored, err)
 	}
 
-	// Explicit empty slice clears all zones.
+	// Explicit empty slice clears all zones and sets CoversNum = 0.
 	empty := []PrivacyMaskZone{}
 	pmCleared, err := cl.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Zones: &empty})
 	if err != nil || pmCleared.Enabled || len(pmCleared.Zones) != 0 {
 		t.Fatalf("explicit clear failed: %+v err=%v", pmCleared, err)
+	}
+	if cn, ok := xmMediaToInt(dev.getConfigRaw("AVEnc.VideoWidget.[0]").(map[string]any)["CoversNum"]); !ok || cn != 0 {
+		t.Fatalf("expected CoversNum=0 after clear, got %v (ok=%v)", cn, ok)
+	}
+}
+
+func TestMediaPrivacyMaskCoversNumColorsAndFVideoFallback(t *testing.T) {
+	ctx := context.Background()
+
+	// --- Case A: Live Sofia IPC fixture (RC50H20_8188EU_S38: CoversNum=0, 8 slots) ---
+	dev := newXMMediaMockDevice()
+	covers := make([]any, 8)
+	for i := range covers {
+		covers[i] = map[string]any{
+			"BackColor":    "0x80000000",
+			"EncodeBlend":  false,
+			"FrontColor":   "0xF0FFFFFF",
+			"PreviewBlend": false,
+			"RelativePos":  []any{0, 0, 0, 0},
+		}
+	}
+	// Simulate stale slot 0 marked EncodeBlend=true while CoversNum=0 (encoder draws 0 covers).
+	covers[0].(map[string]any)["EncodeBlend"] = true
+	covers[0].(map[string]any)["PreviewBlend"] = true
+	covers[0].(map[string]any)["RelativePos"] = []any{1641, 1223, 4096, 3271}
+	// Slot 1 has transparent 0x00000000 colors (must be upgraded to opaque 0xFF000000 when enabled).
+	covers[1].(map[string]any)["BackColor"] = "0x00000000"
+	covers[1].(map[string]any)["FrontColor"] = "0x00000000"
+
+	dev.setConfigRaw("AVEnc.VideoWidget.[0]", map[string]any{
+		"ChannelTitle": map[string]any{"Name": "IPC Room", "SerialNo": "20081125"},
+		"Covers":       covers,
+		"CoversNum":    0,
+	})
+	dev.setAbilityRaw("BlindCapability", map[string]any{"BlindCoverNum": 4})
+
+	cl := startMockCGIMediaClient(t, dev)
+
+	// 1. GetPrivacyMask must honor CoversNum=0 and honestly report disabled/0 zones.
+	pm0, err := cl.GetPrivacyMask(ctx, 0)
+	if err != nil || pm0.Enabled || len(pm0.Zones) != 0 {
+		t.Fatalf("GetPrivacyMask(CoversNum=0) = %+v, err=%v; want disabled/0 zones", pm0, err)
+	}
+
+	// 2. Write 2 zones -> sets CoversNum=2, preserves 8-slot length, preserves non-transparent
+	// slot 0 colors, and upgrades transparent slot 1 colors to opaque black 0xFF000000.
+	twoZones := []PrivacyMaskZone{
+		{X: 141, Y: 86, W: 211, H: 144},
+		{X: 422, Y: 346, W: 176, H: 115},
+	}
+	pm2, err := cl.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: xmBoolPtr(true), Zones: &twoZones})
+	if err != nil || !pm2.Enabled || len(pm2.Zones) != 2 {
+		t.Fatalf("SetPrivacyMask(2 zones) = %+v, err=%v", pm2, err)
+	}
+	wm := dev.getConfigRaw("AVEnc.VideoWidget.[0]").(map[string]any)
+	if cn, _ := xmMediaToInt(wm["CoversNum"]); cn != 2 {
+		t.Fatalf("expected CoversNum=2, got %v", wm["CoversNum"])
+	}
+	storedCovers := wm["Covers"].([]any)
+	if len(storedCovers) != 8 {
+		t.Fatalf("expected 8 fixed slots preserved, got %d", len(storedCovers))
+	}
+	s0 := storedCovers[0].(map[string]any)
+	s1 := storedCovers[1].(map[string]any)
+	if s0["BackColor"] != "0x80000000" || s0["FrontColor"] != "0xF0FFFFFF" {
+		t.Fatalf("expected slot 0 firmware colors preserved, got %+v", s0)
+	}
+	if s1["BackColor"] != "0xFF000000" || s1["FrontColor"] != "0xFF000000" {
+		t.Fatalf("expected transparent slot 1 upgraded to 0xFF000000, got %+v", s1)
+	}
+
+	// 3. Shrink 2 -> 1 zone -> CoversNum=1, slot 1 zeroed & disabled, len stays 8.
+	oneZone := []PrivacyMaskZone{twoZones[0]}
+	pm1, err := cl.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: xmBoolPtr(true), Zones: &oneZone})
+	if err != nil || !pm1.Enabled || len(pm1.Zones) != 1 {
+		t.Fatalf("SetPrivacyMask(shrink->1) = %+v, err=%v", pm1, err)
+	}
+	wm = dev.getConfigRaw("AVEnc.VideoWidget.[0]").(map[string]any)
+	if cn, _ := xmMediaToInt(wm["CoversNum"]); cn != 1 {
+		t.Fatalf("expected CoversNum=1 after shrink, got %v", wm["CoversNum"])
+	}
+	s1 = wm["Covers"].([]any)[1].(map[string]any)
+	if s1["EncodeBlend"] != false || s1["PreviewBlend"] != false || xmMediaParseRelPos(s1["RelativePos"]) != ([4]int{0, 0, 0, 0}) {
+		t.Fatalf("expected slot 1 disabled and zeroed after shrink, got %+v", s1)
+	}
+
+	// 4. Toggle off omitting Zones -> CoversNum=0, RelativePos preserved; toggle on -> CoversNum=1.
+	pmOff, err := cl.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: xmBoolPtr(false)})
+	if err != nil || pmOff.Enabled || len(pmOff.Zones) != 0 {
+		t.Fatalf("toggle off failed: %+v err=%v", pmOff, err)
+	}
+	if cn, _ := xmMediaToInt(dev.getConfigRaw("AVEnc.VideoWidget.[0]").(map[string]any)["CoversNum"]); cn != 0 {
+		t.Fatalf("expected CoversNum=0 on toggle off, got %d", cn)
+	}
+	pmOn, err := cl.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: xmBoolPtr(true)})
+	if err != nil || !pmOn.Enabled || len(pmOn.Zones) != 1 || pmOn.Zones[0].X != 141 || pmOn.Zones[0].Y != 86 {
+		t.Fatalf("toggle on failed: %+v err=%v", pmOn, err)
+	}
+	if cn, _ := xmMediaToInt(dev.getConfigRaw("AVEnc.VideoWidget.[0]").(map[string]any)["CoversNum"]); cn != 1 {
+		t.Fatalf("expected CoversNum=1 on toggle on, got %d", cn)
+	}
+
+	// --- Case B: Legacy fVideo.VideoWidget fallback when AVEnc.VideoWidget returns 607 ---
+	legacyDev := newXMMediaMockDevice()
+	legacyDev.setRet("AVEnc.VideoWidget.[0]", 607)
+	legacyDev.setRet("AVEnc.VideoWidget", 607)
+	legacyDev.setConfigRaw("fVideo.VideoWidget.[0]", map[string]any{
+		"Covers":    []any{},
+		"CoversNum": 0,
+	})
+	legacyDev.setAbilityRaw("BlindCapability", map[string]any{"BlindCoverNum": 4})
+	legacyCl := startMockCGIMediaClient(t, legacyDev)
+
+	legacyZones := []PrivacyMaskZone{{X: 70, Y: 58, W: 140, H: 115}}
+	pmLeg, err := legacyCl.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: xmBoolPtr(true), Zones: &legacyZones})
+	if err != nil || !pmLeg.Enabled || len(pmLeg.Zones) != 1 || pmLeg.Zones[0].X != 70 {
+		t.Fatalf("fVideo.VideoWidget fallback failed: %+v err=%v", pmLeg, err)
+	}
+	legWM := legacyDev.getConfigRaw("fVideo.VideoWidget.[0]").(map[string]any)
+	if cn, _ := xmMediaToInt(legWM["CoversNum"]); cn != 1 || len(legWM["Covers"].([]any)) != 4 {
+		t.Fatalf("expected fVideo.VideoWidget padded to 4 slots with CoversNum=1, got %+v", legWM)
+	}
+	legC0 := legWM["Covers"].([]any)[0].(map[string]any)
+	if legC0["BackColor"] != "0xFF000000" || legC0["FrontColor"] != "0xFF000000" {
+		t.Fatalf("expected newly padded cover slot to use opaque 0xFF000000, got %+v", legC0)
 	}
 }
 

@@ -310,8 +310,8 @@ func (c *Client) GetMediaConfig(ctx context.Context) (*MediaConfig, error) {
 		if ovlEl := videoEl.Child("Overlay"); ovlEl != nil {
 			mc.OSD = parseOSDElem(ovlEl)
 		}
-		if maskEl := videoEl.Child("Mask"); maskEl != nil {
-			mc.Mask = parsePrivacyMaskElem(maskEl)
+		if videoEl.Child("Mask") != nil {
+			mc.Mask = parsePrivacyMaskFromVideoElem(videoEl)
 		}
 	}
 

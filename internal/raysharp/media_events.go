@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -768,10 +769,10 @@ func (c *Client) SetFullOSD(ctx context.Context, channel int, upd FullOSDUpdate)
 }
 
 // ============================================================================
-// 4. Privacy Mask (/API/ChannelConfig/VideoCover/{Range,Get,Set}, native 704x576)
+// 4. Privacy Mask (/API/ChannelConfig/VideoCover/{Range,Get,Set}, 704x576 PAL)
 // ============================================================================
 
-// PrivacyMaskRect is a native 704x576 PAL rectangle in VideoCover.
+// PrivacyMaskRect is a canonical 704x576 PAL rectangle in VideoCover.
 type PrivacyMaskRect struct {
 	Left   int `json:"left"`
 	Top    int `json:"top"`
@@ -795,67 +796,325 @@ type PrivacyMaskConfig struct {
 	Zones    []PrivacyMaskZoneItem `json:"zones"`
 }
 
-// GetPrivacyMask reads /API/ChannelConfig/VideoCover/Get (and optional /Range for maxZones).
-func (c *Client) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskConfig, error) {
-	chKey := ChannelKey(channel)
+type videoCoverRangeInfo struct {
+	maxZones int
+	canvasW  int
+	canvasH  int
+}
+
+func rsClampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func rsNormalizeCanvasDim(v, fallback int) int {
+	if v <= 0 {
+		return fallback
+	}
+	switch v {
+	case 703, 704:
+		return CanonicalPALWidth
+	case 575, 576:
+		return CanonicalPALHeight
+	case 9999, 10000:
+		return 10000
+	case 99, 100:
+		return 100
+	default:
+		return v
+	}
+}
+
+func rsScalePrivacyRect(r PrivacyMaskRect, srcW, srcH, dstW, dstH int) PrivacyMaskRect {
+	if r.Width <= 0 || r.Height <= 0 || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
+		return PrivacyMaskRect{}
+	}
+	if srcW == dstW && srcH == dstH {
+		l := rsClampInt(r.Left, 0, dstW)
+		t := rsClampInt(r.Top, 0, dstH)
+		w := rsClampInt(r.Width, 0, dstW-l)
+		h := rsClampInt(r.Height, 0, dstH-t)
+		return PrivacyMaskRect{Left: l, Top: t, Width: w, Height: h}
+	}
+	sx1 := rsClampInt(r.Left, 0, srcW)
+	sy1 := rsClampInt(r.Top, 0, srcH)
+	sx2 := rsClampInt(r.Left+r.Width, sx1, srcW)
+	sy2 := rsClampInt(r.Top+r.Height, sy1, srcH)
+
+	x1 := rsClampInt(int(math.Round(float64(sx1)*float64(dstW)/float64(srcW))), 0, dstW)
+	y1 := rsClampInt(int(math.Round(float64(sy1)*float64(dstH)/float64(srcH))), 0, dstH)
+	x2 := rsClampInt(int(math.Round(float64(sx2)*float64(dstW)/float64(srcW))), x1, dstW)
+	y2 := rsClampInt(int(math.Round(float64(sy2)*float64(dstH)/float64(srcH))), y1, dstH)
+
+	if sx2 > sx1 && x2 <= x1 {
+		if x1 < dstW {
+			x2 = x1 + 1
+		} else {
+			x1 = dstW - 1
+			x2 = dstW
+		}
+	}
+	if sy2 > sy1 && y2 <= y1 {
+		if y1 < dstH {
+			y2 = y1 + 1
+		} else {
+			y1 = dstH - 1
+			y2 = dstH
+		}
+	}
+	return PrivacyMaskRect{Left: x1, Top: y1, Width: x2 - x1, Height: y2 - y1}
+}
+
+func (c *Client) callVideoCoverGet(ctx context.Context) (string, *APIEnvelope, error) {
 	env, err := c.Call(ctx, "ChannelConfig/VideoCover/Get", map[string]any{})
+	if err == nil {
+		return "ChannelConfig/VideoCover", env, nil
+	}
+	if errors.Is(err, ErrUnsupported) {
+		if env2, err2 := c.Call(ctx, "Display/VideoCover/Get", map[string]any{}); err2 == nil {
+			return "Display/VideoCover", env2, nil
+		}
+	}
+	return "ChannelConfig/VideoCover", nil, err
+}
+
+func rsExtractVideoCoverChannelMap(raw json.RawMessage, channel int, chKey string) (chMap map[string]any, wrapped bool, err error) {
+	var top map[string]any
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return nil, false, err
+	}
+	if ci, ok := top["channel_info"].(map[string]any); ok {
+		cm, exists := ci[chKey].(map[string]any)
+		if !exists {
+			return nil, true, fmt.Errorf("raysharp VideoCover/Get: channel %s not found: %w", chKey, ErrUnsupported)
+		}
+		return cm, true, nil
+	}
+	// Single-channel flat IPC fallback (when channel_info wrapper is absent).
+	if channel == 0 {
+		if _, hasZI := top["zone_info"]; hasZI {
+			return top, false, nil
+		}
+		if _, hasEn := top["privacy_zone_enable"]; hasEn {
+			return top, false, nil
+		}
+	}
+	return nil, false, fmt.Errorf("raysharp VideoCover/Get: channel %s not found: %w", chKey, ErrUnsupported)
+}
+
+func rsVideoCoverEnableKey(chMap map[string]any) (string, bool) {
+	for _, k := range []string{"privacy_zone_enable", "video_cover_enable", "switch", "enable"} {
+		if v, ok := chMap[k]; ok {
+			b, _ := v.(bool)
+			return k, b
+		}
+	}
+	return "privacy_zone_enable", false
+}
+
+func rsVideoCoverZoneEnableKey(zm map[string]any) (string, bool) {
+	for _, k := range []string{"zone_enable", "enable", "switch"} {
+		if v, ok := zm[k]; ok {
+			b, _ := v.(bool)
+			return k, b
+		}
+	}
+	return "zone_enable", false
+}
+
+func rsParseVideoCoverRectMap(rm map[string]any) (PrivacyMaskRect, bool) {
+	if rm == nil {
+		return PrivacyMaskRect{}, false
+	}
+	_, hasLeft := rm["left"]
+	_, hasTop := rm["top"]
+	_, hasWidth := rm["width"]
+	_, hasHeight := rm["height"]
+	if hasLeft || hasTop || hasWidth || hasHeight {
+		return PrivacyMaskRect{
+			Left:   flexAnyInt(rm["left"]),
+			Top:    flexAnyInt(rm["top"]),
+			Width:  flexAnyInt(rm["width"]),
+			Height: flexAnyInt(rm["height"]),
+		}, false
+	}
+	_, hasX := rm["x"]
+	_, hasY := rm["y"]
+	_, hasW := rm["w"]
+	_, hasH := rm["h"]
+	if hasX || hasY || hasW || hasH {
+		return PrivacyMaskRect{
+			Left:   flexAnyInt(rm["x"]),
+			Top:    flexAnyInt(rm["y"]),
+			Width:  flexAnyInt(rm["w"]),
+			Height: flexAnyInt(rm["h"]),
+		}, true
+	}
+	return PrivacyMaskRect{}, false
+}
+
+func rsWriteVideoCoverRectMap(existing map[string]any, r PrivacyMaskRect) map[string]any {
+	out := make(map[string]any, 4)
+	for k, v := range existing {
+		out[k] = v
+	}
+	_, useXYWH := rsParseVideoCoverRectMap(existing)
+	if useXYWH {
+		out["x"] = r.Left
+		out["y"] = r.Top
+		out["w"] = r.Width
+		out["h"] = r.Height
+		return out
+	}
+	out["left"] = r.Left
+	out["top"] = r.Top
+	out["width"] = r.Width
+	out["height"] = r.Height
+	return out
+}
+
+func (c *Client) getVideoCoverRange(ctx context.Context, prefix, chKey string) videoCoverRangeInfo {
+	info := videoCoverRangeInfo{
+		canvasW: CanonicalPALWidth,
+		canvasH: CanonicalPALHeight,
+	}
+	rngEnv, err := c.Call(ctx, prefix+"/Range", map[string]any{})
 	if err != nil {
-		return PrivacyMaskConfig{}, err
+		return info
 	}
-	var payload struct {
-		ChannelInfo map[string]struct {
-			Reason            string                `json:"reason"`
-			PrivacyZoneEnable bool                  `json:"privacy_zone_enable"`
-			ZoneInfo          []PrivacyMaskZoneItem `json:"zone_info"`
-		} `json:"channel_info"`
-	}
-	if err := json.Unmarshal(env.Data, &payload); err != nil {
-		return PrivacyMaskConfig{}, fmt.Errorf("raysharp VideoCover/Get decode: %w", err)
-	}
-	chData, ok := payload.ChannelInfo[chKey]
-	if !ok {
-		return PrivacyMaskConfig{}, fmt.Errorf("raysharp VideoCover/Get: channel %s not found: %w", chKey, ErrUnsupported)
-	}
-	if chData.Reason != "" && len(chData.ZoneInfo) == 0 {
-		return PrivacyMaskConfig{}, &APIError{Path: "ChannelConfig/VideoCover/Get", Reason: chData.Reason}
+	var root map[string]any
+	if json.Unmarshal(rngEnv.Data, &root) != nil {
+		return info
 	}
 
-	maxZones := len(chData.ZoneInfo)
-	if rngEnv, rErr := c.Call(ctx, "ChannelConfig/VideoCover/Range", map[string]any{}); rErr == nil {
-		var rng struct {
-			ChannelInfo struct {
-				Items map[string]struct {
-					Items struct {
-						ZoneInfo struct {
-							MaxSize int `json:"max_size"`
-							Max     int `json:"max"`
-						} `json:"zone_info"`
-					} `json:"items"`
-				} `json:"items"`
-			} `json:"channel_info"`
+	var zi map[string]any
+	if ci, ok := root["channel_info"].(map[string]any); ok {
+		if items, ok := ci["items"].(map[string]any); ok {
+			chNode, ok := items[chKey].(map[string]any)
+			if !ok {
+				chNode, _ = items["CH1"].(map[string]any)
+			}
+			if chNode != nil {
+				if sub, ok := chNode["items"].(map[string]any); ok {
+					zi, _ = sub["zone_info"].(map[string]any)
+				}
+				if zi == nil {
+					zi, _ = chNode["zone_info"].(map[string]any)
+				}
+			}
+		} else if chNode, ok := ci[chKey].(map[string]any); ok {
+			zi, _ = chNode["zone_info"].(map[string]any)
 		}
-		if json.Unmarshal(rngEnv.Data, &rng) == nil {
-			if ci, ok := rng.ChannelInfo.Items[chKey]; ok {
-				if ci.Items.ZoneInfo.MaxSize > maxZones {
-					maxZones = ci.Items.ZoneInfo.MaxSize
-				} else if ci.Items.ZoneInfo.Max > maxZones {
-					maxZones = ci.Items.ZoneInfo.Max
+	}
+	if zi == nil {
+		zi, _ = root["zone_info"].(map[string]any)
+	}
+	if zi == nil {
+		return info
+	}
+
+	for _, k := range []string{"max_size", "max_len", "max_num", "max"} {
+		if v := flexAnyInt(zi[k]); v > info.maxZones {
+			info.maxZones = v
+		}
+	}
+
+	// Optional native coordinate bounds from zone_info.items.rect.items.{left,top,width,height}.max
+	var rectItems map[string]any
+	if zItems, ok := zi["items"].(map[string]any); ok {
+		if rNode, ok := zItems["rect"].(map[string]any); ok {
+			if rSub, ok := rNode["items"].(map[string]any); ok {
+				rectItems = rSub
+			} else {
+				rectItems = rNode
+			}
+		}
+	}
+	if rectItems != nil {
+		var maxW, maxH int
+		for _, k := range []string{"left", "width", "x", "w"} {
+			if m, ok := rectItems[k].(map[string]any); ok {
+				if v := flexAnyInt(m["max"]); v > maxW {
+					maxW = v
 				}
 			}
 		}
+		for _, k := range []string{"top", "height", "y", "h"} {
+			if m, ok := rectItems[k].(map[string]any); ok {
+				if v := flexAnyInt(m["max"]); v > maxH {
+					maxH = v
+				}
+			}
+		}
+		if maxW > 0 && maxH > 0 {
+			info.canvasW = rsNormalizeCanvasDim(maxW, CanonicalPALWidth)
+			info.canvasH = rsNormalizeCanvasDim(maxH, CanonicalPALHeight)
+		}
+	}
+	return info
+}
+
+// GetPrivacyMask reads /API/ChannelConfig/VideoCover/Get (with Display/VideoCover
+// fallback) and /Range for maxZones and native coordinate bounds, returning zones
+// on the canonical 704x576 PAL canvas.
+func (c *Client) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskConfig, error) {
+	chKey := ChannelKey(channel)
+	prefix, env, err := c.callVideoCoverGet(ctx)
+	if err != nil {
+		return PrivacyMaskConfig{}, err
+	}
+	chMap, _, err := rsExtractVideoCoverChannelMap(env.Data, channel, chKey)
+	if err != nil {
+		return PrivacyMaskConfig{}, err
+	}
+	rawSlots, _ := chMap["zone_info"].([]any)
+	if reason, _ := chMap["reason"].(string); reason != "" && len(rawSlots) == 0 {
+		return PrivacyMaskConfig{}, &APIError{Path: prefix + "/Get", Reason: reason}
+	}
+
+	rng := c.getVideoCoverRange(ctx, prefix, chKey)
+	maxZones := len(rawSlots)
+	if rng.maxZones > maxZones {
+		maxZones = rng.maxZones
 	}
 	if maxZones <= 0 {
 		maxZones = 4
 	}
 
-	active := make([]PrivacyMaskZoneItem, 0, len(chData.ZoneInfo))
-	for _, z := range chData.ZoneInfo {
-		if z.ZoneEnable && z.Rect.Width > 0 && z.Rect.Height > 0 {
-			active = append(active, z)
+	_, enabled := rsVideoCoverEnableKey(chMap)
+	active := make([]PrivacyMaskZoneItem, 0, len(rawSlots))
+	for i, rawSlot := range rawSlots {
+		zm, ok := rawSlot.(map[string]any)
+		if !ok {
+			continue
 		}
+		_, zEn := rsVideoCoverZoneEnableKey(zm)
+		rm, _ := zm["rect"].(map[string]any)
+		rawRect, _ := rsParseVideoCoverRectMap(rm)
+		if !zEn || rawRect.Width <= 0 || rawRect.Height <= 0 {
+			continue
+		}
+		canonRect := rsScalePrivacyRect(rawRect, rng.canvasW, rng.canvasH, CanonicalPALWidth, CanonicalPALHeight)
+		if canonRect.Width <= 0 || canonRect.Height <= 0 {
+			continue
+		}
+		zNo := flexAnyInt(zm["zone_no"])
+		if zNo == 0 {
+			zNo = i + 1
+		}
+		active = append(active, PrivacyMaskZoneItem{
+			ZoneNo:     zNo,
+			ZoneEnable: true,
+			Rect:       canonRect,
+		})
 	}
 	return PrivacyMaskConfig{
-		Enabled:  chData.PrivacyZoneEnable,
+		Enabled:  enabled,
 		MaxZones: maxZones,
 		CanvasW:  CanonicalPALWidth,
 		CanvasH:  CanonicalPALHeight,
@@ -863,69 +1122,105 @@ func (c *Client) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskCo
 	}, nil
 }
 
-// SetPrivacyMask writes /API/ChannelConfig/VideoCover/Set using GET-Modify-SET.
-// Passing zones == nil preserves existing rectangles; passing an empty non-nil
-// slice clears all slots.
+// SetPrivacyMask writes /API/ChannelConfig/VideoCover/Set (or Display/VideoCover/Set)
+// using lossless GET-Modify-SET, respecting /Range max_size (e.g. 4 on IPC, 6-8 on NVR),
+// preserving fixed slot count and unknown sibling slot fields, zeroing/disabling unused
+// trailing slots, and returning live read-back state. Passing zones == nil preserves
+// existing rectangles; passing an empty non-nil slice clears all slots.
 func (c *Client) SetPrivacyMask(ctx context.Context, channel int, enabled *bool, zones *[]PrivacyMaskRect) (PrivacyMaskConfig, error) {
+	if enabled == nil && zones == nil {
+		return c.GetPrivacyMask(ctx, channel)
+	}
 	chKey := ChannelKey(channel)
-	env, err := c.Call(ctx, "ChannelConfig/VideoCover/Get", map[string]any{})
+	prefix, env, err := c.callVideoCoverGet(ctx)
 	if err != nil {
 		return PrivacyMaskConfig{}, err
 	}
-	var payload struct {
-		ChannelInfo map[string]map[string]any `json:"channel_info"`
+	chMap, wrapped, err := rsExtractVideoCoverChannelMap(env.Data, channel, chKey)
+	if err != nil {
+		return PrivacyMaskConfig{}, err
 	}
-	if err := json.Unmarshal(env.Data, &payload); err != nil {
-		return PrivacyMaskConfig{}, fmt.Errorf("raysharp VideoCover/Get decode: %w", err)
-	}
-	chMap, ok := payload.ChannelInfo[chKey]
-	if !ok {
-		return PrivacyMaskConfig{}, fmt.Errorf("raysharp VideoCover/Get: channel %s not found: %w", chKey, ErrUnsupported)
-	}
+	existingSlots, _ := chMap["zone_info"].([]any)
 	if reason, _ := chMap["reason"].(string); reason != "" && chMap["zone_info"] == nil {
-		return PrivacyMaskConfig{}, &APIError{Path: "ChannelConfig/VideoCover/Get", Reason: reason}
+		return PrivacyMaskConfig{}, &APIError{Path: prefix + "/Get", Reason: reason}
 	}
 
+	rng := c.getVideoCoverRange(ctx, prefix, chKey)
 	maxZones := 4
-	if zi, ok := chMap["zone_info"].([]any); ok && len(zi) > maxZones {
-		maxZones = len(zi)
+	if len(existingSlots) > maxZones {
+		maxZones = len(existingSlots)
+	}
+	if rng.maxZones > maxZones {
+		maxZones = rng.maxZones
 	}
 
+	enKey, _ := rsVideoCoverEnableKey(chMap)
 	if enabled != nil {
-		chMap["privacy_zone_enable"] = *enabled
+		chMap[enKey] = *enabled
 	}
 	if zones != nil {
 		in := *zones
 		if len(in) > maxZones {
 			return PrivacyMaskConfig{}, fmt.Errorf("raysharp VideoCover: %d zones exceed max %d: %w", len(in), maxZones, ErrInvalidParam)
 		}
-		slots := make([]PrivacyMaskZoneItem, 0, maxZones)
-		for i := 0; i < maxZones; i++ {
-			if i < len(in) {
-				r := in[i]
-				if r.Left < 0 || r.Top < 0 || r.Width <= 0 || r.Height <= 0 ||
-					r.Left+r.Width > CanonicalPALWidth || r.Top+r.Height > CanonicalPALHeight {
-					return PrivacyMaskConfig{}, fmt.Errorf("raysharp VideoCover: zone[%d] out of 704x576 bounds: %w", i, ErrInvalidParam)
-				}
-				slots = append(slots, PrivacyMaskZoneItem{
-					ZoneNo:     i + 1,
-					ZoneEnable: true,
-					Rect:       r,
-				})
-			} else {
-				slots = append(slots, PrivacyMaskZoneItem{
-					ZoneNo:     i + 1,
-					ZoneEnable: false,
-					Rect:       PrivacyMaskRect{},
-				})
+		for i, r := range in {
+			if r.Left < 0 || r.Top < 0 || r.Width <= 0 || r.Height <= 0 ||
+				r.Left+r.Width > CanonicalPALWidth || r.Top+r.Height > CanonicalPALHeight {
+				return PrivacyMaskConfig{}, fmt.Errorf("raysharp VideoCover: zone[%d] out of 704x576 bounds: %w", i, ErrInvalidParam)
 			}
+		}
+
+		// Preserve device's zone_no base (1-based standard, or 0-based if existing[0].zone_no==0).
+		zoneNoBase := 1
+		if len(existingSlots) > 0 {
+			if sm0, ok := existingSlots[0].(map[string]any); ok {
+				if _, hasZN := sm0["zone_no"]; hasZN && flexAnyInt(sm0["zone_no"]) == 0 {
+					zoneNoBase = 0
+				}
+			}
+		}
+
+		targetSlots := len(existingSlots)
+		if targetSlots < maxZones {
+			targetSlots = maxZones
+		}
+		slots := make([]map[string]any, 0, targetSlots)
+		for i := 0; i < targetSlots; i++ {
+			slot := make(map[string]any)
+			var existingRect map[string]any
+			if i < len(existingSlots) {
+				if sm, ok := existingSlots[i].(map[string]any); ok {
+					for k, v := range sm {
+						slot[k] = v
+					}
+					existingRect, _ = sm["rect"].(map[string]any)
+				}
+			}
+			if _, hasZN := slot["zone_no"]; !hasZN {
+				slot["zone_no"] = i + zoneNoBase
+			}
+			zEnKey, _ := rsVideoCoverZoneEnableKey(slot)
+			if i < len(in) {
+				wireRect := rsScalePrivacyRect(in[i], CanonicalPALWidth, CanonicalPALHeight, rng.canvasW, rng.canvasH)
+				slot[zEnKey] = true
+				slot["rect"] = rsWriteVideoCoverRectMap(existingRect, wireRect)
+			} else {
+				slot[zEnKey] = false
+				slot["rect"] = rsWriteVideoCoverRectMap(existingRect, PrivacyMaskRect{})
+			}
+			slots = append(slots, slot)
 		}
 		chMap["zone_info"] = slots
 	}
+	delete(chMap, "reason")
 
-	if _, err := c.Call(ctx, "ChannelConfig/VideoCover/Set", map[string]any{
-		"channel_info": map[string]any{chKey: chMap},
-	}); err != nil {
+	var setBody map[string]any
+	if wrapped {
+		setBody = map[string]any{"channel_info": map[string]any{chKey: chMap}}
+	} else {
+		setBody = chMap
+	}
+	if _, err := c.Call(ctx, prefix+"/Set", setBody); err != nil {
 		return PrivacyMaskConfig{}, err
 	}
 	return c.GetPrivacyMask(ctx, channel)

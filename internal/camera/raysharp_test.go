@@ -974,10 +974,22 @@ func TestRaysharpNVRAll22PlusInterfaces(t *testing.T) {
 		t.Fatalf("expected ErrInvalidParam for out-of-bounds nameX, got %v", err)
 	}
 
-	// 4. PrivacyMaskManager (native 704x576)
+	// 4. PrivacyMaskManager (native 704x576, honoring NVR Range max_size=6)
 	pm, err := cam.GetPrivacyMask(ctx, 0)
 	if err != nil || !pm.Enabled || pm.MaxZones != 6 || len(pm.Zones) != 1 || pm.Zones[0].W != 100 {
 		t.Fatalf("GetPrivacyMask unexpected: err=%v pm=%+v", err, pm)
+	}
+	sixZones := []PrivacyMaskZone{
+		{X: 10, Y: 20, W: 80, H: 60},
+		{X: 110, Y: 20, W: 80, H: 60},
+		{X: 210, Y: 20, W: 80, H: 60},
+		{X: 310, Y: 20, W: 80, H: 60},
+		{X: 410, Y: 20, W: 80, H: 60},
+		{X: 510, Y: 20, W: 80, H: 60},
+	}
+	pm6, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Zones: &sixZones})
+	if err != nil || len(pm6.Zones) != 6 || pm6.Zones[5].X != 510 {
+		t.Fatalf("SetPrivacyMask(6 zones on NVR max_size=6) unexpected: err=%v pm6=%+v", err, pm6)
 	}
 	newZones := []PrivacyMaskZone{{X: 50, Y: 60, W: 120, H: 90}, {X: 200, Y: 200, W: 80, H: 80}}
 	pm2, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Zones: &newZones})

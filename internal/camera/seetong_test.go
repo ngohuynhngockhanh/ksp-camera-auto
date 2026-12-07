@@ -123,7 +123,7 @@ func newMockSeetongCamServer(t *testing.T, model string) *mockSeetongCamServer {
 			`</Encode>` +
 			`<Capture Brightness="128" Contrast="153" Saturation="102" Sharpness="128" BackLight="1" DayNight="AUTO" WhiteBalance="AUTO" TVSystem="50Hz" HFlip="0" VFlip="1" Rotation="0" TNF="40" SNF="35" LDC="0"/>` +
 			`<Overlay Enable="1" Transparency="10"><TimeOverlay Enable="1" PosX="16" PosY="16" Format="YYYY-MM-DD" WeekDisplayEn="1"/><TitleOverlay Enable="1" PosX="16" PosY="520" Title="42c3a06e203031"/></Overlay>` +
-			`<Mask Enable="1"><MainStream><Area1 PosX="100" PosY="100" Width="120" Height="90"/><Area2 PosX="0" PosY="0" Width="0" Height="0"/><Area3 PosX="0" PosY="0" Width="0" Height="0"/><Area4 PosX="0" PosY="0" Width="0" Height="0"/></MainStream><SubStream><Area1 PosX="100" PosY="100" Width="120" Height="90"/><Area2 PosX="0" PosY="0" Width="0" Height="0"/><Area3 PosX="0" PosY="0" Width="0" Height="0"/><Area4 PosX="0" PosY="0" Width="0" Height="0"/></SubStream></Mask>` +
+			`<Mask Enable="1"><MainStream Area1PosX="364" Area1PosY="250" Area1Width="436" Area1Height="225" Area2PosX="0" Area2PosY="0" Area2Width="0" Area2Height="0" Area3PosX="0" Area3PosY="0" Area3Width="0" Area3Height="0" Area4PosX="0" Area4PosY="0" Area4Width="0" Area4Height="0"/><SubStream Area1PosX="114" Area1PosY="78" Area1Width="136" Area1Height="70" Area2PosX="0" Area2PosY="0" Area2Width="0" Area2Height="0" Area3PosX="0" Area3PosY="0" Area3Width="0" Area3Height="0" Area4PosX="0" Area4PosY="0" Area4Width="0" Area4Height="0"/></Mask>` +
 			`</Video>`
 	}
 
@@ -653,14 +653,37 @@ func TestSeetongAllSupportedInterfaces(t *testing.T) {
 		t.Fatalf("SetOSDConfig: %v", err)
 	}
 
-	// PrivacyMaskManager
+	// PrivacyMaskManager (native 2560x1440 / 800x448 pixel wire <-> canonical 704x576 PAL)
 	pm := cam.(PrivacyMaskManager)
 	mask, err := pm.GetPrivacyMask(ctx, 0)
-	if err != nil || !mask.Enabled || len(mask.Zones) != 1 || mask.Zones[0].W != 120 {
+	if err != nil || !mask.Enabled || len(mask.Zones) != 1 || mask.Zones[0].X != 100 || mask.Zones[0].Y != 100 || mask.Zones[0].W != 120 || mask.Zones[0].H != 90 {
 		t.Errorf("GetPrivacyMask = %+v, err=%v", mask, err)
 	}
-	if _, err := pm.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: seetongBoolPtr(false)}); err != nil {
-		t.Fatalf("SetPrivacyMask: %v", err)
+	// Disable clears all 4 slots and reads back disabled/empty.
+	maskOff, err := pm.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: seetongBoolPtr(false)})
+	if err != nil || maskOff.Enabled || len(maskOff.Zones) != 0 {
+		t.Fatalf("SetPrivacyMask(false): %+v err=%v", maskOff, err)
+	}
+	// Passing non-empty Zones with Enabled=nil while currently disabled must auto-enable
+	// (live Seetong firmware has no separate master Enable switch) and scale to 2560x1440 / 800x448!
+	newZones := []PrivacyMaskZone{{X: 141, Y: 58, W: 211, H: 115}, {X: 422, Y: 346, W: 176, H: 115}}
+	maskOn, err := pm.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Zones: &newZones})
+	if err != nil || !maskOn.Enabled || len(maskOn.Zones) != 2 ||
+		maskOn.Zones[0] != newZones[0] || maskOn.Zones[1] != newZones[1] {
+		t.Fatalf("SetPrivacyMask(Zones-only from disabled): %+v err=%v", maskOn, err)
+	}
+	srv.mu.Lock()
+	lastMaskWire := srv.lastSet529
+	srv.mu.Unlock()
+	if !strings.Contains(lastMaskWire, `<MainStream Area1PosX="513" Area1PosY="145" Area1Width="767" Area1Height="288" Area2PosX="1535" Area2PosY="865" Area2Width="640" Area2Height="288" Area3PosX="0"`) ||
+		!strings.Contains(lastMaskWire, `<SubStream Area1PosX="160" Area1PosY="45" Area1Width="240" Area1Height="90"`) {
+		t.Fatalf("Seetong SET 529 wire scaling mismatch: %s", lastMaskWire)
+	}
+	// Explicit empty Zones clears all 4 slots cleanly.
+	emptyZones := []PrivacyMaskZone{}
+	maskClr, err := pm.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Zones: &emptyZones})
+	if err != nil || maskClr.Enabled || len(maskClr.Zones) != 0 {
+		t.Fatalf("SetPrivacyMask(empty): %+v err=%v", maskClr, err)
 	}
 
 	// MotionManager (4x3 <-> 22x18 grid)

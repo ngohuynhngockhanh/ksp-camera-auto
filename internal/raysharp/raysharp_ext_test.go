@@ -697,3 +697,230 @@ func TestRaysharpFindRecordingsDateFormatAndDiskless(t *testing.T) {
 		t.Fatalf("FindRecordings (disk present + param_error) = %v, want ErrInvalidParam", err)
 	}
 }
+
+func TestPrivacyMaskRangeMaxZonesLosslessRMWAndDisplayFallback(t *testing.T) {
+	ctx := context.Background()
+
+	// --- Case A: NVR with /Range max_size=6 while /Get starts with 4 slots + extra slot keys ---
+	var (
+		mu       sync.Mutex
+		setCalls int
+		ch1State = map[string]any{
+			"status":              "Online",
+			"reason":              "",
+			"privacy_zone_enable": true,
+			"zone_info": []any{
+				map[string]any{"zone_no": 1, "zone_enable": true, "color": "#000000", "zone_type": "black", "rect": map[string]any{"left": 10, "top": 20, "width": 100, "height": 80}},
+				map[string]any{"zone_no": 2, "zone_enable": false, "color": "#000000", "rect": map[string]any{"left": 0, "top": 0, "width": 0, "height": 0}},
+				map[string]any{"zone_no": 3, "zone_enable": false, "color": "#000000", "rect": map[string]any{"left": 0, "top": 0, "width": 0, "height": 0}},
+				map[string]any{"zone_no": 4, "zone_enable": false, "color": "#000000", "rect": map[string]any{"left": 0, "top": 0, "width": 0, "height": 0}},
+			},
+		}
+	)
+	nvrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var env struct {
+			Data map[string]any `json:"data"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&env)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/API/Web/Login" {
+			w.Header().Set("Set-Cookie", "session_80=rs-pm;HttpOnly;path=/")
+			w.Header().Set("X-csrftoken", "rs-pm-csrf")
+			_, _ = w.Write([]byte(`{"result":"success","device_type":"N10256-16HDD","data":{}}`))
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/API/ChannelConfig/VideoCover/Get":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": "success",
+				"data":   map[string]any{"channel_info": map[string]any{"CH1": ch1State}},
+			})
+		case "/API/ChannelConfig/VideoCover/Range":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": "success",
+				"data": map[string]any{
+					"channel_info": map[string]any{
+						"items": map[string]any{
+							"CH1": map[string]any{
+								"items": map[string]any{
+									"zone_info": map[string]any{
+										"max_size": 6,
+										"items": map[string]any{
+											"rect": map[string]any{
+												"items": map[string]any{
+													"left":   map[string]any{"min": 0, "max": 704},
+													"top":    map[string]any{"min": 0, "max": 576},
+													"width":  map[string]any{"min": 0, "max": 704},
+													"height": map[string]any{"min": 0, "max": 576},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+		case "/API/ChannelConfig/VideoCover/Set":
+			setCalls++
+			if ci, ok := env.Data["channel_info"].(map[string]any); ok {
+				if cm, ok := ci["CH1"].(map[string]any); ok {
+					ch1State = cm
+				}
+			}
+			_, _ = w.Write([]byte(`{"result":"success","data":{}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer nvrSrv.Close()
+
+	cl := NewWithBaseURL(nvrSrv.URL, testFixtureUser, testFixtureCred, 5*time.Second)
+	defer cl.Close()
+
+	// 1. No-op update must issue zero VideoCover/Set calls.
+	pm0, err := cl.SetPrivacyMask(ctx, 0, nil, nil)
+	if err != nil || pm0.MaxZones != 6 || len(pm0.Zones) != 1 || setCalls != 0 {
+		t.Fatalf("no-op SetPrivacyMask = %+v, err=%v, setCalls=%d", pm0, err, setCalls)
+	}
+
+	// 2. Writing 5 zones (valid because /Range max_size=6 even though /Get started with 4 slots)
+	// must succeed, pad to 6 slots, preserve extra slot keys, strip empty reason, and disable slot 6.
+	fiveZones := []PrivacyMaskRect{
+		{Left: 10, Top: 10, Width: 80, Height: 60},
+		{Left: 110, Top: 10, Width: 80, Height: 60},
+		{Left: 210, Top: 10, Width: 80, Height: 60},
+		{Left: 310, Top: 10, Width: 80, Height: 60},
+		{Left: 410, Top: 10, Width: 80, Height: 60},
+	}
+	enTrue := true
+	pm5, err := cl.SetPrivacyMask(ctx, 0, &enTrue, &fiveZones)
+	if err != nil || !pm5.Enabled || pm5.MaxZones != 6 || len(pm5.Zones) != 5 {
+		t.Fatalf("SetPrivacyMask(5 zones) = %+v, err=%v", pm5, err)
+	}
+	mu.Lock()
+	if _, hasReason := ch1State["reason"]; hasReason {
+		mu.Unlock()
+		t.Fatalf("expected stale empty reason deleted from VideoCover/Set payload")
+	}
+	ziRaw := ch1State["zone_info"].([]any)
+	if len(ziRaw) != 6 {
+		mu.Unlock()
+		t.Fatalf("expected 6 padded slots, got %d", len(ziRaw))
+	}
+	slot0 := ziRaw[0].(map[string]any)
+	slot5 := ziRaw[5].(map[string]any)
+	mu.Unlock()
+	if slot0["color"] != "#000000" || slot0["zone_type"] != "black" {
+		t.Fatalf("sibling slot fields clobbered by VideoCover/Set: %+v", slot0)
+	}
+	if slot5["zone_enable"] != false || flexAnyInt(slot5["zone_no"]) != 6 {
+		t.Fatalf("expected slot 6 disabled with zone_no=6, got %+v", slot5)
+	}
+
+	// 3. 7 zones (> max_size 6) must return ErrInvalidParam.
+	sevenZones := append(append([]PrivacyMaskRect(nil), fiveZones...),
+		PrivacyMaskRect{Left: 510, Top: 10, Width: 80, Height: 60},
+		PrivacyMaskRect{Left: 10, Top: 100, Width: 80, Height: 60},
+	)
+	if _, err := cl.SetPrivacyMask(ctx, 0, &enTrue, &sevenZones); !errors.Is(err, ErrInvalidParam) {
+		t.Fatalf("expected ErrInvalidParam for 7 > max 6 zones, got %v", err)
+	}
+
+	// 4. Shrink 5 -> 1 zone -> slots 2..6 disabled/zeroed, slot count stays 6.
+	oneZone := []PrivacyMaskRect{{Left: 50, Top: 60, Width: 120, Height: 90}}
+	pm1, err := cl.SetPrivacyMask(ctx, 0, nil, &oneZone)
+	if err != nil || !pm1.Enabled || len(pm1.Zones) != 1 || pm1.Zones[0].Rect != oneZone[0] {
+		t.Fatalf("shrink->1 failed: %+v err=%v", pm1, err)
+	}
+	mu.Lock()
+	ziAfter := ch1State["zone_info"].([]any)
+	mu.Unlock()
+	if len(ziAfter) != 6 || ziAfter[1].(map[string]any)["zone_enable"] != false {
+		t.Fatalf("expected 6 slots with slot 2 disabled after shrink, got %+v", ziAfter)
+	}
+
+	// --- Case B: Display/VideoCover fallback + flat IPC payload + switch + rect{x,y,w,h} + 0..10000 scale ---
+	var (
+		fbMu    sync.Mutex
+		fbState = map[string]any{
+			"switch": false,
+			"zone_info": []any{
+				map[string]any{"zone_no": 0, "enable": false, "rect": map[string]any{"x": 0, "y": 0, "w": 0, "h": 0}},
+				map[string]any{"zone_no": 1, "enable": false, "rect": map[string]any{"x": 0, "y": 0, "w": 0, "h": 0}},
+				map[string]any{"zone_no": 2, "enable": false, "rect": map[string]any{"x": 0, "y": 0, "w": 0, "h": 0}},
+				map[string]any{"zone_no": 3, "enable": false, "rect": map[string]any{"x": 0, "y": 0, "w": 0, "h": 0}},
+			},
+		}
+	)
+	fbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var env struct {
+			Data map[string]any `json:"data"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&env)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/API/Web/Login" {
+			w.Header().Set("Set-Cookie", "session_80=rs-fb;HttpOnly;path=/")
+			w.Header().Set("X-csrftoken", "rs-fb-csrf")
+			_, _ = w.Write([]byte(`{"result":"success","device_type":"IPC","data":{}}`))
+			return
+		}
+		fbMu.Lock()
+		defer fbMu.Unlock()
+		switch r.URL.Path {
+		case "/API/ChannelConfig/VideoCover/Get":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"version":"1.0","error_code":"not_found"}`))
+		case "/API/Display/VideoCover/Get":
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": "success", "data": fbState})
+		case "/API/Display/VideoCover/Range":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": "success",
+				"data": map[string]any{
+					"zone_info": map[string]any{
+						"max_size": 4,
+						"items": map[string]any{
+							"rect": map[string]any{
+								"items": map[string]any{
+									"x": map[string]any{"max": 10000},
+									"y": map[string]any{"max": 10000},
+									"w": map[string]any{"max": 10000},
+									"h": map[string]any{"max": 10000},
+								},
+							},
+						},
+					},
+				},
+			})
+		case "/API/Display/VideoCover/Set":
+			fbState = env.Data
+			_, _ = w.Write([]byte(`{"result":"success","data":{}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fbSrv.Close()
+
+	fbCl := NewWithBaseURL(fbSrv.URL, testFixtureUser, testFixtureCred, 5*time.Second)
+	defer fbCl.Close()
+
+	// PAL (176, 144, 352, 288) = exact 25%..75% X, 25%..75% Y -> 0..10000 wire (2500, 2500, 5000, 5000).
+	palZone := []PrivacyMaskRect{{Left: 176, Top: 144, Width: 352, Height: 288}}
+	pmFB, err := fbCl.SetPrivacyMask(ctx, 0, &enTrue, &palZone)
+	if err != nil || !pmFB.Enabled || len(pmFB.Zones) != 1 || pmFB.Zones[0].Rect != palZone[0] {
+		t.Fatalf("Display/VideoCover 0..10000 fallback failed: %+v err=%v", pmFB, err)
+	}
+	fbMu.Lock()
+	fbSlot0 := fbState["zone_info"].([]any)[0].(map[string]any)
+	fbRect0 := fbSlot0["rect"].(map[string]any)
+	fbSwitch := fbState["switch"]
+	fbMu.Unlock()
+	if fbSwitch != true || flexAnyInt(fbSlot0["zone_no"]) != 0 || fbSlot0["enable"] != true ||
+		flexAnyInt(fbRect0["x"]) != 2500 || flexAnyInt(fbRect0["y"]) != 2500 ||
+		flexAnyInt(fbRect0["w"]) != 5000 || flexAnyInt(fbRect0["h"]) != 5000 {
+		t.Fatalf("Display/VideoCover wire schema mismatch: switch=%v slot0=%+v", fbSwitch, fbSlot0)
+	}
+}

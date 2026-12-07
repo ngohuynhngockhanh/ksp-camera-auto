@@ -1687,8 +1687,12 @@ func (s *seetongCamera) SetOSDConfig(ctx context.Context, channel int, req OSDCo
 // 3. PrivacyMaskManager (/api/privacy-mask — 704x576 PAL 4 zones, GET 501 / SET 529)
 
 func mapSeetongPrivacyMask(pm *seetong.PrivacyMaskConfig) PrivacyMaskConfig {
-	zones := make([]PrivacyMaskZone, 0, len(pm.MainZones))
-	for _, z := range pm.MainZones {
+	srcZones := pm.MainZones
+	if len(srcZones) == 0 && len(pm.SubZones) > 0 {
+		srcZones = pm.SubZones
+	}
+	zones := make([]PrivacyMaskZone, 0, len(srcZones))
+	for _, z := range srcZones {
 		zones = append(zones, PrivacyMaskZone{X: z.X, Y: z.Y, W: z.W, H: z.H})
 	}
 	return PrivacyMaskConfig{
@@ -1726,11 +1730,14 @@ func (s *seetongCamera) SetPrivacyMask(ctx context.Context, channel int, req Pri
 	if err != nil {
 		return PrivacyMaskConfig{}, wrapSeetongErr("GetPrivacyMask", err)
 	}
-	enabled := cur.Enabled
-	if req.Enabled != nil {
-		enabled = *req.Enabled
+	if req.Enabled == nil && req.Zones == nil {
+		return mapSeetongPrivacyMask(cur), nil
 	}
+
 	zones := cur.MainZones
+	if len(zones) == 0 && len(cur.SubZones) > 0 {
+		zones = cur.SubZones
+	}
 	if req.Zones != nil {
 		zones = make([]seetong.PrivacyMaskZone, 0, len(*req.Zones))
 		for _, z := range *req.Zones {
@@ -1740,10 +1747,18 @@ func (s *seetongCamera) SetPrivacyMask(ctx context.Context, channel int, req Pri
 		}
 	}
 
-	if req.Enabled != nil || req.Zones != nil {
-		if _, err := s.client.SetPrivacyMask(ctx, enabled, zones); err != nil {
-			return PrivacyMaskConfig{}, wrapSeetongErr("SetPrivacyMask", err)
-		}
+	enabled := cur.Enabled
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	} else if req.Zones != nil {
+		// Live Seetong TR38Y22/TR38Y51 firmware has no separate <Mask Enable/>
+		// switch: passing non-empty zones without an explicit Enabled flag must
+		// activate them rather than inheriting disabled=false and zeroing them.
+		enabled = len(zones) > 0
+	}
+
+	if _, err := s.client.SetPrivacyMask(ctx, enabled, zones); err != nil {
+		return PrivacyMaskConfig{}, wrapSeetongErr("SetPrivacyMask", err)
 	}
 	return s.GetPrivacyMask(ctx, channel)
 }
