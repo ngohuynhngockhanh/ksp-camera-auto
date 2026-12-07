@@ -30,6 +30,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/importer"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mediaexport"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/seetong"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
@@ -228,8 +229,8 @@ func (s *Server) handleCamerasUpsert(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "host is required")
 		return
 	}
-	if req.Vendor != config.VendorDahua && req.Vendor != config.VendorHikvision && req.Vendor != config.VendorTiandy && req.Vendor != config.VendorRaysharp && req.Vendor != config.VendorXiongmai && req.Vendor != config.VendorTVT {
-		writeErr(w, http.StatusBadRequest, "vendor must be dahua, hikvision, tiandy, raysharp, xiongmai or tvt")
+	if req.Vendor != config.VendorDahua && req.Vendor != config.VendorHikvision && req.Vendor != config.VendorTiandy && req.Vendor != config.VendorRaysharp && req.Vendor != config.VendorXiongmai && req.Vendor != config.VendorTVT && req.Vendor != config.VendorSeetong {
+		writeErr(w, http.StatusBadRequest, "vendor must be dahua, hikvision, tiandy, raysharp, xiongmai, tvt or seetong")
 		return
 	}
 	if req.Port == 0 {
@@ -244,6 +245,11 @@ func (s *Server) handleCamerasUpsert(w http.ResponseWriter, r *http.Request) {
 			req.Port = s.cfg.Defaults.XiongmaiPort
 		case config.VendorTVT:
 			req.Port = s.cfg.Defaults.TVTPort
+		case config.VendorSeetong:
+			req.Port = s.cfg.Defaults.SeetongPort
+			if req.Port <= 0 {
+				req.Port = seetong.DefaultPort
+			}
 		default:
 			req.Port = s.cfg.Defaults.HikvisionPort
 		}
@@ -743,7 +749,7 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	if current, found := s.inv.Get(req.ID); found {
 		d = current
 	}
-	if (d.Vendor == config.VendorDahua && d.Port == 37777) || d.Vendor == config.VendorHikvision {
+	if (d.Vendor == config.VendorDahua && d.Port == 37777) || d.Vendor == config.VendorHikvision || d.Vendor == config.VendorSeetong {
 		if identity, supported := cam.(camera.DeviceIdentity); supported {
 			if serial, serialErr := identity.GetSerialNumber(ctx); serialErr == nil && serial != "" {
 				d.SerialNumber = serial
@@ -830,7 +836,7 @@ func (s *Server) openDeviceCamera(w http.ResponseWriter, r *http.Request, id str
 // never set the field (the frontend doesn't send it yet) keep behaving
 // byte-identically to before this method grew a vendor parameter.
 func (s *Server) nvrDeviceFrom(host string, port int, user, pass, name string, vendor config.Vendor) config.Device {
-	if vendor != config.VendorHikvision && vendor != config.VendorTiandy && vendor != config.VendorRaysharp && vendor != config.VendorXiongmai && vendor != config.VendorTVT {
+	if vendor != config.VendorHikvision && vendor != config.VendorTiandy && vendor != config.VendorRaysharp && vendor != config.VendorXiongmai && vendor != config.VendorTVT && vendor != config.VendorSeetong {
 		vendor = config.VendorDahua
 	}
 	if port == 0 {
@@ -845,6 +851,11 @@ func (s *Server) nvrDeviceFrom(host string, port int, user, pass, name string, v
 			port = s.cfg.Defaults.XiongmaiPort
 		case config.VendorTVT:
 			port = s.cfg.Defaults.TVTPort
+		case config.VendorSeetong:
+			port = s.cfg.Defaults.SeetongPort
+			if port <= 0 {
+				port = seetong.DefaultPort
+			}
 		default:
 			port = s.cfg.Defaults.DahuaPort
 		}
@@ -1566,24 +1577,32 @@ func (s *Server) fallbackSnapshotFromShinobiOrRTSP(ctx context.Context, d config
 		if d.NVRChannel > 0 {
 			wantCh = d.NVRChannel
 		}
-		rtspPath := fmt.Sprintf("/cam/realmonitor?channel=%d&subtype=0", wantCh)
-		if d.Vendor == config.VendorHikvision {
-			rtspPath = fmt.Sprintf("/Streaming/Channels/%d", wantCh*100+1)
-		} else if d.Vendor == config.VendorRaysharp {
-			rtspPath = fmt.Sprintf("/rtsp/streaming?channel=%d&subtype=0", wantCh)
-		} else if d.Vendor == config.VendorXiongmai {
-			rtspPath = xiongmai.BuildRTSPPath(d.Username, d.Password, wantCh, 0)
-		} else if d.Vendor == config.VendorTVT {
-			rtspPath = tvt.BuildRTSPLivePath(wantCh, 0)
+		if d.Vendor == config.VendorSeetong {
+			rtspPort := d.RTSPPort
+			if rtspPort <= 0 || rtspPort > 65535 {
+				rtspPort = seetong.DefaultRTSPPort
+			}
+			autoHostRTSP = seetong.BuildRTSPURL(d.Host, rtspPort, d.Username, d.Password, 1)
+		} else {
+			rtspPath := fmt.Sprintf("/cam/realmonitor?channel=%d&subtype=0", wantCh)
+			if d.Vendor == config.VendorHikvision {
+				rtspPath = fmt.Sprintf("/Streaming/Channels/%d", wantCh*100+1)
+			} else if d.Vendor == config.VendorRaysharp {
+				rtspPath = fmt.Sprintf("/rtsp/streaming?channel=%d&subtype=0", wantCh)
+			} else if d.Vendor == config.VendorXiongmai {
+				rtspPath = xiongmai.BuildRTSPPath(d.Username, d.Password, wantCh, 0)
+			} else if d.Vendor == config.VendorTVT {
+				rtspPath = tvt.BuildRTSPLivePath(wantCh, 0)
+			}
+			u := &url.URL{
+				Scheme: "rtsp",
+				Host:   fmt.Sprintf("%s:554", d.Host),
+			}
+			if d.Username != "" {
+				u.User = url.UserPassword(d.Username, d.Password)
+			}
+			autoHostRTSP = u.String() + rtspPath
 		}
-		u := &url.URL{
-			Scheme: "rtsp",
-			Host:   fmt.Sprintf("%s:554", d.Host),
-		}
-		if d.Username != "" {
-			u.User = url.UserPassword(d.Username, d.Password)
-		}
-		autoHostRTSP = u.String() + rtspPath
 	}
 	if autoHostRTSP != "" {
 		out, err := exec.CommandContext(ctx, "ffmpeg",
@@ -2107,8 +2126,13 @@ func (s *Server) handlePTZ(w http.ResponseWriter, r *http.Request) {
 	}
 	if isPTZPresetCode(req.Code) {
 		maxPreset := 32
-		if dev, found := s.inv.Get(req.ID); found && dev.Vendor == config.VendorDahua {
-			maxPreset = 300
+		if dev, found := s.inv.Get(req.ID); found {
+			switch dev.Vendor {
+			case config.VendorDahua:
+				maxPreset = 300
+			case config.VendorSeetong:
+				maxPreset = 255
+			}
 		}
 		if req.Preset > 0 {
 			if req.Preset > maxPreset {
@@ -2134,7 +2158,7 @@ func (s *Server) handlePTZ(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := ptz.PTZMove(ctx, req.Channel, req.Code, speed, start); err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -2294,7 +2318,7 @@ func (s *Server) handleStorageFormat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := sm.FormatStorage(ctx, req.Name); err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeIVMSCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

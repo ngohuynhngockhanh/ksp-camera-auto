@@ -620,7 +620,10 @@ func (h *hikCamera) GetDeviceCapabilities(ctx context.Context) (DeviceCapabiliti
 		ShowStringNumber:    caps.ShowStringNumber,
 		PTZSupported:        caps.PTZSupported,
 		MaxPresets:          caps.MaxPresets,
-		EventTypes:          nonNilStrings(caps.EventTypes),
-		QuotaRatioSupported: caps.QuotaRatioSupported,
+		EventTypes:             nonNilStrings(caps.EventTypes),
+		QuotaRatioSupported:    caps.QuotaRatioSupported,
+		SupportsRecordSchedule: true,
+		SupportsSecurity:       true,
+		SupportsExceptions:     true,
 	}, nil
 }

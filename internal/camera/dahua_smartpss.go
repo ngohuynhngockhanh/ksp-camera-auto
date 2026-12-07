@@ -1465,10 +1465,13 @@ func (d *dahuaCamera) GetDeviceCapabilities(ctx context.Context) (DeviceCapabili
 		QuotaRatioSupported:   caps.QuotaSupported,
 		Vendor:                "dahua",
 		MaxPTZSpeed:           8,
-		SupportsSMART:         true,
-		SupportsNVRChannels:   d.device.IsNVR,
-		SupportsAuditLogs:     true,
-		SupportsUsersSessions: true,
+		SupportsSMART:          true,
+		SupportsNVRChannels:    d.device.IsNVR,
+		SupportsAuditLogs:      true,
+		SupportsUsersSessions:  true,
+		SupportsRecordSchedule: true,
+		SupportsSecurity:       true,
+		SupportsExceptions:     true,
 	}
 
 	// Best-effort SmartPSS feature discovery over the active DVRIP session.

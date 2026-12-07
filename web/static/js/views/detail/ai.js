@@ -9,6 +9,9 @@
  * - Dahua / KBVision / Imou (DVRIP :37777): Motion Detection 18×22 grid (396
  *   cells) + 5 System Exceptions + Smart Motion Detection (SMD 4.0 — Người / Xe /
  *   Thú cưng) via GET/POST api/smd (hidden gracefully when unsupported).
+ * - Seetong / Topsee (TCP :8091): Motion Detection dynamic grid (4×3 or 22×18)
+ *   + sensitivity via GET/POST api/motion, gracefully hiding unsupported SMD 4.0
+ *   and Exception Alarm tables.
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
@@ -60,8 +63,12 @@ function isDahua() {
   return v === 'dahua' || v === 'kbvision' || v === 'imou';
 }
 
+function isSeetong() {
+  return vendorLower() === 'seetong';
+}
+
 function isMotionVendor() {
-  return isHikvision() || isDahua();
+  return isHikvision() || isDahua() || isSeetong();
 }
 
 function clampInt(v, min, max, fallback = min) {
@@ -108,13 +115,24 @@ export function reset() {
 
 /* ---------- Hikvision / EZVIZ & Dahua Motion Detection, SMD 4.0 & Exceptions ---------- */
 
+function resolveMotionGridDims(rawGrid) {
+  if (Array.isArray(rawGrid) && rawGrid.length > 0 && Array.isArray(rawGrid[0]) && rawGrid[0].length > 0) {
+    return {
+      rows: clampInt(rawGrid.length, 1, 32, MOTION_ROWS),
+      cols: clampInt(rawGrid[0].length, 1, 32, MOTION_COLS),
+    };
+  }
+  return { rows: MOTION_ROWS, cols: MOTION_COLS };
+}
+
 function normalizeMotionGrid(rawGrid, fullScreen) {
+  const { rows, cols } = resolveMotionGridDims(rawGrid);
   const hasGrid = Array.isArray(rawGrid) && rawGrid.length > 0;
   const grid = [];
-  for (let r = 0; r < MOTION_ROWS; r++) {
+  for (let r = 0; r < rows; r++) {
     const row = [];
     const srcRow = hasGrid && Array.isArray(rawGrid[r]) ? rawGrid[r] : null;
-    for (let c = 0; c < MOTION_COLS; c++) {
+    for (let c = 0; c < cols; c++) {
       row.push(hasGrid ? !!(srcRow && srcRow[c]) : !!fullScreen);
     }
     grid.push(row);
@@ -124,9 +142,11 @@ function normalizeMotionGrid(rawGrid, fullScreen) {
 
 function countActiveCells(grid) {
   let n = 0;
-  for (let r = 0; r < MOTION_ROWS; r++) {
-    for (let c = 0; c < MOTION_COLS; c++) {
-      if (grid[r]?.[c]) n++;
+  for (let r = 0; r < grid.length; r++) {
+    const row = grid[r];
+    if (!Array.isArray(row)) continue;
+    for (let c = 0; c < row.length; c++) {
+      if (row[c]) n++;
     }
   }
   return n;
@@ -138,11 +158,21 @@ function renderHikMotion(tile, data) {
   detachMotionDrag();
 
   const grid = normalizeMotionGrid(data?.grid, !!data?.fullScreen);
+  const rows = grid.length || MOTION_ROWS;
+  const cols = (grid[0] && grid[0].length) || MOTION_COLS;
+  const totalCells = rows * cols;
   const cellCount = countActiveCells(grid);
+  const sensMax = Number(data?.sensitivityMax) > 0
+    ? clampInt(data.sensitivityMax, 1, 100, 5)
+    : (Number(data?.sensitivity) > 5 ? 100 : 5);
   hikMotionState = {
     enabled: !!data?.enabled,
-    sensitivity: clampInt(data?.sensitivity, 0, 5, 3),
-    fullScreen: !!data?.fullScreen || cellCount === MOTION_TOTAL_CELLS,
+    sensitivity: clampInt(data?.sensitivity, 0, sensMax, sensMax > 5 ? 50 : 3),
+    sensMax,
+    rows,
+    cols,
+    totalCells,
+    fullScreen: !!data?.fullScreen || cellCount === totalCells,
     grid,
     recordTrigger: !!data?.recordTrigger,
     notifyCenter: !!data?.notifyCenter,
@@ -153,19 +183,28 @@ function renderHikMotion(tile, data) {
   };
 
   const cellsHtml = [];
-  for (let r = 0; r < MOTION_ROWS; r++) {
-    for (let c = 0; c < MOTION_COLS; c++) {
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
       const on = grid[r][c];
       cellsHtml.push(
         `<div class="motion-cell${on ? ' is-active' : ''}" data-r="${r}" data-c="${c}" role="gridcell" aria-selected="${on ? 'true' : 'false'}"></div>`,
       );
     }
   }
+  const gridInlineStyle = (cols !== MOTION_COLS || rows !== MOTION_ROWS)
+    ? ` style="grid-template-columns:repeat(${cols},minmax(0,1fr));aspect-ratio:${cols}/${rows}"`
+    : '';
+  const sensHint = sensMax > 5
+    ? `0 = Thấp nhất · ${Math.round(sensMax / 2)} = Trung bình · ${sensMax} = Nhạy nhất`
+    : '0 = Thấp nhất · 3 = Trung bình · 5 = Nhạy nhất';
+  const headingTitle = isSeetong()
+    ? `Phát hiện chuyển động (Motion Detection — K${tile.channel + 1})`
+    : `1. Phát hiện chuyển động (Motion Detection — K${tile.channel + 1})`;
 
   host.innerHTML = `
     <section class="pf-group" data-testid="hik-motion-section">
       <header class="pf-group-head">
-        <h4 class="pf-group-title">1. Phát hiện chuyển động (Motion Detection — K${tile.channel + 1})</h4>
+        <h4 class="pf-group-title">${escapeHtml(headingTitle)}</h4>
         <span class="badge ${hikMotionState.enabled ? 'ok' : ''}" id="hik-md-status-badge">${hikMotionState.enabled ? 'Đang BẬT' : 'Đang TẮT'}</span>
       </header>
       <div class="pf-group-body">
@@ -182,18 +221,18 @@ function renderHikMotion(tile, data) {
           </label>
         </div>
         <div class="field field-sm pf-row pf-row-wide">
-          <label for="hik-md-sens">Độ nhạy chuyển động (0–5)</label>
+          <label for="hik-md-sens">Độ nhạy chuyển động (0–${sensMax})</label>
           <div class="range-row">
-            <input type="range" id="hik-md-sens" data-testid="hik-md-sens" min="0" max="5" step="1" value="${hikMotionState.sensitivity}">
+            <input type="range" id="hik-md-sens" data-testid="hik-md-sens" min="0" max="${sensMax}" step="1" value="${hikMotionState.sensitivity}">
             <output class="pf-range-out" id="hik-md-sens-out" for="hik-md-sens">${hikMotionState.sensitivity}</output>
           </div>
-          <span class="muted" style="font-size:0.75rem">0 = Thấp nhất · 3 = Trung bình · 5 = Nhạy nhất</span>
+          <span class="muted" style="font-size:0.75rem">${sensHint}</span>
         </div>
 
         <div class="pf-row pf-row-wide">
           <div class="ai-section-head" style="margin-bottom:6px">
-            <span style="font-size:0.84rem;font-weight:600">Vùng phát hiện (Lưới 22×18 — nhấn/kéo để vẽ vùng)</span>
-            <span class="badge info" id="hik-md-cell-count">${cellCount} / ${MOTION_TOTAL_CELLS} ô</span>
+            <span style="font-size:0.84rem;font-weight:600">Vùng phát hiện (Lưới ${cols}×${rows} — nhấn/kéo để vẽ vùng)</span>
+            <span class="badge info" id="hik-md-cell-count">${cellCount} / ${totalCells} ô</span>
           </div>
           <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
             <button type="button" class="btn btn-sm btn-secondary${hikMotionState.fullScreen ? ' is-active' : ''}" id="hik-md-fullscreen" data-testid="hik-md-fullscreen" aria-pressed="${hikMotionState.fullScreen ? 'true' : 'false'}">Toàn màn hình</button>
@@ -201,7 +240,7 @@ function renderHikMotion(tile, data) {
             <button type="button" class="btn btn-sm btn-ghost" id="hik-md-clear-all" data-testid="hik-md-clear-all">Xóa hết</button>
           </div>
           <div class="motion-grid-wrap">
-            <div class="motion-grid" id="hik-md-grid" data-testid="hik-md-grid" role="grid" aria-label="Lưới phát hiện chuyển động 22x18">
+            <div class="motion-grid" id="hik-md-grid" data-testid="hik-md-grid" role="grid" aria-label="Lưới phát hiện chuyển động ${cols}x${rows}"${gridInlineStyle}>
               ${cellsHtml.join('')}
             </div>
           </div>
@@ -249,8 +288,8 @@ function renderHikMotion(tile, data) {
 
   const syncGridCounters = () => {
     const cnt = countActiveCells(hikMotionState.grid);
-    hikMotionState.fullScreen = cnt === MOTION_TOTAL_CELLS;
-    if (countEl) countEl.textContent = `${cnt} / ${MOTION_TOTAL_CELLS} ô`;
+    hikMotionState.fullScreen = cnt === hikMotionState.totalCells;
+    if (countEl) countEl.textContent = `${cnt} / ${hikMotionState.totalCells} ô`;
     if (fsBtn) {
       fsBtn.classList.toggle('is-active', hikMotionState.fullScreen);
       fsBtn.setAttribute('aria-pressed', hikMotionState.fullScreen ? 'true' : 'false');
@@ -270,8 +309,8 @@ function renderHikMotion(tile, data) {
   };
 
   const setAllCells = value => {
-    for (let r = 0; r < MOTION_ROWS; r++) {
-      for (let c = 0; c < MOTION_COLS; c++) {
+    for (let r = 0; r < hikMotionState.rows; r++) {
+      for (let c = 0; c < hikMotionState.cols; c++) {
         hikMotionState.grid[r][c] = value;
       }
     }
@@ -343,13 +382,13 @@ async function onSaveHikMotion(tile) {
   if (!ctx || ctx.tile !== tile || !hikMotionState) return;
   const btn = $('hik-md-save');
   const cellCount = countActiveCells(hikMotionState.grid);
-  const fullScreen = cellCount === MOTION_TOTAL_CELLS;
+  const fullScreen = cellCount === hikMotionState.totalCells;
 
   const body = {
     id: tile.camId,
     channel: tile.channel,
     enabled: !!$('hik-md-enabled')?.checked,
-    sensitivity: clampInt($('hik-md-sens')?.value, 0, 5, 3),
+    sensitivity: clampInt($('hik-md-sens')?.value, 0, hikMotionState.sensMax, 3),
     fullScreen,
     grid: hikMotionState.grid.map(row => row.map(Boolean)),
     recordTrigger: !!$('hik-md-record')?.checked,
@@ -531,6 +570,11 @@ function normalizeExceptionItems(rawItems) {
 function renderHikExceptions(tile, data) {
   const host = $('hik-exceptions-host');
   if (!host) return;
+  if (!data || data.supported === false || (Array.isArray(data.items) && data.items.length === 0 && isSeetong())) {
+    hikExceptionsState = null;
+    host.innerHTML = '';
+    return;
+  }
 
   hikExceptionsState = normalizeExceptionItems(data?.items);
 
@@ -632,16 +676,13 @@ async function loadMotionEvents(tile) {
   if (!tile || !body) return;
   const timeoutSeconds = store.timeoutSec();
   const dahua = isDahua();
+  const seetong = isSeetong();
 
-  const reqs = [
+  const [motionRes, excRes, smdRes] = await Promise.allSettled([
     api.get('api/motion', { id: tile.camId, channel: tile.channel, timeoutSeconds }),
-    api.get('api/exceptions', { id: tile.camId, timeoutSeconds }),
-  ];
-  if (dahua) {
-    reqs.push(api.get('api/smd', { id: tile.camId, channel: tile.channel, timeoutSeconds }));
-  }
-
-  const [motionRes, excRes, smdRes] = await Promise.allSettled(reqs);
+    seetong ? Promise.resolve({ supported: false }) : api.get('api/exceptions', { id: tile.camId, timeoutSeconds }),
+    dahua ? api.get('api/smd', { id: tile.camId, channel: tile.channel, timeoutSeconds }) : Promise.resolve({ supported: false }),
+  ]);
   if (!ctx || ctx.tile !== tile) return;
 
   body.innerHTML = '<div id="hik-motion-host"></div><div id="dahua-smd-host"></div><div id="hik-exceptions-host"></div>';
@@ -651,7 +692,7 @@ async function loadMotionEvents(tile) {
   if (motionRes.status === 'fulfilled' && motionRes.value && typeof motionRes.value === 'object' && motionRes.value.supported !== false) {
     renderHikMotion(tile, motionRes.value);
     renderedCount++;
-  } else if (!dahua) {
+  } else if (!dahua && !seetong) {
     const reason = motionRes.status === 'rejected' ? motionRes.reason?.message : 'không có dữ liệu';
     $('hik-motion-host').innerHTML = `<p class="msg warn">Không đọc được cấu hình phát hiện chuyển động: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
   }
@@ -661,16 +702,18 @@ async function loadMotionEvents(tile) {
     renderedCount++;
   }
 
-  if (excRes.status === 'fulfilled' && excRes.value && typeof excRes.value === 'object' && excRes.value.supported !== false) {
+  if (!seetong && excRes.status === 'fulfilled' && excRes.value && typeof excRes.value === 'object' && excRes.value.supported !== false) {
     renderHikExceptions(tile, excRes.value);
     renderedCount++;
-  } else if (!dahua) {
+  } else if (!dahua && !seetong) {
     const reason = excRes.status === 'rejected' ? excRes.reason?.message : 'không có dữ liệu';
     $('hik-exceptions-host').innerHTML = `<p class="msg warn section-gap">Không đọc được cấu hình cảnh báo ngoại lệ: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
   }
 
   if (dahua && renderedCount === 0) {
     $('hik-motion-host').innerHTML = '<p class="muted">Thiết bị / kênh này chưa mở cấu hình Chuyển động, SMD 4.0 hoặc Ngoại lệ qua DVRIP.</p>';
+  } else if (seetong && renderedCount === 0) {
+    $('hik-motion-host').innerHTML = '<p class="muted">Thiết bị Seetong này chưa bật hoặc không hỗ trợ cấu hình phát hiện chuyển động.</p>';
   }
 }
 

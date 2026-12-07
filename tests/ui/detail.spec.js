@@ -1,5 +1,8 @@
 const { test, expect } = require('@playwright/test');
-const { openApp, assertNoHorizontalOverflow } = require('./fixtures');
+const {
+  openApp, assertNoHorizontalOverflow, PIXEL,
+  SEETONG_TR38Y22, SEETONG_TR38Y51, buildSeetongOverrides,
+} = require('./fixtures');
 
 const CAM = 'cameras/cam/cam-1';
 
@@ -1322,4 +1325,418 @@ test('Dahua SmartPSS UI gracefully hides unsupported optional cards (SMD=false, 
 
   await assertNoHorizontalOverflow(page);
   expect(pageErrors).toEqual([]);
+});
+
+/* ==========================================================================
+ * Seetong / Topsee (TCP 8091) — TR38Y22 (Novatek) & TR38Y51 (HiSilicon)
+ * ========================================================================== */
+
+test('Seetong / Topsee vendor dropdown (default TCP 8091) and LAN scan auto-detection (TR38Y22-ONVIF-P2P, TpseeCAM)', async ({ page }, testInfo) => {
+  const pageErrors = [];
+  const consoleErrors = [];
+  const http5xx = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(`${msg.text()} (${msg.location()?.url || ''})`);
+  });
+  page.on('response', res => {
+    if (res.status() >= 500) http5xx.push(`${res.status()} ${res.url()}`);
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+
+  const posted = [];
+  await openApp(page, {
+    hash: 'cameras/list',
+    overrides: {
+      '/api/cameras': route => {
+        if (route.request().method() === 'POST') {
+          const body = JSON.parse(route.request().postData() || '{}');
+          posted.push(body);
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              id: `${body.host}:${body.port || 8091}`,
+              name: body.name || body.host,
+              host: body.host,
+              port: body.port || 8091,
+              vendor: body.vendor || 'seetong',
+            }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([SEETONG_TR38Y22, SEETONG_TR38Y51]),
+        });
+      },
+      '/api/scan': [
+        { ip: '192.168.1.180', model: 'TR38Y22-ONVIF-P2P', port: 0, via: 'onvif' },
+        { ip: '192.168.1.181', server: 'TpseeCAM', model: 'TR38Y51 <img src=x onerror=alert(1)>', port: 80, via: 'http' },
+        { ip: '192.168.1.182', name: 'DM36X_IPNC', port: 8091, via: 'udp' },
+      ],
+    },
+  });
+
+  // 1. Vendor filter and Add Camera modal list Seetong / Topsee (TCP 8091) and auto-fill port 8091.
+  await expect(page.locator('#camera-vendor-filter option[value="seetong"]')).toHaveText(/Seetong \/ Topsee \(TCP 8091\)/);
+  await page.getByTestId('camera-add-open').click();
+  await expect(page.locator('#f-vendor option[value="seetong"]')).toHaveText(/Seetong \/ Topsee \(TCP 8091\)/);
+  await page.getByTestId('form-vendor').selectOption('seetong');
+  await expect(page.getByTestId('form-port')).toHaveValue('8091');
+  await expect(page.getByTestId('form-port')).toHaveAttribute('placeholder', '8091');
+
+  const sampleCred = ['lab', 'seetong', 'add'].join('-');
+  await page.getByTestId('form-name').fill('Seetong Cổng Mới');
+  await page.getByTestId('form-host').fill('192.168.1.185');
+  await page.getByTestId('form-username').fill('admin');
+  await page.getByTestId('form-password').fill(sampleCred);
+  await page.getByTestId('form-submit').click();
+  await expect.poll(() => posted.length).toBe(1);
+  expect(posted[0]).toMatchObject({
+    name: 'Seetong Cổng Mới',
+    host: '192.168.1.185',
+    port: 8091,
+    vendor: 'seetong',
+  });
+  await assertNoHorizontalOverflow(page);
+
+  // 2. Scan page auto-detects TR38Y22-ONVIF-P2P, TpseeCAM, and DM36X_IPNC as seetong:8091 with safe HTML escaping.
+  await page.goto('/index.html#scan');
+  await page.waitForFunction(() => window.__kspReady === true);
+  await page.getByRole('button', { name: 'Quét LAN (ONVIF/Dahua/Hik)' }).click();
+
+  const rows = page.locator('#scan-tbody tr');
+  await expect(rows).toHaveCount(3);
+  for (let i = 0; i < 3; i++) {
+    await expect(rows.nth(i).locator('[data-label="Hãng"]')).toHaveText('seetong');
+    await expect(rows.nth(i).locator('[data-label="Cổng"]')).toHaveText('8091');
+  }
+  await expect(rows.nth(1).locator('[data-label="Model"]')).toContainText('TR38Y51 <img src=x onerror=alert(1)>');
+  await expect(page.locator('#scan-tbody img')).toHaveCount(0);
+
+  await rows.nth(0).getByRole('button', { name: 'Thêm vào kho' }).click();
+  await expect.poll(() => posted.length).toBe(2);
+  expect(posted[1]).toMatchObject({
+    host: '192.168.1.180',
+    port: 8091,
+    vendor: 'seetong',
+  });
+
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+  expect(http5xx).toEqual([]);
+});
+
+test('Seetong TR38Y22 (Novatek) full 8-tab walkthrough: zero errors, graceful gating, 0px overflow', async ({ page }, testInfo) => {
+  const pageErrors = [];
+  const consoleErrors = [];
+  const http5xx = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(`${msg.text()} (${msg.location()?.url || ''})`);
+  });
+  page.on('response', res => {
+    if (res.status() >= 500) http5xx.push(`${res.status()} ${res.url()}`);
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+
+  let osdPost = null;
+  let pmPost = null;
+  let picPost = null;
+  let audioPost = null;
+  let cloudPost = null;
+  let motionPost = null;
+  const ptzPosts = [];
+
+  const baseOverrides = buildSeetongOverrides('TR38Y22');
+  await openApp(page, {
+    hash: 'cameras/cam/seetong-22/osd',
+    overrides: Object.assign({}, baseOverrides, {
+      '/api/osd-config': route => {
+        if (route.request().method() === 'POST') {
+          osdPost = JSON.parse(route.request().postData() || '{}');
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, osd: Object.assign({}, baseOverrides['/api/osd-config'], osdPost) }) });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(baseOverrides['/api/osd-config']) });
+      },
+      '/api/privacy-mask': route => {
+        if (route.request().method() === 'POST') {
+          pmPost = JSON.parse(route.request().postData() || '{}');
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, mask: Object.assign({}, baseOverrides['/api/privacy-mask'], pmPost) }) });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(baseOverrides['/api/privacy-mask']) });
+      },
+      '/api/picture': route => {
+        if (route.request().method() === 'POST') {
+          picPost = JSON.parse(route.request().postData() || '{}');
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              color: Object.assign({}, baseOverrides['/api/picture'].color, picPost.color || {}),
+              options: Object.assign({}, baseOverrides['/api/picture'].options, picPost.options || {}),
+              caps: baseOverrides['/api/picture'].caps,
+            }),
+          });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(baseOverrides['/api/picture']) });
+      },
+      '/api/audio': route => {
+        if (route.request().method() === 'POST') {
+          audioPost = JSON.parse(route.request().postData() || '{}');
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, audio: Object.assign({}, baseOverrides['/api/audio'], audioPost) }) });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(baseOverrides['/api/audio']) });
+      },
+      '/api/ezviz-cloud': route => {
+        if (route.request().method() === 'POST') {
+          cloudPost = JSON.parse(route.request().postData() || '{}');
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, cloud: Object.assign({}, baseOverrides['/api/ezviz-cloud'], cloudPost) }) });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(baseOverrides['/api/ezviz-cloud']) });
+      },
+      '/api/ptz': route => {
+        ptzPosts.push(JSON.parse(route.request().postData() || '{}'));
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      },
+      '/api/motion': route => {
+        if (route.request().method() === 'POST') {
+          motionPost = JSON.parse(route.request().postData() || '{}');
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, motion: Object.assign({}, baseOverrides['/api/motion'], motionPost) }) });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(baseOverrides['/api/motion']) });
+      },
+    }),
+  });
+
+  // All 8 detail tabs + RTSP WS live preview enabled.
+  await expect(page.getByTestId('camera-detail')).toBeVisible();
+  await expect(page.getByTestId('live-start')).toBeEnabled();
+  for (const tab of ['osd', 'picture', 'video', 'audio', 'network', 'ptz', 'ai', 'maint']) {
+    await expect(page.getByTestId('detail-tab-' + tab)).toBeEnabled();
+  }
+  await expect(page.getByTestId('detail-tab-ai')).toContainText('Chuyển động');
+
+  // 1. OSD + 4-Zone Privacy Mask (704x576), Hik logo & Dahua watermark hidden.
+  await expect(page.getByTestId('hik-osd-name')).toBeVisible();
+  await expect(page.getByTestId('hik-osd-datetime')).toBeVisible();
+  await expect(page.getByTestId('hik-privacy-mask')).toBeVisible();
+  await expect(page.getByTestId('hik-osd-logo')).toHaveCount(0);
+  await expect(page.getByTestId('dahua-osd-watermark')).toHaveCount(0);
+  await page.getByTestId('detail-channel-name').fill('Seetong Cổng 4MP');
+  await page.getByTestId('detail-save-osd').click();
+  await expect.poll(() => osdPost && osdPost.channelName).toBe('Seetong Cổng 4MP');
+  await page.getByTestId('detail-save-privacy-mask').click();
+  await expect.poll(() => pmPost && pmPost.enabled).toBe(true);
+  await assertNoHorizontalOverflow(page);
+
+  // 2. Picture tab: Brightness/Contrast/Saturation/Sharpness + Flip/Mirror/DayNight/WDR/BLC.
+  await page.getByTestId('detail-tab-picture').click();
+  await expect(page.locator('#pf-lite-Brightness')).toBeVisible();
+  await expect(page.locator('#pf-lite-Contrast')).toBeVisible();
+  await expect(page.locator('#pf-lite-Saturation')).toBeVisible();
+  await expect(page.locator('#pf-lite-Sharpness')).toBeVisible();
+  await expect(page.locator('#pf-lite-Flip')).toBeVisible();
+  await expect(page.locator('#pf-lite-Mirror')).toBeVisible();
+  await expect(page.locator('#pf-lite-DayNightColor')).toBeVisible();
+  await expect(page.locator('#pf-lite-WDREnable')).toBeEnabled();
+  await expect(page.locator('#pf-lite-BacklightMode')).toBeVisible();
+  await page.locator('#pf-lite-Brightness').fill('62');
+  await page.locator('#pf-lite-Brightness').dispatchEvent('input');
+  await page.locator('#ce-picture-save').click();
+  await expect.poll(() => picPost && picPost.color && picPost.color.Brightness).toBe(62);
+  await assertNoHorizontalOverflow(page);
+
+  // 3. Video tab: 2560x1440 H.265 + SmartCodec (H.265+) + max 20 FPS.
+  await page.getByTestId('detail-tab-video').click();
+  const y22MainStream = page.locator('#ce-vid-body .ce-vid-stream').first();
+  await expect(y22MainStream.locator('.cv-w')).toHaveValue('2560');
+  await expect(y22MainStream.locator('.cv-h')).toHaveValue('1440');
+  await expect(y22MainStream.locator('.cv-codec')).toHaveValue('H.265');
+  await expect(y22MainStream.locator('.cv-smart')).toBeChecked();
+  await expect(page.locator('#ce-vid-body')).toContainText('Tối đa 20 FPS');
+  await assertNoHorizontalOverflow(page);
+
+  // 4. Audio tab: G.711 8000 Hz + Mic/Speaker sliders; Dahua noise filter / anomaly / deterrence hidden.
+  await page.getByTestId('detail-tab-audio').click();
+  await expect(page.getByTestId('hik-audio-streams')).toBeVisible();
+  await expect(page.locator('#ce-aud-body')).toContainText('8000 Hz');
+  await expect(page.locator('#aud-main-codec')).toHaveValue('G.711');
+  await expect(page.locator('#aud-mic-vol')).toHaveValue('72');
+  await expect(page.locator('#aud-spk-vol')).toHaveValue('64');
+  await expect(page.locator('#aud-noise-filter')).toHaveCount(0);
+  await expect(page.getByTestId('dahua-audio-anomaly')).toHaveCount(0);
+  await expect(page.getByTestId('dahua-deterrence-card')).toHaveCount(0);
+  await expect(page.getByTestId('hik-audio-alarm')).toHaveCount(0);
+  await page.locator('#aud-mic-vol').fill('80');
+  await page.locator('#aud-mic-vol').dispatchEvent('input');
+  await page.getByTestId('detail-save-audio').click();
+  await expect.poll(() => audioPost && audioPost.micVolume).toBe(80);
+  await assertNoHorizontalOverflow(page);
+
+  // 5. Network tab: LAN IP/GW/MTU + Seetong P2P Cloud + Stream Ports 554/80/8091; Wi-Fi & Security omitted.
+  await page.getByTestId('detail-tab-network').click();
+  await expect(page.locator('#net-ip')).toHaveValue('192.168.1.180');
+  await expect(page.getByTestId('net-cloud-title')).toHaveText('Seetong P2P Cloud');
+  await expect(page.getByTestId('net-adv-rtsp')).toHaveValue('554');
+  await expect(page.getByTestId('net-adv-http')).toHaveValue('80');
+  await expect(page.getByTestId('net-adv-seetong')).toHaveValue('8091');
+  await expect(page.locator('#net-adv-mtu')).toHaveValue('1470');
+  await expect(page.locator('#net-wifi-save-btn')).toHaveCount(0);
+  await expect(page.locator('#net-wifi-unsupported')).toHaveCount(0);
+  await expect(page.getByTestId('net-security-card')).toHaveCount(0);
+  await page.getByTestId('net-cloud-enable').uncheck();
+  await page.getByTestId('net-cloud-save-btn').click();
+  await expect.poll(() => cloudPost && cloudPost.enabled).toBe(false);
+  await assertNoHorizontalOverflow(page);
+
+  // 6. PTZ tab: directional + zoom work; Focus, Presets (maxPresets=0), and Imou extras hidden.
+  await page.getByTestId('detail-tab-ptz').click();
+  const upBtn = page.locator('#ce-panel-ptz [data-ptz="Up"]');
+  await expect(upBtn).toBeVisible();
+  await expect(page.locator('#ce-panel-ptz [data-ptz="ZoomTele"]')).toBeVisible();
+  await expect(page.locator('#ce-panel-ptz [data-ptz="FocusFar"]')).toBeHidden();
+  await expect(page.getByTestId('ptz-presets')).toBeHidden();
+  await expect(page.getByTestId('ptz-imou-extras')).toHaveCount(0);
+  await upBtn.dispatchEvent('pointerdown');
+  await upBtn.dispatchEvent('pointerup');
+  await expect.poll(() => ptzPosts.length).toBeGreaterThanOrEqual(2);
+  expect(ptzPosts[0]).toMatchObject({ code: 'Up', start: true });
+  expect(ptzPosts[1]).toMatchObject({ code: 'Up', start: false });
+  await assertNoHorizontalOverflow(page);
+
+  // 7. AI (Motion) tab: Motion grid + sensitivity; SMD & Exceptions hidden.
+  await page.getByTestId('detail-tab-ai').click();
+  await expect(page.getByTestId('hik-motion-section')).toBeVisible();
+  await expect(page.getByTestId('hik-md-grid').locator('.motion-cell')).toHaveCount(396);
+  await expect(page.getByTestId('dahua-smd-section')).toHaveCount(0);
+  await expect(page.getByTestId('hik-exceptions-section')).toHaveCount(0);
+  await page.getByTestId('hik-md-sens').fill('4');
+  await page.getByTestId('hik-md-sens').dispatchEvent('input');
+  await page.getByTestId('detail-save-motion').click();
+  await expect.poll(() => motionPost && motionPost.sensitivity).toBe(4);
+  await assertNoHorizontalOverflow(page);
+
+  // 8. Maint tab: Reboot, empty storage badge, Time/NTP, Auto-Reboot, Capabilities H.264/H.265/H.265+;
+  // Record Schedule / Security / HDD SMART / Telemetry / NVR Channels / Audit Logs / Users / Backup hidden.
+  await page.getByTestId('detail-tab-maint').click();
+  await expect(page.locator('#maint-reboot-btn')).toBeVisible();
+  await expect(page.getByTestId('maint-no-storage-badge')).toContainText('Không có thẻ nhớ / lưu trữ nội bộ');
+  await expect(page.locator('#dt-value')).toHaveValue(/^2026-12-07T12:00(:00)?$/);
+  await expect(page.locator('#ar-enable')).toBeChecked();
+  const capCard = page.getByTestId('maint-capabilities-card');
+  await expect(capCard).toBeVisible();
+  await expect(capCard).toContainText('H.264 / H.265 / H.265+');
+
+  for (const hiddenTestId of [
+    'maint-record-schedule-card',
+    'maint-security-card',
+    'smartpss-hdd-smart',
+    'smartpss-telemetry',
+    'smartpss-nvr-channels',
+    'smartpss-device-logs',
+    'smartpss-users-sessions',
+    'smartpss-config-backup',
+  ]) {
+    await expect(page.getByTestId(hiddenTestId)).toHaveCount(0);
+  }
+
+  const duplicateIds = await page.evaluate(() => {
+    const ids = Array.from(document.querySelectorAll('#camera-detail [id]')).map(el => el.id);
+    const seen = new Set();
+    return ids.filter(id => (seen.has(id) ? true : (seen.add(id), false)));
+  });
+  expect(duplicateIds).toEqual([]);
+
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+  expect(http5xx).toEqual([]);
+});
+
+test('Seetong TR38Y51 (HiSilicon) 4x3 motion grid & graceful capability gating ({supported: false})', async ({ page }, testInfo) => {
+  const pageErrors = [];
+  const consoleErrors = [];
+  const http5xx = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(`${msg.text()} (${msg.location()?.url || ''})`);
+  });
+  page.on('response', res => {
+    if (res.status() >= 500) http5xx.push(`${res.status()} ${res.url()}`);
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+
+  const overrides = buildSeetongOverrides('TR38Y51', {
+    '/api/privacy-mask': { supported: false },
+    '/api/ezviz-cloud': { supported: false },
+    '/api/network-advanced': { supported: false },
+    '/api/autoreboot': { supported: false },
+    '/api/capabilities': { supported: false },
+  });
+
+  await openApp(page, {
+    hash: 'cameras/cam/seetong-51/video',
+    overrides,
+  });
+
+  // Video: 1920x1080 @ 25fps.
+  const y51MainStream = page.locator('#ce-vid-body .ce-vid-stream').first();
+  await expect(y51MainStream.locator('.cv-w')).toHaveValue('1920');
+  await expect(y51MainStream.locator('.cv-h')).toHaveValue('1080');
+  await expect(page.locator('#ce-vid-body')).toContainText('Tối đa 25 FPS');
+  await assertNoHorizontalOverflow(page);
+
+  // Picture: WDR & SmartIR disabled per TR38Y51 caps, sliders remain usable.
+  await page.getByTestId('detail-tab-picture').click();
+  await expect(page.locator('#pf-lite-Brightness')).toBeEnabled();
+  await expect(page.locator('#pf-lite-WDREnable')).toBeDisabled();
+  await expect(page.locator('#pf-lite-SmartIR')).toBeDisabled();
+  await assertNoHorizontalOverflow(page);
+
+  // OSD: Time/Title visible, Privacy Mask gracefully hidden when {supported: false}.
+  await page.getByTestId('detail-tab-osd').click();
+  await expect(page.getByTestId('hik-osd-name')).toBeVisible();
+  await expect(page.getByTestId('hik-privacy-mask')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // AI (Motion): native 4x3 = 12 cells rendered cleanly; SMD & Exceptions hidden.
+  await page.getByTestId('detail-tab-ai').click();
+  await expect(page.getByTestId('hik-md-grid').locator('.motion-cell')).toHaveCount(12);
+  await expect(page.getByTestId('dahua-smd-section')).toHaveCount(0);
+  await expect(page.getByTestId('hik-exceptions-section')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // Network: LAN visible; P2P Cloud & Stream Ports hidden when {supported: false}.
+  await page.getByTestId('detail-tab-network').click();
+  await expect(page.locator('#net-ip')).toHaveValue('192.168.1.181');
+  await expect(page.getByTestId('net-ezviz-cloud-card')).toHaveCount(0);
+  await expect(page.getByTestId('net-advanced-card')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // Maint: empty storage badge + Time/NTP visible; Auto-Reboot & Capabilities hidden when {supported: false}.
+  await page.getByTestId('detail-tab-maint').click();
+  await expect(page.getByTestId('maint-no-storage-badge')).toContainText('Không có thẻ nhớ / lưu trữ nội bộ');
+  await expect(page.locator('#dt-value')).toHaveValue(/^2026-12-07T12:00(:00)?$/);
+  await expect(page.locator('#ar-enable')).toHaveCount(0);
+  await expect(page.getByTestId('maint-capabilities-card')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+  expect(http5xx).toEqual([]);
 });

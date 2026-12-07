@@ -3,7 +3,7 @@ id: kho-camera
 title: "Kho camera: thêm, sửa, xóa"
 section: cameras
 order: 10
-keywords: [kho camera, thêm cam, thêm camera, sửa camera, xóa camera, đổi tên, host, IP, cổng, port, dahua, kbvision, hikvision, tài khoản, mật khẩu, mã hóa, danh sách camera]
+keywords: [kho camera, thêm cam, thêm camera, sửa camera, xóa camera, đổi tên, host, IP, cổng, port, dahua, kbvision, hikvision, seetong, topsee, tpsee, 8091, H.265+, tài khoản, mật khẩu, mã hóa, danh sách camera]
 ui: "#cameras/list"
 covers: ["/api/cameras", "/api/cameras/delete", "/api/cameras/delete-bulk", "/api/nvr/scan", "/api/nvr/link", "/api/nvr/channels"]
 related: [gioi-thieu, doc-cau-hinh, anh-chup, chinh-hang-loat, outbound-proxy]
@@ -24,7 +24,9 @@ camera có trong kho này.
    - **Host / IP** — bắt buộc.
    - **Cổng** — cổng giao thức cấu hình của hãng (không phải cổng RTSP xem
      hình). Bỏ trống thì dùng cổng mặc định theo hãng.
-   - **Hãng** — chọn **Dahua / KBVision** hoặc **Hikvision**.
+   - **Hãng** — chọn đúng hãng thiết bị, ví dụ **Dahua / KBVision**,
+     **Hikvision / EZVIZ**, **Seetong / Topsee (TCP 8091)** (tự điền cổng mặc
+     định `8091`), **Tiandy**, **Raysharp**, **Xiongmai** hoặc **TVT**.
    - **Tài khoản**, **Mật khẩu** — thông tin đăng nhập của chính camera đó.
    - **Outbound Proxy (tùy chọn)** — địa chỉ proxy riêng cho camera (`http://`,
      `https://`, `socks5://`, `socks5h://`), nhập `direct` để bỏ qua proxy toàn
@@ -74,8 +76,13 @@ camera có trong kho này.
 ## Sự cố thường gặp
 
 - Thêm camera xong bấm **Dò** báo lỗi → kiểm tra lại **Cổng** (Dahua/KBVision
-  mặc định 37777, Hikvision mặc định 80) và **Tài khoản/Mật khẩu** đúng của
+  mặc định `37777` hoặc `8888`, Hikvision/EZVIZ mặc định `80` hoặc `8000`,
+  **Seetong / Topsee** mặc định **`8091`**) và **Tài khoản/Mật khẩu** đúng của
   chính camera đó.
+- Camera **Seetong / Topsee** (`TR38Y22` / `TR38Y51`) hỗ trợ chuẩn nén
+  `H.264 / H.265 / H.265+` trực tiếp qua TCP `8091` (ngay cả khi Web UI cổng
+  `80` bị tắt trên `TR38Y51`), và chụp ảnh nhanh / xem trực tiếp tự động qua
+  RTSP `/mpeg4cif` → `/mpeg4`.
 - Không nhớ mật khẩu camera → dùng [Thử mật khẩu hàng loạt](#help/thu-mat-khau)
   ở tab Quét mạng trước khi thêm vào kho.
 - Sửa xong không thấy thay đổi → kiểm tra có bấm nhầm **Sửa** ở dòng khác rồi

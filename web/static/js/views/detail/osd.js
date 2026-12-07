@@ -7,6 +7,9 @@
  *   Watermark (watermarkEnabled, watermarkText) via GET/POST api/osd-config +
  *   4-Zone Privacy Mask via GET/POST api/privacy-mask, with graceful fallback to
  *   legacy GET api/channel-info + POST api/channel-name + POST api/osd.
+ * - Seetong / Topsee (TCP :8091): Full Time/Title OSD via GET/POST
+ *   api/osd-config + 4-Zone Privacy Mask (704×576 normalized) via GET/POST
+ *   api/privacy-mask, hiding unsupported Hikvision logo & Dahua watermark.
  * - Raysharp / others: Preserves existing channel-info / channel-name / osd flow.
  */
 import { api } from '../../core/api.js';
@@ -56,8 +59,12 @@ function isDahua() {
   return v === 'dahua' || v === 'kbvision' || v === 'imou';
 }
 
+function isSeetong() {
+  return vendorLower() === 'seetong';
+}
+
 function supportsFullOsd() {
-  return isHikvision() || isDahua();
+  return isHikvision() || isDahua() || isSeetong();
 }
 
 function clampInt(v, min, max, fallback = min) {
@@ -140,9 +147,11 @@ function renderFullOsd(osd) {
   const osdAttrib = clampInt(fullOsdState.osdAttrib, 1, 4, 4);
   const logo = fullOsdState.logoOverlay || {};
 
-  const showWatermark = fullOsdState.watermarkSupported === false
-    ? false
-    : (dahua || fullOsdState.watermarkSupported === true || fullOsdState.watermarkEnabled !== undefined || fullOsdState.watermarkText !== undefined);
+  const showWatermark = isSeetong()
+    ? fullOsdState.watermarkSupported === true
+    : (fullOsdState.watermarkSupported === false
+      ? false
+      : (dahua || fullOsdState.watermarkSupported === true || fullOsdState.watermarkEnabled !== undefined || Boolean(fullOsdState.watermarkText)));
   const wmEnabled = !!fullOsdState.watermarkEnabled;
   const wmText = fullOsdState.watermarkText || '';
 

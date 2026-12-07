@@ -72,7 +72,7 @@ func (s *Server) handleRecordScheduleGet(w http.ResponseWriter, r *http.Request)
 
 	rm, ok := cam.(camera.RecordScheduleManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, err := rm.GetRecordSchedule(ctx, channel)
@@ -105,7 +105,7 @@ func (s *Server) handleRecordScheduleSet(w http.ResponseWriter, r *http.Request)
 
 	rm, ok := cam.(camera.RecordScheduleManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, err := rm.SetRecordSchedule(ctx, req.Channel, req.RecordScheduleUpdate)
@@ -150,7 +150,7 @@ func (s *Server) handleStorageProperty(w http.ResponseWriter, r *http.Request) {
 	if req.Name != "" && req.WorkMode != "" {
 		wm, ok := cam.(camera.StorageWorkModeManager)
 		if !ok {
-			writeErr(w, http.StatusBadRequest, notDahuaErr)
+			writeErr(w, http.StatusNotImplemented, notDahuaErr)
 			return
 		}
 		if err := wm.SetStorageWorkMode(ctx, req.Name, req.WorkMode); err != nil {
@@ -171,7 +171,7 @@ func (s *Server) handleStorageProperty(w http.ResponseWriter, r *http.Request) {
 
 	rm, ok := cam.(camera.RecordScheduleManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	if err := rm.SetStorageProperty(ctx, req.HDNo, req.Attr, req.Recycle); err != nil {
@@ -213,7 +213,7 @@ func (s *Server) handleHikAudioGet(w http.ResponseWriter, r *http.Request) {
 
 	am, ok := cam.(camera.HikAudioManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	cfg, err := am.GetHikAudio(ctx, channel)
@@ -246,7 +246,7 @@ func (s *Server) handleHikAudioSet(w http.ResponseWriter, r *http.Request) {
 
 	am, ok := cam.(camera.HikAudioManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	cfg, err := am.SetHikAudio(ctx, req.Channel, req.HikAudioUpdate)
@@ -287,7 +287,7 @@ func (s *Server) handleOSDConfigGet(w http.ResponseWriter, r *http.Request) {
 
 	om, ok := cam.(camera.OSDConfigManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, err := om.GetOSDConfig(ctx, channel)
@@ -320,7 +320,7 @@ func (s *Server) handleOSDConfigSet(w http.ResponseWriter, r *http.Request) {
 
 	om, ok := cam.(camera.OSDConfigManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, err := om.SetOSDConfig(ctx, req.Channel, req.OSDConfigUpdate)
@@ -359,7 +359,7 @@ func (s *Server) handlePrivacyMaskGet(w http.ResponseWriter, r *http.Request) {
 
 	pm, ok := cam.(camera.PrivacyMaskManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	cfg, err := pm.GetPrivacyMask(ctx, channel)
@@ -392,7 +392,7 @@ func (s *Server) handlePrivacyMaskSet(w http.ResponseWriter, r *http.Request) {
 
 	pm, ok := cam.(camera.PrivacyMaskManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	cfg, err := pm.SetPrivacyMask(ctx, req.Channel, req.PrivacyMaskUpdate)
@@ -431,7 +431,7 @@ func (s *Server) handleMotionGet(w http.ResponseWriter, r *http.Request) {
 
 	mm, ok := cam.(camera.MotionManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, err := mm.GetMotionConfig(ctx, channel)
@@ -464,7 +464,7 @@ func (s *Server) handleMotionSet(w http.ResponseWriter, r *http.Request) {
 
 	mm, ok := cam.(camera.MotionManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, err := mm.SetMotionConfig(ctx, req.Channel, req.MotionConfigUpdate)

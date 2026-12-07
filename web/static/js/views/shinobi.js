@@ -309,7 +309,9 @@ export function initShinobiView() {
     const mid = dev.nvrChannel > 0 ? `cam_${sanitizedHost}_c${dev.nvrChannel}` : `cam_${sanitizedHost}_${dev.port || 37777}`;
     const path = dev.vendor === 'hikvision'
       ? `/Streaming/Channels/${(dev.nvrChannel || 1) * 100 + 1}`
-      : `/cam/realmonitor?channel=${dev.nvrChannel || 1}&subtype=0`;
+      : (dev.vendor === 'seetong'
+        ? '/mpeg4'
+        : `/cam/realmonitor?channel=${dev.nvrChannel || 1}&subtype=0`);
     byId('mon-mid').value = mid;
     byId('mon-name').value = dev.name || dev.id;
     byId('mon-host').value = dev.host;

@@ -93,6 +93,10 @@ function isDahuaCam(c) {
   return v === 'dahua' || v === 'kbvision' || v === 'imou';
 }
 
+function isSeetongCam(c) {
+  return (c?.vendor || '').toLowerCase() === 'seetong';
+}
+
 function clearTimeTimer() {
   clearTimeout(deviceTimeRefreshTimer);
   deviceTimeRefreshTimer = null;
@@ -263,9 +267,12 @@ async function renderStorage(c) {
   try {
     const s = await api.get('api/storage', params);
     if (!isActiveCam(c) || !$('maint-storage')) return;
-    const devs = (s && s.devices) || [];
+    const devs = (s && Array.isArray(s.devices)) ? s.devices : [];
     if (!devs.length) {
-      box.innerHTML = '<p class="muted">Không phát hiện thẻ nhớ / ổ cứng (chưa gắn).</p>';
+      const hint = isSeetongCam(c)
+        ? 'Thiết bị không tích hợp khe thẻ nhớ hoặc chưa gắn lưu trữ cục bộ.'
+        : 'Không phát hiện thẻ nhớ / ổ cứng (chưa gắn).';
+      box.innerHTML = `<div class="row" style="align-items:center;gap:8px;margin:0"><span class="badge" data-testid="maint-no-storage-badge">Không có thẻ nhớ / lưu trữ nội bộ</span><span class="muted">${hint}</span></div>`;
       return;
     }
     const isHik = isHikCam(c);
@@ -876,6 +883,10 @@ async function renderCapabilities(c) {
   try {
     const cap = await api.get('api/capabilities', { id: c.id, timeoutSeconds: store.timeoutSec() });
     if (!isActiveCam(c) || !$('maint-capabilities') || !cap) return;
+    if (cap.supported === false) {
+      el.innerHTML = '';
+      return;
+    }
 
     const videoCodecs = Array.isArray(cap.videoCodecs) ? cap.videoCodecs : [];
     const audioCodecs = Array.isArray(cap.audioCodecs) ? cap.audioCodecs : [];
@@ -950,7 +961,7 @@ async function renderCapabilities(c) {
     </details>`;
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-capabilities')) return;
-    if (isDahuaCam(c)) {
+    if (isDahuaCam(c) || isSeetongCam(c)) {
       el.innerHTML = '';
     } else {
       el.innerHTML = `<p class="muted">Không đọc được bảng khả năng thiết bị (Capabilities): ${escapeHtml(e.message)}.</p>`;
@@ -1007,6 +1018,10 @@ async function renderSmartpssSmart(c) {
   try {
     const res = await api.get('api/storage/smart', { id: c.id, timeoutSeconds: store.timeoutSec() });
     if (!isActiveCam(c) || !$('maint-smartpss-smart')) return;
+    if (res && res.supported === false) {
+      el.innerHTML = '';
+      return;
+    }
     const disks = Array.isArray(res?.disks) ? res.disks : [];
     if (!disks.length) {
       el.innerHTML = '';
@@ -1101,6 +1116,10 @@ async function renderSmartpssTelemetry(c) {
   try {
     const t = await api.get('api/system/telemetry', { id: c.id, timeoutSeconds: store.timeoutSec() });
     if (!isActiveCam(c) || !$('maint-smartpss-telemetry') || !t || typeof t !== 'object') return;
+    if (t.supported === false) {
+      el.innerHTML = '';
+      return;
+    }
 
     const cpu = Math.max(0, Math.min(100, Number(t.cpuUsagePercent ?? 0)));
     const memTotal = Math.max(0, Number(t.memoryTotalMB ?? 0));
@@ -1183,6 +1202,10 @@ async function renderSmartpssNvrChannels(c) {
   try {
     const res = await api.get('api/nvr/channels/live', { id: c.id, timeoutSeconds: store.timeoutSec() });
     if (!isActiveCam(c) || !$('maint-smartpss-nvr-channels')) return;
+    if (res && res.supported === false) {
+      el.innerHTML = '';
+      return;
+    }
     const channels = Array.isArray(res?.channels) ? res.channels : [];
     const total = Number(res?.totalChannels ?? channels.length);
     const active = Number(res?.activeChannels ?? channels.filter(ch => normalizeChannelStatus(ch).label === 'Connected').length);
@@ -1553,6 +1576,10 @@ async function renderSmartpssLogs(c) {
       timeoutSeconds: store.timeoutSec(),
     });
     if (!isActiveCam(c) || !$('maint-smartpss-logs')) return;
+    if (res && res.supported === false) {
+      el.innerHTML = '';
+      return;
+    }
     const logs = Array.isArray(res?.logs) ? res.logs : [];
 
     el.innerHTML = `<section class="pf-group" data-testid="smartpss-device-logs">
@@ -1635,6 +1662,10 @@ async function renderSmartpssUsersSessions(c) {
   try {
     const res = await api.get('api/users-sessions', { id: c.id, timeoutSeconds: store.timeoutSec() });
     if (!isActiveCam(c) || !$('maint-smartpss-users') || !res || typeof res !== 'object') return;
+    if (res.supported === false) {
+      el.innerHTML = '';
+      return;
+    }
 
     const limited = !!res.authorityLimited;
     const users = Array.isArray(res.users) ? res.users : [];
@@ -2024,10 +2055,13 @@ async function renderDeviceTime(c) {
         : `SAI GIỜ · ${driftSeconds > 0 ? 'nhanh' : 'chậm'} ${Math.floor(driftAbs / 3600)} giờ ${Math.floor((driftAbs % 3600) / 60)} phút`;
     const driftClass = driftAbs != null && driftAbs <= 300 ? 'ok' : 'err';
     const isHik = isHikCam(c);
-    const tzLabel = isHik ? 'Múi giờ (UTC±giờ)' : 'Mã timezone Dahua';
-    const tzHint = isHik
-      ? 'Việt Nam: múi giờ 7 (UTC+07:00), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.'
-      : 'Việt Nam trên firmware này: mã 12, tên Bangkok (UTC+7), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.';
+    const isSeetong = isSeetongCam(c);
+    const tzLabel = (isHik || isSeetong) ? 'Múi giờ (UTC±giờ)' : 'Mã timezone Dahua';
+    const tzHint = isSeetong
+      ? 'Việt Nam: múi giờ +7 (UTC+07:00, mã Seetong 1140 = 720 + 420 phút), tắt DST. Sai ngày giờ sẽ làm mốc thời gian OSD và sự kiện bị lệch.'
+      : (isHik
+        ? 'Việt Nam: múi giờ 7 (UTC+07:00), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.'
+        : 'Việt Nam trên firmware này: mã 12, tên Bangkok (UTC+7), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.');
 
     const hasTzIndex = t.timezoneIndex !== undefined && t.timezoneIndex !== null;
     const hasDst = t.dstEnabled !== undefined && t.dstEnabled !== null;
@@ -2137,9 +2171,11 @@ export async function load(cam) {
   clearTimeTimer();
   const isHik = isHikCam(cam);
   const isDahua = isDahuaCam(cam);
+  const isSeetong = isSeetongCam(cam);
   const supportsSuite = isHik || isDahua;
-  const supportsMaint = ['dahua', 'raysharp', 'xiongmai', 'hikvision'].includes(cam.vendor);
-  const supportsAutoReboot = ['dahua', 'raysharp', 'xiongmai'].includes(cam.vendor);
+  const supportsCapabilities = isHik || isDahua || isSeetong;
+  const supportsMaint = ['dahua', 'raysharp', 'xiongmai', 'hikvision', 'seetong'].includes(cam.vendor);
+  const supportsAutoReboot = ['dahua', 'raysharp', 'xiongmai', 'seetong'].includes(cam.vendor);
 
   let html = '<div class="row"><button class="btn btn-danger" type="button" id="maint-reboot-btn">Khởi động lại camera</button></div>';
   if (supportsMaint) {
@@ -2159,10 +2195,12 @@ export async function load(cam) {
     }
     html += '<div class="card-title section-gap">Ngày giờ &amp; NTP</div><div id="maint-device-time"><p class="muted">Đang đọc đồng hồ thiết bị...</p></div>';
     if (supportsAutoReboot) {
-      html += '<div class="card-title section-gap">Tự khởi động lại</div><div id="maint-autoreboot"><p class="muted">Đang đọc lịch...</p></div>';
+      html += '<div class="card-title section-gap" id="maint-autoreboot-head">Tự khởi động lại</div><div id="maint-autoreboot"><p class="muted">Đang đọc lịch...</p></div>';
     }
     if (supportsSuite) {
       html += `<div id="maint-security" class="section-gap">${isHik ? '<p class="muted">Đang đọc cấu hình bảo mật...</p>' : ''}</div>`;
+    }
+    if (supportsCapabilities) {
       html += `<div id="maint-capabilities" class="section-gap">${isHik ? '<p class="muted">Đang đọc khả năng thiết bị...</p>' : ''}</div>`;
     }
     if (isDahua) {
@@ -2179,7 +2217,10 @@ export async function load(cam) {
   const params = { id: cam.id, timeoutSeconds: store.timeoutSec() };
   const suiteTasks = [];
   if (supportsSuite) {
-    suiteTasks.push(renderRecordSchedule(cam), renderSecurity(cam), renderCapabilities(cam));
+    suiteTasks.push(renderRecordSchedule(cam), renderSecurity(cam));
+  }
+  if (supportsCapabilities) {
+    suiteTasks.push(renderCapabilities(cam));
   }
   if (isDahua) {
     renderSmartpssConfigBackup(cam);
@@ -2203,19 +2244,29 @@ export async function load(cam) {
     try {
       const ar = await api.get('api/autoreboot', params);
       if (!isActiveCam(cam) || !$('maint-autoreboot')) return;
-      const h = ar.hour == null ? 4 : ar.hour;
-      const m = ar.minute == null ? 0 : ar.minute;
-      $('maint-autoreboot').innerHTML = `
-        <div class="checkbox-row"><input type="checkbox" id="ar-enable" ${ar.enable ? 'checked' : ''}><label for="ar-enable">Bật tự khởi động lại hằng ngày</label></div>
-        <div class="row">
-          <div class="field field-sm"><label for="ar-hour">Giờ (0–23)</label><input id="ar-hour" type="number" min="0" max="23" value="${h}"></div>
-          <div class="field field-sm"><label for="ar-min">Phút (0–59)</label><input id="ar-min" type="number" min="0" max="59" value="${m}"></div>
-        </div>
-        <button class="btn btn-secondary" type="button" id="ar-save-btn">Lưu lịch tự khởi động lại</button>`;
-      $('ar-save-btn')?.addEventListener('click', () => saveAutoReboot(cam));
+      if (ar && ar.supported === false) {
+        if ($('maint-autoreboot-head')) $('maint-autoreboot-head').hidden = true;
+        $('maint-autoreboot').innerHTML = '';
+      } else {
+        const h = ar.hour == null ? 4 : ar.hour;
+        const m = ar.minute == null ? 0 : ar.minute;
+        $('maint-autoreboot').innerHTML = `
+          <div class="checkbox-row"><input type="checkbox" id="ar-enable" ${ar.enable ? 'checked' : ''}><label for="ar-enable">Bật tự khởi động lại hằng ngày</label></div>
+          <div class="row">
+            <div class="field field-sm"><label for="ar-hour">Giờ (0–23)</label><input id="ar-hour" type="number" min="0" max="23" value="${h}"></div>
+            <div class="field field-sm"><label for="ar-min">Phút (0–59)</label><input id="ar-min" type="number" min="0" max="59" value="${m}"></div>
+          </div>
+          <button class="btn btn-secondary" type="button" id="ar-save-btn">Lưu lịch tự khởi động lại</button>`;
+        $('ar-save-btn')?.addEventListener('click', () => saveAutoReboot(cam));
+      }
     } catch (e) {
       if (!isActiveCam(cam)) return;
-      if ($('maint-autoreboot')) $('maint-autoreboot').innerHTML = `<p class="msg err">Lỗi đọc lịch: ${escapeHtml(e.message)}</p>`;
+      if (isSeetong) {
+        if ($('maint-autoreboot-head')) $('maint-autoreboot-head').hidden = true;
+        if ($('maint-autoreboot')) $('maint-autoreboot').innerHTML = '';
+      } else if ($('maint-autoreboot')) {
+        $('maint-autoreboot').innerHTML = `<p class="msg err">Lỗi đọc lịch: ${escapeHtml(e.message)}</p>`;
+      }
     }
   }
   renderPlayback(cam);

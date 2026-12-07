@@ -186,3 +186,8 @@
     }
   }
 }
+
+.cam-card-vendor-badge.vendor-seetong {
+  color: #fb923c;
+  border-color: rgba(251, 146, 60, 0.45);
+}

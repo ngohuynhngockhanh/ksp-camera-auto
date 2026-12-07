@@ -22,6 +22,20 @@ let quickPtzLive = null;
 let quickPtzActive = null;
 
 const RELOAD_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>';
+const VENDOR_DEFAULT_PORTS = {
+  dahua: 37777,
+  hikvision: 8000,
+  raysharp: 80,
+  xiongmai: 34567,
+  tvt: 80,
+  tiandy: 554,
+  seetong: 8091,
+};
+const KNOWN_DEFAULT_PORTS = new Set(Object.values(VENDOR_DEFAULT_PORTS).map(String));
+
+function defaultPortForVendor(vendor) {
+  return VENDOR_DEFAULT_PORTS[String(vendor || '').toLowerCase()] || 37777;
+}
 
 export function setCameraModalBridge(fn) {
   bridge = fn;
@@ -48,10 +62,15 @@ export function openCameraForm(cam) {
   if (titleEl) titleEl.textContent = cam ? `Sửa "${cam.name || cam.host}"` : 'Thêm camera';
   const submitBtn = document.getElementById('add-submit-btn');
   if (submitBtn) submitBtn.textContent = cam ? 'Lưu thay đổi' : 'Thêm camera';
+  const selectedVendor = cam ? (cam.vendor || 'dahua') : 'dahua';
+  const portInput = document.getElementById('f-port');
   document.getElementById('f-name').value = cam ? (cam.name || '') : '';
   document.getElementById('f-host').value = cam ? (cam.host || '') : '';
-  document.getElementById('f-port').value = cam ? (cam.port || '') : '';
-  document.getElementById('f-vendor').value = cam ? (cam.vendor || 'dahua') : 'dahua';
+  if (portInput) {
+    portInput.value = cam ? (cam.port || '') : '';
+    portInput.placeholder = String(defaultPortForVendor(selectedVendor));
+  }
+  document.getElementById('f-vendor').value = selectedVendor;
   document.getElementById('f-username').value = cam ? (cam.username || '') : '';
   const pw = document.getElementById('f-password');
   pw.value = cam ? (cam.password || '') : '';
@@ -268,6 +287,20 @@ export function initCameraModals() {
     }
   });
 
+  document.getElementById('f-vendor')?.addEventListener('change', ev => {
+    const vendor = ev.currentTarget.value;
+    const defPort = defaultPortForVendor(vendor);
+    const portEl = document.getElementById('f-port');
+    if (!portEl) return;
+    portEl.placeholder = String(defPort);
+    if (!portEl.disabled) {
+      const cur = portEl.value.trim();
+      if (!cur || KNOWN_DEFAULT_PORTS.has(cur)) {
+        portEl.value = String(defPort);
+      }
+    }
+  });
+
   document.getElementById('f-proxy-test-btn')?.addEventListener('click', async () => {
     const btn = document.getElementById('f-proxy-test-btn');
     const msg = document.getElementById('f-proxy-test-msg');
@@ -313,11 +346,12 @@ export function initCameraModals() {
     ev.preventDefault();
     const msg = document.getElementById('add-msg');
     if (msg) { msg.textContent = ''; msg.className = 'msg'; }
+    const vendor = document.getElementById('f-vendor').value;
     const body = {
       name: document.getElementById('f-name').value.trim(),
       host: document.getElementById('f-host').value.trim(),
-      port: parseInt(document.getElementById('f-port').value, 10) || 0,
-      vendor: document.getElementById('f-vendor').value,
+      port: parseInt(document.getElementById('f-port').value, 10) || (vendor === 'seetong' ? 8091 : 0),
+      vendor,
       username: document.getElementById('f-username').value,
       password: document.getElementById('f-password').value,
       isNvr: document.getElementById('f-isnvr') ? document.getElementById('f-isnvr').checked : false,

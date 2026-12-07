@@ -33,7 +33,7 @@ type Result struct {
 	MAC    string `json:"mac,omitempty"`
 	Name   string `json:"name,omitempty"`
 	// Via records which method found this entry: "onvif", "dahua",
-	// "hikvision-sadp", or "nmap".
+	// "hikvision-sadp", "xiongmai", "seetong", or "nmap".
 	Via string `json:"via"`
 }
 
@@ -88,11 +88,13 @@ func Scan(ctx context.Context, timeout time.Duration) ([]Result, error) {
 		mu.Unlock()
 	}
 
-	wg.Add(4)
+	wg.Add(5)
 	go run(scanONVIF)
 	go run(scanDahua)
 	go run(scanSADP)
 	go run(scanXiongmai)
+	go run(scanSeetong)
+	wg.Wait()
 
 	return mergeResults(all), nil
 }

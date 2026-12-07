@@ -8,6 +8,9 @@
  *   input selector, Audio Anomaly Detect + sensitivity, mic/speaker volume)
  *   plus Active Deterrence sub-card (white_light & speaker) via GET/POST
  *   api/deterrence, with graceful fallback to legacy probe/AAC when unsupported.
+ * - Seetong / Topsee (TCP :8091): G.711 (8000 Hz) audio toggle plus Mic &
+ *   Speaker volume controls via GET/POST api/audio, hiding unsupported
+ *   Dahua-only noise reduction, audio anomaly, and active deterrence cards.
  * - Raysharp / legacy: Preserves existing probe table + 1-click AAC enable.
  */
 import { api } from '../../core/api.js';
@@ -68,8 +71,12 @@ function isDahua() {
   return v === 'dahua' || v === 'kbvision' || v === 'imou';
 }
 
+function isSeetong() {
+  return vendorLower() === 'seetong';
+}
+
 function supportsAdvancedAudio() {
-  return isHikvision() || isDahua();
+  return isHikvision() || isDahua() || isSeetong();
 }
 
 function clampInt(v, min, max, fallback = min) {
@@ -278,8 +285,9 @@ function renderAdvancedAudio(tile, data, detData = null) {
   const body = $('ce-aud-body');
   if (!body) return;
 
-  const dahua = isDahua() || String(data.vendor || '').toLowerCase() === 'dahua';
-  const hik = !dahua && isHikvision();
+  const seetong = isSeetong() || String(data.vendor || '').toLowerCase() === 'seetong';
+  const dahua = !seetong && (isDahua() || String(data.vendor || '').toLowerCase() === 'dahua');
+  const hik = !dahua && !seetong && isHikvision();
 
   const resolvedNoise = data.noiseReduction !== undefined ? !!data.noiseReduction : !!data.noiseFilter;
   const resolvedInputType = data.inputType
@@ -287,14 +295,28 @@ function renderAdvancedAudio(tile, data, detData = null) {
     : (Number(data.micInputType) === 1 ? 'LineIn' : 'Mic');
   const hasAnomalyFields = data.audioDetectEnabled !== undefined || data.anomalyDetect !== undefined || data.anomalySensitive !== undefined;
   const hasAnomalySection = dahua && data.audioDetectSupported !== false && (data.audioDetectSupported === true || hasAnomalyFields);
+  const sampleRate = clampInt(data.sampleRate, 8000, 48000, 8000);
+  const showSubAudio = !seetong || data.subAudioSupported === true || data.subAudioEnabled === true || Boolean(data.subAudioCodec);
+  const showMicInput = !seetong || data.micInputSupported === true || Boolean(data.inputType);
+  const showNoiseFilter = (data.noiseFilterSupported === false || data.noiseReductionSupported === false)
+    ? false
+    : (!seetong || data.noiseFilterSupported === true || data.noiseReduction !== undefined);
+  const showSpeaker = data.hasPlay !== false && data.speakerSupported !== false;
+  const defaultCodecs = seetong ? ['G.711'] : DEFAULT_AUDIO_CODECS;
 
   audioState = {
     dahua,
     hik,
+    seetong,
+    sampleRate,
+    showSubAudio,
+    showMicInput,
+    showNoiseFilter,
+    showSpeaker,
     mainAudioEnabled: !!data.mainAudioEnabled,
-    mainAudioCodec: data.mainAudioCodec || 'AAC',
+    mainAudioCodec: data.mainAudioCodec || (seetong ? 'G.711' : 'AAC'),
     subAudioEnabled: !!data.subAudioEnabled,
-    subAudioCodec: data.subAudioCodec || 'AAC',
+    subAudioCodec: data.subAudioCodec || (seetong ? 'G.711' : 'AAC'),
     micInputType: clampInt(data.micInputType, 0, 255, resolvedInputType.toLowerCase() === 'linein' ? 1 : 0),
     inputType: resolvedInputType,
     micVolume: clampInt(data.micVolume, 0, 100, 50),
@@ -310,25 +332,51 @@ function renderAdvancedAudio(tile, data, detData = null) {
     hasAnomalySection,
     supportedAudioCodecs: Array.isArray(data.supportedAudioCodecs) && data.supportedAudioCodecs.length
       ? data.supportedAudioCodecs
-      : DEFAULT_AUDIO_CODECS,
+      : defaultCodecs,
   };
   selectedAlarmMode = audioState.alarmSoundMode;
 
   const alarmModeText = ALARM_SOUND_MODES.find(m => m.value === selectedAlarmMode)?.label || 'Chưa rõ';
 
-  const micInputFieldHtml = dahua
-    ? `<div class="field field-sm pf-row">
-        <label for="aud-input-type">Ngõ vào âm thanh (Input)</label>
-        <select id="aud-input-type" data-testid="aud-input-type">
-          ${buildDahuaInputOptions(audioState.inputType)}
+  const micInputFieldHtml = !showMicInput
+    ? ''
+    : (dahua
+      ? `<div class="field field-sm pf-row">
+          <label for="aud-input-type">Ngõ vào âm thanh (Input)</label>
+          <select id="aud-input-type" data-testid="aud-input-type">
+            ${buildDahuaInputOptions(audioState.inputType)}
+          </select>
+        </div>`
+      : `<div class="field field-sm pf-row">
+          <label for="aud-mic-input">Nguồn vào Micro</label>
+          <select id="aud-mic-input" data-testid="aud-mic-input">
+            ${buildMicInputOptions(audioState.micInputType)}
+          </select>
+        </div>`);
+
+  const noiseFilterFieldHtml = showNoiseFilter
+    ? `<div class="pf-row">
+        <label class="pf-toggle-row" for="aud-noise-filter">
+          <input type="checkbox" id="aud-noise-filter" data-testid="aud-noise-filter" ${audioState.noiseFilter ? 'checked' : ''}>
+          <span class="pf-toggle-label">${dahua ? 'Lọc nhiễu âm thanh (Noise Reduction)' : 'Lọc nhiễu môi trường'}</span>
+        </label>
+      </div>`
+    : '';
+
+  const subAudioFieldsHtml = showSubAudio
+    ? `<div class="pf-row">
+        <label class="pf-toggle-row" for="aud-sub-enable">
+          <input type="checkbox" id="aud-sub-enable" data-testid="aud-sub-enable" ${audioState.subAudioEnabled ? 'checked' : ''}>
+          <span class="pf-toggle-label">Bật âm thanh luồng phụ (Sub)</span>
+        </label>
+      </div>
+      <div class="field field-sm pf-row" data-aud-dep="sub">
+        <label for="aud-sub-codec">Codec luồng phụ</label>
+        <select id="aud-sub-codec" data-testid="aud-sub-codec">
+          ${buildCodecOptions(audioState.supportedAudioCodecs, audioState.subAudioCodec)}
         </select>
       </div>`
-    : `<div class="field field-sm pf-row">
-        <label for="aud-mic-input">Nguồn vào Micro</label>
-        <select id="aud-mic-input" data-testid="aud-mic-input">
-          ${buildMicInputOptions(audioState.micInputType)}
-        </select>
-      </div>`;
+    : '';
 
   const talkCodecFieldHtml = (hik || audioState.talkCodec)
     ? `<div class="field field-sm pf-row">
@@ -337,6 +385,29 @@ function renderAdvancedAudio(tile, data, detData = null) {
           ${buildCodecOptions(audioState.supportedAudioCodecs, audioState.talkCodec || 'G.711U')}
         </select>
       </div>`
+    : '';
+
+  const speakerSectionHtml = showSpeaker
+    ? `<section class="pf-group" data-testid="hik-audio-speaker">
+        <header class="pf-group-head">
+          <h4 class="pf-group-title">${seetong ? 'Loa (Audio Out)' : 'Loa &amp; Đàm thoại 2 chiều'}</h4>
+          <span class="pf-group-badge">${seetong ? 'Audio Out' : 'Audio Out / Talk'}</span>
+        </header>
+        <div class="pf-group-body">
+          <div class="field field-sm pf-row pf-row-wide">
+            <label for="aud-spk-vol">Âm lượng Loa (0–100)</label>
+            <div class="range-row">
+              <input type="range" id="aud-spk-vol" data-testid="aud-spk-vol" min="0" max="100" value="${audioState.speakerVolume}">
+              <output class="pf-range-out" id="aud-spk-vol-out" for="aud-spk-vol">${audioState.speakerVolume}</output>
+            </div>
+          </div>
+          ${talkCodecFieldHtml}
+        </div>
+      </section>`
+    : '';
+
+  const seetongAudioHint = seetong
+    ? `<p class="muted pf-row pf-row-wide" style="font-size:0.78rem">Seetong hỗ trợ âm thanh chuẩn <b>G.711 (${sampleRate} Hz)</b> cho mic thu và loa phát.</p>`
     : '';
 
   const anomalySectionHtml = hasAnomalySection
@@ -399,7 +470,7 @@ function renderAdvancedAudio(tile, data, detData = null) {
     <section class="pf-group" data-testid="hik-audio-streams">
       <header class="pf-group-head">
         <h4 class="pf-group-title">Âm thanh luồng video</h4>
-        <span class="pf-group-badge">Kênh K${tile.channel + 1}</span>
+        <span class="pf-group-badge">${seetong ? `Kênh K${tile.channel + 1} · ${sampleRate} Hz` : `Kênh K${tile.channel + 1}`}</span>
       </header>
       <div class="pf-group-body">
         <div class="pf-row">
@@ -414,34 +485,19 @@ function renderAdvancedAudio(tile, data, detData = null) {
             ${buildCodecOptions(audioState.supportedAudioCodecs, audioState.mainAudioCodec)}
           </select>
         </div>
-        <div class="pf-row">
-          <label class="pf-toggle-row" for="aud-sub-enable">
-            <input type="checkbox" id="aud-sub-enable" data-testid="aud-sub-enable" ${audioState.subAudioEnabled ? 'checked' : ''}>
-            <span class="pf-toggle-label">Bật âm thanh luồng phụ (Sub)</span>
-          </label>
-        </div>
-        <div class="field field-sm pf-row" data-aud-dep="sub">
-          <label for="aud-sub-codec">Codec luồng phụ</label>
-          <select id="aud-sub-codec" data-testid="aud-sub-codec">
-            ${buildCodecOptions(audioState.supportedAudioCodecs, audioState.subAudioCodec)}
-          </select>
-        </div>
+        ${subAudioFieldsHtml}
+        ${seetongAudioHint}
       </div>
     </section>
 
     <section class="pf-group" data-testid="hik-audio-mic">
       <header class="pf-group-head">
-        <h4 class="pf-group-title">Micro &amp; Lọc nhiễu</h4>
-        <span class="pf-group-badge">Audio In</span>
+        <h4 class="pf-group-title">${showNoiseFilter ? 'Micro &amp; Lọc nhiễu' : 'Micro (Audio In)'}</h4>
+        <span class="pf-group-badge">${seetong ? `${sampleRate} Hz` : 'Audio In'}</span>
       </header>
       <div class="pf-group-body">
         ${micInputFieldHtml}
-        <div class="pf-row">
-          <label class="pf-toggle-row" for="aud-noise-filter">
-            <input type="checkbox" id="aud-noise-filter" data-testid="aud-noise-filter" ${audioState.noiseFilter ? 'checked' : ''}>
-            <span class="pf-toggle-label">${dahua ? 'Lọc nhiễu âm thanh (Noise Reduction)' : 'Lọc nhiễu môi trường'}</span>
-          </label>
-        </div>
+        ${noiseFilterFieldHtml}
         <div class="field field-sm pf-row pf-row-wide">
           <label for="aud-mic-vol">Âm lượng Mic (0–100)</label>
           <div class="range-row">
@@ -452,22 +508,7 @@ function renderAdvancedAudio(tile, data, detData = null) {
       </div>
     </section>
 
-    <section class="pf-group" data-testid="hik-audio-speaker">
-      <header class="pf-group-head">
-        <h4 class="pf-group-title">Loa &amp; Đàm thoại 2 chiều</h4>
-        <span class="pf-group-badge">Audio Out / Talk</span>
-      </header>
-      <div class="pf-group-body">
-        <div class="field field-sm pf-row pf-row-wide">
-          <label for="aud-spk-vol">Âm lượng Loa (0–100)</label>
-          <div class="range-row">
-            <input type="range" id="aud-spk-vol" data-testid="aud-spk-vol" min="0" max="100" value="${audioState.speakerVolume}">
-            <output class="pf-range-out" id="aud-spk-vol-out" for="aud-spk-vol">${audioState.speakerVolume}</output>
-          </div>
-        </div>
-        ${talkCodecFieldHtml}
-      </div>
-    </section>
+    ${speakerSectionHtml}
 
     ${anomalySectionHtml}
     ${ezvizAlarmSectionHtml}
@@ -526,28 +567,38 @@ function collectAudioDelta() {
   const delta = {};
   const mainAudioEnabled = !!$('aud-main-enable')?.checked;
   const mainAudioCodec = $('aud-main-codec')?.value || audioState.mainAudioCodec;
-  const subAudioEnabled = !!$('aud-sub-enable')?.checked;
-  const subAudioCodec = $('aud-sub-codec')?.value || audioState.subAudioCodec;
   const micVolume = clampInt($('aud-mic-vol')?.value, 0, 100, audioState.micVolume);
-  const noiseFilter = !!$('aud-noise-filter')?.checked;
-  const speakerVolume = clampInt($('aud-spk-vol')?.value, 0, 100, audioState.speakerVolume);
 
   if (mainAudioEnabled !== audioState.mainAudioEnabled) delta.mainAudioEnabled = mainAudioEnabled;
   if (mainAudioCodec !== audioState.mainAudioCodec) delta.mainAudioCodec = mainAudioCodec;
-  if (subAudioEnabled !== audioState.subAudioEnabled) delta.subAudioEnabled = subAudioEnabled;
-  if (subAudioCodec !== audioState.subAudioCodec) delta.subAudioCodec = subAudioCodec;
-  if (micVolume !== audioState.micVolume) delta.micVolume = micVolume;
-  if (noiseFilter !== audioState.noiseFilter) {
-    delta.noiseFilter = noiseFilter;
-    if (audioState.dahua) delta.noiseReduction = noiseFilter;
+  if ($('aud-sub-enable')) {
+    const subAudioEnabled = !!$('aud-sub-enable').checked;
+    if (subAudioEnabled !== audioState.subAudioEnabled) delta.subAudioEnabled = subAudioEnabled;
   }
-  if (speakerVolume !== audioState.speakerVolume) delta.speakerVolume = speakerVolume;
+  if ($('aud-sub-codec')) {
+    const subAudioCodec = $('aud-sub-codec').value || audioState.subAudioCodec;
+    if (subAudioCodec !== audioState.subAudioCodec) delta.subAudioCodec = subAudioCodec;
+  }
+  if (micVolume !== audioState.micVolume) delta.micVolume = micVolume;
+  if ($('aud-noise-filter')) {
+    const noiseFilter = !!$('aud-noise-filter').checked;
+    if (noiseFilter !== audioState.noiseFilter) {
+      delta.noiseFilter = noiseFilter;
+      if (audioState.dahua) delta.noiseReduction = noiseFilter;
+    }
+  }
+  if ($('aud-spk-vol')) {
+    const speakerVolume = clampInt($('aud-spk-vol').value, 0, 100, audioState.speakerVolume);
+    if (speakerVolume !== audioState.speakerVolume) delta.speakerVolume = speakerVolume;
+  }
 
   if (audioState.dahua) {
-    const inputType = $('aud-input-type')?.value || audioState.inputType;
-    if (inputType !== audioState.inputType) {
-      delta.inputType = inputType;
-      delta.micInputType = inputType.toLowerCase() === 'linein' ? 1 : 0;
+    if ($('aud-input-type')) {
+      const inputType = $('aud-input-type').value || audioState.inputType;
+      if (inputType !== audioState.inputType) {
+        delta.inputType = inputType;
+        delta.micInputType = inputType.toLowerCase() === 'linein' ? 1 : 0;
+      }
     }
     if (audioState.hasAnomalySection) {
       const audioDetectEnabled = !!$('aud-detect-enable')?.checked;
@@ -557,8 +608,8 @@ function collectAudioDelta() {
       if (anomalyDetect !== audioState.anomalyDetect) delta.anomalyDetect = anomalyDetect;
       if (anomalySensitive !== audioState.anomalySensitive) delta.anomalySensitive = anomalySensitive;
     }
-  } else {
-    const micInputType = clampInt($('aud-mic-input')?.value, 0, 255, audioState.micInputType);
+  } else if ($('aud-mic-input')) {
+    const micInputType = clampInt($('aud-mic-input').value, 0, 255, audioState.micInputType);
     if (micInputType !== audioState.micInputType) delta.micInputType = micInputType;
   }
 
@@ -697,10 +748,15 @@ export async function load(tile) {
 
       if (audRes.status === 'fulfilled' && audRes.value && typeof audRes.value === 'object' && audRes.value.supported !== false) {
         const v = audRes.value;
-        if (v.vendor === 'hikvision' || v.vendor === 'dahua' || 'mainAudioEnabled' in v || 'micVolume' in v) {
+        if (v.vendor === 'hikvision' || v.vendor === 'dahua' || v.vendor === 'seetong' || 'mainAudioEnabled' in v || 'micVolume' in v) {
           renderAdvancedAudio(tile, v, detData);
           return;
         }
+      }
+
+      if (isSeetong() && (audRes.status === 'rejected' || audRes.value?.supported === false)) {
+        body.innerHTML = '<p class="muted" data-testid="aud-unsupported-note">Thiết bị Seetong này không hỗ trợ điều chỉnh âm thanh qua TCP 8091.</p>';
+        return;
       }
 
       // Graceful fallback when /api/audio returns 404/501 or is unavailable on older firmware

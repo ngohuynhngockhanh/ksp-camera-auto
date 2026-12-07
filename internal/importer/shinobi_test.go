@@ -72,3 +72,38 @@ func TestParseShinobiTVTMultiChannel(t *testing.T) {
 		t.Fatalf("unexpected TVT device[1]: %+v", res.Devices[1])
 	}
 }
+
+func TestParseShinobiSeetong(t *testing.T) {
+	const md5Sample = "0123456789abcdef0123456789abcdef"
+	const testFixtureCred = "fixture-seetong-plain"
+	data := `[
+	 {"mid":"cam01","name":"Luxury Cam 01","host":"192.168.1.181",
+	  "details":{"auto_host":"rtsp://192.168.1.181:554/mpeg4?username=admin&password=` + md5Sample + `","muser":"admin","mpass":"` + testFixtureCred + `"}},
+	 {"mid":"cam02","name":"Luxury Cam 02","host":"192.168.1.182",
+	  "details":{"auto_host":"rtsp://192.168.1.182:554/mpeg4cif?username=operator&password=` + md5Sample + `"}},
+	 {"mid":"cam03","name":"Luxury Cam 03","host":"192.168.1.183",
+	  "details":{"auto_host":"rtsp://192.168.1.183:554/live?username=admin&password=` + md5Sample + `"}}
+	]`
+	res, err := ParseShinobi([]byte(data), 8000, 37777)
+	if err != nil {
+		t.Fatalf("ParseShinobi Seetong: %v", err)
+	}
+	if len(res.Devices) != 3 {
+		t.Fatalf("got %d devices, want 3", len(res.Devices))
+	}
+	for i, d := range res.Devices {
+		if d.Vendor != config.VendorSeetong {
+			t.Errorf("device[%d] vendor = %q, want %q", i, d.Vendor, config.VendorSeetong)
+		}
+		if d.Port != 8091 {
+			t.Errorf("device[%d] port = %d, want 8091", i, d.Port)
+		}
+	}
+	if res.Devices[0].Password != testFixtureCred {
+		t.Errorf("device[0] plaintext cred mismatch: %+v", res.Devices[0])
+	}
+	// Query username extracted, MD5 hash MUST NOT be stored as plaintext Password.
+	if res.Devices[1].Username != "operator" || res.Devices[1].Password != "" {
+		t.Errorf("device[1] unexpected creds: user=%q pass=%q", res.Devices[1].Username, res.Devices[1].Password)
+	}
+}

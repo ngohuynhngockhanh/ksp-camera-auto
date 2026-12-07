@@ -123,3 +123,24 @@ func TestTryPasswordsPortFallsBackToDefaults(t *testing.T) {
 		t.Fatalf("results = %+v, want single failed result", results)
 	}
 }
+
+func TestNormalizeCredTestTargetSeetongAliasesAndDefaultPort(t *testing.T) {
+	for _, alias := range []string{"seetong", "SEETONG", "topsee", "tpsee", "anjvision", "anjoy"} {
+		t.Run(alias, func(t *testing.T) {
+			d, err := normalizeCredTestTarget(CredTestTarget{
+				IP:     "192.0.2.81",
+				Vendor: alias,
+				Port:   0,
+			}, config.Defaults{})
+			if err != nil {
+				t.Fatalf("normalizeCredTestTarget(%q): %v", alias, err)
+			}
+			if d.Vendor != config.VendorSeetong {
+				t.Errorf("vendor = %q, want %q", d.Vendor, config.VendorSeetong)
+			}
+			if d.Port != 8091 {
+				t.Errorf("port = %d, want 8091", d.Port)
+			}
+		})
+	}
+}

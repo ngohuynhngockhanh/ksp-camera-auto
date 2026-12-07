@@ -243,3 +243,57 @@ func TestShinobiCustomRTSPPortExtractAndSyncRoundTrip(t *testing.T) {
 		t.Fatalf("camera01 after SyncFromShinobi = ok=%v dev=%+v, want RTSPPort=0", ok, d01)
 	}
 }
+
+func TestSeetongBuildMonitorAndSyncFromShinobi(t *testing.T) {
+	const testFixtureCred = "fixture-seetong-sync-01"
+	apiKey := "test_api_key_seetong"
+	groupKey := "test_group_seetong"
+	mock := NewMockShinobiServer(apiKey, groupKey)
+	defer mock.Close()
+
+	client := shinobi.NewClient(mock.Server.URL, apiKey, groupKey)
+	dev := config.Device{
+		ID:       "192.168.1.181:8091",
+		Name:     "Camera05",
+		Host:     "192.168.1.181",
+		Port:     8091,
+		Vendor:   config.VendorSeetong,
+		Username: "admin",
+		Password: testFixtureCred,
+	}
+
+	mon := client.BuildMonitorConfig(dev)
+	if mon.Details.Acodec != "no" || mon.Details.StreamAcodec != "no" || mon.Details.RecordAcodec != "no" {
+		t.Errorf("Seetong must disable audio copy for G.711 zero-transcoding: acodec=%q stream=%q rec=%q",
+			mon.Details.Acodec, mon.Details.StreamAcodec, mon.Details.RecordAcodec)
+	}
+	if mon.Path == "" || mon.Details.AutoHost == "" {
+		t.Fatalf("empty Path/AutoHost: %+v", mon)
+	}
+	if mon.Path[:len("/mpeg4?username=admin&password=")] != "/mpeg4?username=admin&password=" {
+		t.Errorf("unexpected Seetong Path: %q", mon.Path)
+	}
+	if mon.Details.AutoHost != "rtsp://192.168.1.181:554"+mon.Path {
+		t.Errorf("unexpected Seetong AutoHost: %q", mon.Details.AutoHost)
+	}
+
+	// Push to mock Shinobi, then pull back via SyncFromShinobi and verify VendorSeetong + port 8091.
+	ctx := context.Background()
+	if err := client.AddMonitor(ctx, mon); err != nil {
+		t.Fatalf("AddMonitor seetong: %v", err)
+	}
+	inv, err := config.LoadInventory(t.TempDir() + "/cameras.yaml")
+	if err != nil {
+		t.Fatalf("LoadInventory: %v", err)
+	}
+	if _, err := client.SyncFromShinobi(ctx, inv); err != nil {
+		t.Fatalf("SyncFromShinobi: %v", err)
+	}
+	got, ok := inv.FindByHost("192.168.1.181", 8091)
+	if !ok {
+		t.Fatalf("Seetong camera not imported on port 8091; inventory=%+v", inv.List())
+	}
+	if got.Vendor != config.VendorSeetong || got.Port != 8091 || got.Username != "admin" {
+		t.Errorf("unexpected imported Seetong device: %+v", got)
+	}
+}

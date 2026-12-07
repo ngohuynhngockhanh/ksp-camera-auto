@@ -18,6 +18,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/raysharp"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/seetong"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tiandy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
@@ -443,6 +444,17 @@ func Open(ctx context.Context, d config.Device, timeout time.Duration) (Camera, 
 		cl := tvt.New(d.Host, d.Port, d.Username, d.Password, timeout)
 		cl.SetDialContext(rd.DialContext)
 		return &tvtCamera{client: cl, device: d, timeout: timeout}, nil
+	case config.VendorSeetong:
+		port := d.Port
+		if port <= 0 {
+			port = seetong.DefaultPort
+		}
+		cl := seetong.New(d.Host, port, d.Username, d.Password, timeout)
+		if d.RTSPPort > 0 && d.RTSPPort <= 65535 {
+			cl.SetRTSPPort(d.RTSPPort)
+		}
+		cl.SetDialContext(rd.DialContext)
+		return &seetongCamera{client: cl, device: d, timeout: timeout}, nil
 	default:
 		return nil, fmt.Errorf("unknown vendor %q", d.Vendor)
 	}

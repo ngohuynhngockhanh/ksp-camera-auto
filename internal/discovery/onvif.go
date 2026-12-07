@@ -224,6 +224,13 @@ func vendorFromText(s string) string {
 		strings.Contains(lower, "td-33") ||
 		strings.Contains(lower, "td-31"):
 		return "tvt"
+	case strings.Contains(lower, "tr38y") ||
+		strings.Contains(lower, "seetong") ||
+		strings.Contains(lower, "topsee") ||
+		strings.Contains(lower, "tpsee") ||
+		strings.Contains(lower, "dm36x_ipnc") ||
+		strings.Contains(lower, "onvif_ipnc"):
+		return "seetong"
 	case hasTextToken(lower, "lc") || dahuaIPCModelHint(lower) || genericDahuaONVIFHint(lower):
 		return "dahua"
 	default:
@@ -278,6 +285,8 @@ func onvifPortForVendor(vendor string) int {
 		return 34567
 	case "tvt":
 		return 80
+	case "seetong":
+		return 8091
 	default:
 		return 0
 	}

@@ -514,8 +514,13 @@ func registerIVMSTools(r *Registry, cfg *config.Config, inv *config.Inventory) {
 			return NewErrorResult(err.Error()), err
 		}
 		maxPreset := 32
-		if dev, found := inv.Get(strings.TrimSpace(req.ID)); found && dev.Vendor == config.VendorDahua {
-			maxPreset = 300
+		if dev, found := inv.Get(strings.TrimSpace(req.ID)); found {
+			switch dev.Vendor {
+			case config.VendorDahua:
+				maxPreset = 300
+			case config.VendorSeetong:
+				maxPreset = 255
+			}
 		}
 		if req.Preset < 1 || req.Preset > maxPreset {
 			err := fmt.Errorf("preset must be between 1 and %d (got %d)", maxPreset, req.Preset)

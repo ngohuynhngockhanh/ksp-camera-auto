@@ -33,6 +33,7 @@ let activeCode = null;
 let selectedPreset = 1;
 let currentMaxSpeed = 8;
 let currentMaxPresets = 32;
+let presetsSupported = true;
 let imouExtrasState = null;
 
 function vendorLower() {
@@ -47,6 +48,25 @@ function isHikvision() {
 function isDahua() {
   const v = vendorLower();
   return v === 'dahua' || v === 'kbvision' || v === 'imou';
+}
+
+function isSeetong() {
+  return vendorLower() === 'seetong';
+}
+
+function syncPresetsVisibility(show) {
+  presetsSupported = !!show;
+  const sec = $('ce-ptz-presets');
+  if (sec) sec.hidden = !presetsSupported;
+}
+
+function syncVendorButtons() {
+  const panel = $('ce-panel-ptz');
+  if (!panel) return;
+  const hideFocus = isSeetong();
+  panel.querySelectorAll('[data-ptz="FocusFar"], [data-ptz="FocusNear"]').forEach(btn => {
+    btn.hidden = hideFocus;
+  });
 }
 
 function defaultMaxSpeed() {
@@ -418,12 +438,35 @@ export async function load(tileArg) {
   imouExtrasState = null;
 
   ensurePresetsUi();
+  syncVendorButtons();
   syncSpeedBounds();
   syncPresetBounds();
   renderSavedPresets([]);
   if ($('ce-ptz-imou-extras')) $('ce-ptz-imou-extras').innerHTML = '';
   setMsg('');
 
+  if (isSeetong()) {
+    syncPresetsVisibility(false);
+    if (!tile) return;
+    try {
+      const cap = await api.get('api/capabilities', { id: tile.camId, timeoutSeconds: store.timeoutSec() });
+      if (!ctx || ctx.tile !== tile) return;
+      if (cap && typeof cap === 'object' && cap.supported !== false) {
+        if (Number(cap.maxPTZSpeed) >= 1 && Number(cap.maxPTZSpeed) <= 16) {
+          currentMaxSpeed = Number(cap.maxPTZSpeed);
+          syncSpeedBounds();
+        }
+        if (cap.ptzSupported !== false && Number(cap.maxPresets) >= 1 && Number(cap.maxPresets) <= 300) {
+          currentMaxPresets = Number(cap.maxPresets);
+          syncPresetBounds();
+          syncPresetsVisibility(true);
+        }
+      }
+    } catch (_) { /* keep directional PTZ controls ready without presets */ }
+    return;
+  }
+
+  syncPresetsVisibility(true);
   if (!tile || (!isHikvision() && !isDahua())) return;
 
   const params = {
@@ -452,14 +495,20 @@ export async function load(tileArg) {
     if (Number(cap.maxPresets) >= 1 && Number(cap.maxPresets) <= 300) {
       currentMaxPresets = Number(cap.maxPresets);
       syncPresetBounds();
+    } else if (cap.maxPresets === 0) {
+      syncPresetsVisibility(false);
     }
   }
 
   if (presetsRes.status === 'fulfilled' && presetsRes.value) {
-    const list = Array.isArray(presetsRes.value)
-      ? presetsRes.value
-      : (Array.isArray(presetsRes.value.presets) ? presetsRes.value.presets : []);
-    renderSavedPresets(list);
+    if (presetsRes.value.supported === false) {
+      syncPresetsVisibility(false);
+    } else {
+      const list = Array.isArray(presetsRes.value)
+        ? presetsRes.value
+        : (Array.isArray(presetsRes.value.presets) ? presetsRes.value.presets : []);
+      renderSavedPresets(list);
+    }
   }
 
   if (imouRes && imouRes.status === 'fulfilled' && imouRes.value && typeof imouRes.value === 'object') {
@@ -473,6 +522,8 @@ export function reset() {
   currentMaxSpeed = defaultMaxSpeed();
   currentMaxPresets = defaultMaxPresets();
   imouExtrasState = null;
+  syncVendorButtons();
+  syncPresetsVisibility(!isSeetong());
   syncSpeedBounds();
   syncPresetBounds();
   renderSavedPresets([]);
@@ -510,6 +561,8 @@ export function init(detailCtx) {
       const obs = new MutationObserver(() => {
         if (!panel.hidden) {
           ensurePresetsUi();
+          syncVendorButtons();
+          syncPresetsVisibility(presetsSupported);
           syncSpeedBounds();
           syncPresetBounds();
         }

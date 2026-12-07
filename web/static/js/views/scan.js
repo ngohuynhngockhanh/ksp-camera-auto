@@ -26,6 +26,7 @@ export function scanVendorClass(value) {
   if (/(^|[^a-z0-9])(raysharp|advantech|n10256|vc31)([^a-z0-9]|$)/.test(text)) return 'raysharp';
   if (/(^|[^a-z0-9])(xiongmai|xmeye|icsee|vitacam|jftech|sofia)([^a-z0-9]|$)/.test(text)) return 'xiongmai';
   if (/(^|[^a-z0-9])(tvt|nvms|secuvision|nvr-08|td-33|td-31)([^a-z0-9]|$)/.test(text)) return 'tvt';
+  if (/(seetong|topsee|tpsee|tr38y|dm36x_ipnc|onvif_ipnc)/i.test(text)) return 'seetong';
   return '';
 }
 
@@ -36,18 +37,20 @@ function scanPortNumber(value) {
 
 export function normalizeScanResult(raw) {
   const result = raw && typeof raw === 'object' ? { ...raw } : {};
-  const hints = [result.vendor, result.model, result.name, result.manufacturer, result.deviceType, result.via];
+  const hints = [result.vendor, result.model, result.name, result.manufacturer, result.deviceType, result.server, result.via];
   let vendor = scanVendorClass(result.vendor) || scanVendorClass(hints.join(' '));
   const reportedPort = scanPortNumber(result.port);
   if (!vendor && [37777, 37778, 8888].includes(reportedPort)) vendor = 'dahua';
   if (!vendor && reportedPort === 8000) vendor = 'hikvision';
   if (!vendor && reportedPort === 34567) vendor = 'xiongmai';
+  if (!vendor && reportedPort === 8091) vendor = 'seetong';
   if (!vendor) vendor = String(result.vendor == null ? '' : result.vendor).trim();
   let port = reportedPort;
   if (!port && vendor === 'dahua') port = 37777;
   if (!port && vendor === 'hikvision') port = 8000;
   if (!port && vendor === 'xiongmai') port = 34567;
   if (!port && vendor === 'tvt') port = 80;
+  if (vendor === 'seetong' && (!port || (port === 80 && /^(onvif|http)$/i.test(String(result.via || '').trim())))) port = 8091;
   return { ...result, vendor, port };
 }
 

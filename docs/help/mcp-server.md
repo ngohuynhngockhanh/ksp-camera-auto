@@ -3,7 +3,7 @@ id: mcp-server
 title: "Máy chủ MCP (Model Context Protocol)"
 section: admin
 order: 25
-keywords: [mcp, model context protocol, jsonrpc, ai, stdio, sse, api-key, trợ lý ảo, llm, tools, automation, smartpss, dahua, kbvision, imou, ezviz, hikvision, hdd smart, telemetry, smd, deterrence, nvr channels, audit logs, users sessions, kick session]
+keywords: [mcp, model context protocol, jsonrpc, ai, stdio, sse, api-key, trợ lý ảo, llm, tools, automation, smartpss, dahua, kbvision, imou, ezviz, hikvision, seetong, topsee, 8091, H.265+, hdd smart, telemetry, smd, deterrence, nvr channels, audit logs, users sessions, kick session]
 ui: ""
 covers: ["/mcp", "/mcp/", "/mcp/messages"]
 related: [dong-lenh, cau-hinh-yaml, shinobi-nvr, redbida, bao-tri-thiet-bi]
@@ -15,8 +15,9 @@ bộ công cụ chuẩn hóa (qua JSON-RPC 2.0) giúp các trợ lý AI (như An
 Claude Desktop, Cursor, Hermes, ChatGPT) trực tiếp dò tìm, cấu hình, giám sát
 sức khỏe phần cứng và vận hành hệ thống camera IP đa hãng (**Dahua / KBVision /
 Imou** qua cổng DVRIP `37777`/`8888`, **Hikvision / EZVIZ** qua cổng
-`8000`/`8443` và HTTP `80`, **Tiandy**, **Raysharp**, **Xiongmai**, **TVT**),
-điều khiển Shinobi NVR và quản lý cấu hình RedBida.
+`8000`/`8443` và HTTP `80`, **Seetong / Topsee** qua cổng TCP `8091`, **Tiandy**,
+**Raysharp**, **Xiongmai**, **TVT**), điều khiển Shinobi NVR và quản lý cấu hình
+RedBida.
 
 ## Giao thức & Phương thức kết nối
 
@@ -58,11 +59,17 @@ Imou** qua cổng DVRIP `37777`/`8888`, **Hikvision / EZVIZ** qua cổng
   `kspcam_get_nvr_health` (tự động kèm cảnh báo nhiệt độ/lỗi ổ cứng S.M.A.R.T.
   khi đầu ghi hỗ trợ), `kspcam_get_recordings`, `kspcam_get_snapshot`.
 
-### 30 Công cụ Cấu hình Chung iVMS / SmartPSS (Hỗ trợ CẢ Hikvision/EZVIZ & Dahua/KBVision/Imou)
+### 30 Công cụ Cấu hình Chung iVMS / SmartPSS (Hikvision/EZVIZ, Dahua/KBVision/Imou & Seetong/Topsee)
 
 Toàn bộ 30 công cụ cấu hình thiết bị nâng cao dưới đây đều chạy thuần giao thức
-nhị phân trên **cả Hikvision / EZVIZ (`:8000`/`:8443`) lẫn Dahua / KBVision /
-Imou (`:37777`/`:8888`, không cần mở cổng `80`)**:
+nhị phân trên **Hikvision / EZVIZ (`:8000`/`:8443`)** và **Dahua / KBVision /
+Imou (`:37777`/`:8888`, không cần mở cổng `80`)**; riêng **Seetong / Topsee
+(`vendor: "seetong"`, TCP `8091`)** hỗ trợ trực tiếp **8 nhóm tính năng gốc**
+(Âm thanh `G.711`, OSD, Che vùng riêng tư `704×576`, Phát hiện chuyển động,
+Seetong P2P Cloud, Mạng & Cổng dịch vụ `554`/`80`/`8091` + MTU, Ngày giờ/NTP/Múi
+giờ `720+offset`, Khả năng thiết bị `H.265+`, kèm Chỉnh màu, PTZ, Quét LAN UDP
+`3001`, Chụp ảnh RTSP và `kspcam_get_storage` trả `[]` sạch trên máy
+`NO_LOCAL_STOARGE`):
 
 - **Lưu trữ & Lịch ghi hình (5)**: `kspcam_get_storage`, `kspcam_format_storage`,
   `kspcam_set_storage_property`, `kspcam_get_record_schedule`,
@@ -78,7 +85,8 @@ Imou (`:37777`/`:8888`, không cần mở cổng `80`)**:
 - **Mạng, Cổng dịch vụ, Wi-Fi & Đám mây P2P (7)**: `kspcam_set_network`,
   `kspcam_get_wifi`, `kspcam_set_wifi`, `kspcam_get_network_advanced`,
   `kspcam_set_network_advanced`, `kspcam_get_ezviz_cloud`,
-  `kspcam_set_ezviz_cloud` (hỗ trợ cả EZVIZ/Hik-Connect lẫn Dahua/Imou P2P).
+  `kspcam_set_ezviz_cloud` (hỗ trợ cả EZVIZ/Hik-Connect, Dahua/Imou P2P lẫn
+  **Seetong P2P Cloud** — không bao giờ trả ngược mật khẩu P2P).
 - **Ngày giờ/DST, Bảo mật, Khả năng & PTZ (7)**: `kspcam_get_device_time`,
   `kspcam_set_device_time`, `kspcam_get_security`, `kspcam_set_security`,
   `kspcam_get_capabilities`, `kspcam_ptz_move`, `kspcam_ptz_preset` (`1–300`
@@ -119,6 +127,13 @@ Imou (`:37777`/`:8888`, không cần mở cổng `80`)**:
   phải `admin`, thiết bị có thể trả về lỗi giới hạn quyền hoặc gắn cờ
   `authorityLimited: true` trên các công cụ đọc như `kspcam_get_security` và
   `kspcam_get_users_sessions`.
+- Với camera **Seetong / Topsee (`vendor: "seetong"`, cổng `8091`)**, các công
+  cụ chỉ dành cho thiết bị có thẻ nhớ/ổ cứng hoặc đặc thù NVR/Dahua (như
+  `kspcam_format_storage`, `kspcam_get_record_schedule`, `kspcam_get_hdd_smart`,
+  `kspcam_get_smd`, `kspcam_get_security`, `kspcam_get_wifi`) sẽ tự trả thông
+  báo không hỗ trợ an toàn thay vì gây lỗi phiên. Khi đồng bộ lên Shinobi qua
+  `shinobi_sync_to_shinobi`, công cụ tự gắn URL RTSP `/mpeg4` (xác thực MD5) và
+  `acodec=no` cho luồng âm thanh G.711.
 - Luôn ưu tiên dùng các công cụ đọc (`kspcam_get_*`) để kiểm tra trạng thái thực
   tế trước khi gọi các công cụ thay đổi cấu hình (`kspcam_set_*`,
   `kspcam_manage_nvr_channel`, `kspcam_kick_session`).

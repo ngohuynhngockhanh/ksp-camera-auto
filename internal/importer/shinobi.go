@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/seetong"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
 )
 
@@ -22,6 +23,7 @@ type shinobiMonitor struct {
 	Name    string          `json:"name"`
 	Mid     string          `json:"mid"`
 	Host    string          `json:"host"`
+	Path    string          `json:"path"`
 	Details json.RawMessage `json:"details"`
 }
 
@@ -70,14 +72,26 @@ func ParseShinobi(data []byte, hikPort, dahuaPort int) (Result, error) {
 	for _, m := range mons {
 		det := parseDetails(m.Details)
 		host, user, pass := m.Host, det.Muser, det.Mpass
-		var path string
+		path := strings.TrimSpace(m.Path)
+		pathForVendor := path
 		if u, err := url.Parse(strings.TrimSpace(det.AutoHost)); err == nil && u.Host != "" {
 			host = u.Hostname()
 			path = u.Path
+			pathForVendor = u.RequestURI()
 			if u.User != nil {
 				user = u.User.Username()
 				if p, ok := u.User.Password(); ok {
 					pass = p
+				}
+			} else if user == "" {
+				if qu := strings.TrimSpace(u.Query().Get("username")); qu != "" {
+					user = qu
+				}
+			}
+		} else if user == "" && path != "" {
+			if u, err := url.Parse(path); err == nil {
+				if qu := strings.TrimSpace(u.Query().Get("username")); qu != "" {
+					user = qu
 				}
 			}
 		}
@@ -91,7 +105,7 @@ func ParseShinobi(data []byte, hikPort, dahuaPort int) (Result, error) {
 			res.Skipped++
 			continue
 		}
-		vendor := detectVendor(path)
+		vendor := detectVendor(pathForVendor)
 		port := hikPort
 		if vendor == config.VendorDahua {
 			port = dahuaPort
@@ -101,6 +115,8 @@ func ParseShinobi(data []byte, hikPort, dahuaPort int) (Result, error) {
 			port = 34567
 		} else if vendor == config.VendorTVT {
 			port = 80
+		} else if vendor == config.VendorSeetong {
+			port = seetong.DefaultPort
 		}
 		name := m.Name
 		if name == "" {
@@ -145,6 +161,7 @@ func ParseShinobi(data []byte, hikPort, dahuaPort int) (Result, error) {
 var (
 	shortChannelRe = regexp.MustCompile(`^/(\d+)/\d+/?$`) // Tiandy NVR: /channel/stream
 	hikChannelRe   = regexp.MustCompile(`(?i)/streaming/channels/(\d+)`)
+	md5HexRe       = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 )
 
 // parseChannel extracts the NVR/camera channel from a monitor's RTSP URL so
@@ -212,9 +229,36 @@ func detectVendor(path string) config.Vendor {
 		return config.VendorXiongmai
 	case tvt.IsTVTRTSPPath(p):
 		return config.VendorTVT
+	case isSeetongRTSPPath(path):
+		return config.VendorSeetong
 	case strings.Contains(p, "/streaming/channels"):
 		return config.VendorHikvision
 	default:
 		return config.VendorHikvision
 	}
+}
+
+// isSeetongRTSPPath identifies Seetong / Topsee LIVE555 RTSP URLs or paths:
+// /mpeg4, /mpeg4cif, or query authentication with username=...&password=<32-hex MD5>.
+func isSeetongRTSPPath(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	u, err := url.Parse(s)
+	if err == nil {
+		cleanPath := strings.ToLower(strings.TrimRight(u.Path, "/"))
+		if cleanPath == "/mpeg4" || cleanPath == "/mpeg4cif" {
+			return true
+		}
+		if u.RawQuery != "" {
+			q := u.Query()
+			if strings.TrimSpace(q.Get("username")) != "" && md5HexRe.MatchString(strings.TrimSpace(q.Get("password"))) {
+				return true
+			}
+		}
+	}
+	lower := strings.ToLower(s)
+	return strings.HasPrefix(lower, "/mpeg4?") || strings.HasPrefix(lower, "/mpeg4cif?") ||
+		lower == "/mpeg4" || lower == "/mpeg4cif"
 }

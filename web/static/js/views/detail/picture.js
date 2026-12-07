@@ -1,8 +1,9 @@
 /**
  * Camera Detail — Chỉnh màu tab (#ce-panel-picture):
- * Supports Dahua/KBVision, Raysharp, and Hikvision/EZVIZ (CCDParamCfg / ISAPI /
- * legacy VideoEffect fallback) with curated "Cơ bản" (lite) and full generic
- * editors. Every field gets a section-scoped unique DOM id.
+ * Supports Dahua/KBVision, Raysharp, Hikvision/EZVIZ (CCDParamCfg / ISAPI /
+ * legacy VideoEffect fallback), and Seetong/Topsee (TCP 8091 Capture/ISP)
+ * with curated "Cơ bản" (lite) and full generic editors. Every field gets a
+ * section-scoped unique DOM id.
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
@@ -45,6 +46,38 @@ const HIK_EXTRA_LABELS = {
   WhiteBalance: { 2: 'AWB2', 7: 'Đèn natri' },
   BacklightMode: { 6: 'Tùy chỉnh' },
   DayNightColor: { 3: 'Theo lịch' },
+};
+
+const SEETONG_STRING_ENUMS = {
+  DayNightColor: [
+    ['Auto', 'Tự động (Auto)'],
+    ['Color', 'Luôn màu (Color)'],
+    ['BlackWhite', 'Đen trắng (B&W)'],
+    ['Day', 'Ban ngày (Day)'],
+    ['Night', 'Ban đêm (Night)'],
+  ],
+  BacklightMode: [
+    ['Off', 'Tắt (Off)'],
+    ['Open', 'Bật (Open)'],
+    ['On', 'Bật (On)'],
+    ['Auto', 'Tự động (Auto)'],
+    ['Low', 'Thấp'],
+    ['Middle', 'Trung bình'],
+    ['High', 'Cao'],
+  ],
+  AntiFlicker: [
+    ['50Hz', '50Hz'],
+    ['60Hz', '60Hz'],
+    ['50', '50Hz'],
+    ['60', '60Hz'],
+    ['Outdoor', 'Ngoài trời'],
+  ],
+  WhiteBalance: [
+    ['Auto', 'Tự động (Auto)'],
+    ['Manual', 'Thủ công (Manual)'],
+    ['Indoor', 'Trong nhà'],
+    ['Outdoor', 'Ngoài trời'],
+  ],
 };
 
 const HIK_NUMERIC_ENUM_KEYS = new Set(Object.keys(HIK_ENUMS));
@@ -141,7 +174,7 @@ function resolveColorMax(color = {}, caps = {}) {
 
 function isHikvisionPicture(color = {}, options = {}) {
   const vendor = ctx?.cam?.()?.vendor;
-  if (vendor === 'hikvision' || vendor === 'ezviz') return true;
+  if (vendor === 'hikvision' || vendor === 'ezviz' || vendor === 'seetong') return true;
   if (vendor === 'dahua' || vendor === 'raysharp') return false;
   return (
     'WDREnable' in options ||
@@ -210,17 +243,21 @@ function buildSelectOptions(enumDef, value, extraMap) {
 
 function pictureFieldRow(fullKey, leafKey, value, section, idPrefix, isHik = false, customLabel = null) {
   const id = fieldId(idPrefix, fullKey);
-  const enums = isHik ? HIK_ENUMS : DAHUA_ENUMS;
+  const isNonNumericStr = typeof value === 'string' && value.trim() !== '' && Number.isNaN(Number(value));
+  const useStrEnum = isHik && isNonNumericStr && Boolean(SEETONG_STRING_ENUMS[leafKey]);
+  const enums = useStrEnum ? SEETONG_STRING_ENUMS : (isHik ? HIK_ENUMS : DAHUA_ENUMS);
   const enumDef = enums[leafKey];
   const labelText = customLabel || leafKey;
   let input;
-  if (enumDef) {
-    const typeAttr = (isHik && HIK_NUMERIC_ENUM_KEYS.has(leafKey)) ? ' data-pf-type="number"' : '';
-    const extraMap = isHik ? HIK_EXTRA_LABELS[leafKey] : null;
+  if (typeof value === 'boolean') {
+    input = `<input type="checkbox" id="${id}" data-pf-key="${escapeHtml(fullKey)}" data-pf-section="${section}" data-pf-type="bool" ${parseBool(value) ? 'checked' : ''}>`;
+  } else if (enumDef) {
+    const typeAttr = (!useStrEnum && isHik && HIK_NUMERIC_ENUM_KEYS.has(leafKey)) ? ' data-pf-type="number"' : '';
+    const extraMap = (!useStrEnum && isHik) ? HIK_EXTRA_LABELS[leafKey] : null;
     input = `<select id="${id}" data-pf-key="${escapeHtml(fullKey)}" data-pf-section="${section}"${typeAttr}>` +
       buildSelectOptions(enumDef, value, extraMap) +
       '</select>';
-  } else if (typeof value === 'boolean' || (isHik && HIK_BOOL_KEYS.has(leafKey))) {
+  } else if (isHik && HIK_BOOL_KEYS.has(leafKey)) {
     input = `<input type="checkbox" id="${id}" data-pf-key="${escapeHtml(fullKey)}" data-pf-section="${section}" data-pf-type="bool" ${parseBool(value) ? 'checked' : ''}>`;
   } else if (typeof value === 'number') {
     input = `<input type="number" id="${id}" data-pf-key="${escapeHtml(fullKey)}" data-pf-section="${section}" data-pf-type="number" value="${value}">`;
@@ -400,6 +437,7 @@ function renderHikLiteFields(options = {}, color = {}, colorMax = 100) {
   }
   if (hasFlip) orientHtml += pictureToggleRow('Flip', 'Lật dọc (Flip)', options.Flip, 'options', 'lite');
   if (hasMirror) orientHtml += pictureToggleRow('Mirror', 'Lật ngang (Mirror)', options.Mirror, 'options', 'lite');
+  if ('Rotate90' in options) orientHtml += renderRotateStepper(options.Rotate90);
   if (orientHtml) html += renderGroup('Hướng hình (Gắn trần)', orientHtml);
 
   // 3. Ngày/Đêm & Chống ngược sáng (WDR/BLC)
@@ -414,13 +452,21 @@ function renderHikLiteFields(options = {}, color = {}, colorMax = 100) {
     dnWdrHtml += pictureRangeRow('DayNightSensitivity', 'Độ nhạy Ngày/Đêm (0–7)', options.DayNightSensitivity, 'options', 7, 'lite', { wide: false });
   }
   if ('WDREnable' in options) {
-    dnWdrHtml += pictureFieldRow('WDREnable', 'WDREnable', options.WDREnable, 'options', 'lite', true, 'Chống ngược sáng (WDR)');
+    dnWdrHtml += typeof options.WDREnable === 'boolean'
+      ? pictureToggleRow('WDREnable', 'Chống ngược sáng (WDR)', options.WDREnable, 'options', 'lite')
+      : pictureFieldRow('WDREnable', 'WDREnable', options.WDREnable, 'options', 'lite', true, 'Chống ngược sáng (WDR)');
   }
   if ('WideDynamicRange' in options) {
     dnWdrHtml += pictureRangeRow('WideDynamicRange', 'Mức WDR (0–100)', options.WideDynamicRange, 'options', 100, 'lite', { wide: false, dep: 'WDREnable' });
   }
   if ('BacklightMode' in options) {
-    dnWdrHtml += pictureFieldRow('BacklightMode', 'BacklightMode', options.BacklightMode, 'options', 'lite', true, 'Bù sáng ngược (BLC)');
+    dnWdrHtml += typeof options.BacklightMode === 'boolean'
+      ? pictureToggleRow('BacklightMode', 'Bù sáng ngược (BLC)', options.BacklightMode, 'options', 'lite')
+      : pictureFieldRow('BacklightMode', 'BacklightMode', options.BacklightMode, 'options', 'lite', true, 'Bù sáng ngược (BLC)');
+  } else if ('Backlight' in options) {
+    dnWdrHtml += typeof options.Backlight === 'boolean'
+      ? pictureToggleRow('Backlight', 'Bù sáng ngược (BLC)', options.Backlight, 'options', 'lite')
+      : pictureRangeRow('Backlight', 'Bù sáng ngược (BLC)', parseNum(options.Backlight, 0), 'options', 100, 'lite', { wide: false });
   }
   if ('BacklightLevel' in options) {
     dnWdrHtml += pictureRangeRow('BacklightLevel', 'Mức BLC (0–15)', options.BacklightLevel, 'options', 15, 'lite', { wide: false, dep: 'BacklightMode' });
@@ -520,19 +566,30 @@ function applyCapsDisabling(caps) {
   const panel = $('ce-panel-picture');
   if (!panel) return;
   const isDisabledCap = val => val === 'false' || val === false;
-  const lockIfFalse = leafKey => {
-    if (!isDisabledCap(caps[leafKey])) return;
+  const lockIfFalse = (leafKey, ...capAliases) => {
+    const hitKey = [leafKey, ...capAliases].find(k => isDisabledCap(caps[k]));
+    if (!hitKey) return;
     panel.querySelectorAll(`[data-pf-key="${leafKey}"], [data-pf-key$=".${leafKey}"]`).forEach(el => {
       el.disabled = true;
       const row = el.closest('.pf-row');
-      if (row) row.title = 'Camera này báo không hỗ trợ trường này (caps.' + leafKey + ')';
+      if (row) row.title = 'Camera này báo không hỗ trợ trường này (caps.' + hitKey + ')';
     });
   };
+  lockIfFalse('Flip', 'hasFlip');
+  lockIfFalse('Mirror', 'hasFlip');
+  lockIfFalse('Rotate90', 'Rotation', 'hasRotation');
+  lockIfFalse('Rotation', 'Rotate90', 'hasRotation');
+  lockIfFalse('DayNightColor', 'DayNight');
+  lockIfFalse('WDREnable', 'WDR', 'hasWDR');
+  lockIfFalse('WideDynamicRange', 'WDR', 'hasWDR');
+  lockIfFalse('BacklightMode', 'BackLight');
+  lockIfFalse('Backlight', 'BackLight');
+  lockIfFalse('NoiseReduceLevel', 'NoiseReduceMode');
+  lockIfFalse('LDC', 'hasLDC');
   [
-    'Flip', 'Mirror', 'Rotate90', 'DayNightColor',
-    'WDREnable', 'BacklightMode', 'AntiFlicker',
+    'AntiFlicker',
     'NoiseReduceMode', 'HLC', 'SmartIR', 'ExposureMode', 'Sharpness',
-  ].forEach(lockIfFalse);
+  ].forEach(k => lockIfFalse(k));
   if (caps.WhiteBalance === '0' || isDisabledCap(caps.WhiteBalance)) {
     panel.querySelectorAll('[data-pf-key="WhiteBalance"], [data-pf-key$=".WhiteBalance"]').forEach(el => { el.disabled = true; });
   }
@@ -540,7 +597,7 @@ function applyCapsDisabling(caps) {
     if (hidden.disabled) hidden.closest('.pf-stepper')?.querySelectorAll('button').forEach(b => { b.disabled = true; });
   });
   const flip180 = $('pf-lite-flip180');
-  if (flip180 && (isDisabledCap(caps.Flip) || isDisabledCap(caps.Mirror))) {
+  if (flip180 && (isDisabledCap(caps.Flip) || isDisabledCap(caps.Mirror) || isDisabledCap(caps.hasFlip))) {
     flip180.disabled = true;
     flip180.title = 'Camera báo không hỗ trợ Lật/Mirror';
   }

@@ -231,7 +231,7 @@
                   <div class="msg" id="ce-picture-msg"></div>
                   <div id="ce-picture-lite-body"></div>
                   <div id="ce-picture-body" hidden></div>
-                  <p class="muted" id="ce-picture-full-hint" hidden>Đọc/ghi trực tiếp mọi thông số hình ảnh hỗ trợ cho kênh này trên Dahua/KBVision (VideoColor + VideoInOptions, gồm profile Ban đêm/Ban ngày phụ), Hikvision/EZVIZ (CCD/ISAPI) và Raysharp. Trường bị camera báo không hỗ trợ sẽ bị khoá.</p>
+                  <p class="muted" id="ce-picture-full-hint" hidden>Đọc/ghi trực tiếp mọi thông số hình ảnh hỗ trợ cho kênh này trên Dahua/KBVision (VideoColor + VideoInOptions, gồm profile Ban đêm/Ban ngày phụ), Hikvision/EZVIZ (CCD/ISAPI), Raysharp và Seetong/Topsee. Trường bị camera báo không hỗ trợ sẽ bị khoá.</p>
                   <div class="sticky-actionbar">
                     <button class="btn" type="button" id="ce-picture-save" data-testid="detail-save-picture">Lưu chỉnh màu</button>
                   </div>
@@ -249,7 +249,7 @@
 
                 <div class="card detail-panel" id="ce-panel-network" hidden>
                   <div class="detail-panel-head">
-                    <p class="card-sub">Dahua/KBVision/Imou đọc/ghi IP, Cloud P2P, Cổng/UPnP/MTU &amp; Bảo mật dịch vụ qua DVRIP (:37777). Hikvision/EZVIZ hỗ trợ qua cổng SDK (:8000) và ISAPI (:80).</p>
+                    <p class="card-sub">Dahua/KBVision/Imou đọc/ghi IP, Cloud P2P, Cổng/UPnP/MTU &amp; Bảo mật dịch vụ qua DVRIP (:37777). Hikvision/EZVIZ hỗ trợ qua cổng SDK (:8000) và ISAPI (:80). Seetong/Topsee hỗ trợ LAN, P2P Cloud &amp; cổng dịch vụ qua TCP (:8091).</p>
                     <button class="btn btn-sm btn-secondary" type="button" id="detail-traffic-shortcut-btn">🌐 Soi Lưu Lượng (iftop)</button>
                   </div>
                   <div class="msg" id="net-msg"></div>
@@ -325,6 +325,7 @@
                   <option value="xiongmai">Xiongmai / XMEye / iCSee</option>
                   <option value="tvt">TVT / Secuvision (NVMS-9000)</option>
                   <option value="tiandy">Tiandy</option>
+                  <option value="seetong">Seetong / Topsee (TCP 8091)</option>
                 </select>
               </div>
               <button class="btn btn-secondary" type="button" id="probe-names-btn">Dò tên kênh (tất cả)</button>
@@ -1624,7 +1625,7 @@
         <section class="view" id="view-import" data-view="import">
           <h2 class="page-title">Nhập từ Shinobi</h2>
           <div class="card">
-            <p class="card-sub">Dán JSON monitor của Shinobi. Tool tự bóc IP + tài khoản và đoán hãng từ đường dẫn RTSP (/Streaming/Channels → Hikvision, /cam/realmonitor → Dahua).</p>
+            <p class="card-sub">Dán JSON monitor của Shinobi. Tool tự bóc IP + tài khoản và đoán hãng từ đường dẫn RTSP (/Streaming/Channels → Hikvision, /cam/realmonitor → Dahua, /mpeg4 → Seetong).</p>
             <div class="row">
               <div class="field field-sm">
                 <label for="imp-hik-port">Cổng Hik</label>
@@ -1721,6 +1722,7 @@
                 <option value="xiongmai">Xiongmai / XMEye / iCSee</option>
                 <option value="tvt">TVT / Secuvision (NVMS-9000)</option>
                 <option value="tiandy">Tiandy</option>
+                <option value="seetong">Seetong / Topsee (TCP 8091)</option>
               </select>
             </div>
           </div>
@@ -1837,6 +1839,7 @@
                   <option value="xiongmai">Xiongmai / XMEye / iCSee (34567 / 80)</option>
                   <option value="tvt">TVT / Secuvision (NVMS-9000 / ONVIF 80)</option>
                   <option value="tiandy">Tiandy (xem lại + xem IP)</option>
+                  <option value="seetong">Seetong / Topsee (TCP 8091)</option>
                 </select>
               </div>
               <div class="field">

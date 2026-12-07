@@ -9,7 +9,17 @@ import { openSheetModal, closeSheetModal } from '../components/sheet-modal.js';
 import { showToast } from '../components/toast.js';
 
 const bridge = () => window.__kspOpsBridge || window.__kspCamerasBridge || {};
-const NVR_VENDORS = ['dahua', 'hikvision', 'raysharp', 'xiongmai', 'tvt', 'tiandy'];
+const NVR_VENDORS = ['dahua', 'hikvision', 'raysharp', 'xiongmai', 'tvt', 'tiandy', 'seetong'];
+const NVR_DEFAULT_PORTS = {
+  dahua: 37777,
+  hikvision: 8000,
+  raysharp: 80,
+  xiongmai: 34567,
+  tvt: 80,
+  tiandy: 554,
+  seetong: 8091,
+};
+const NVR_KNOWN_PORTS = new Set(Object.values(NVR_DEFAULT_PORTS).map(String));
 
 let scanRows = [];
 let bound = false;
@@ -177,6 +187,14 @@ export function initNvrView() {
   bound = true;
 
   document.getElementById('nvr-open-btn')?.addEventListener('click', openNvrLinkModal);
+  document.getElementById('nvr-vendor')?.addEventListener('change', ev => {
+    const defPort = NVR_DEFAULT_PORTS[ev.currentTarget.value] || 37777;
+    const portEl = document.getElementById('nvr-port');
+    if (!portEl) return;
+    portEl.placeholder = String(defPort);
+    const cur = portEl.value.trim();
+    if (!cur || NVR_KNOWN_PORTS.has(cur)) portEl.value = String(defPort);
+  });
   document.getElementById('nvr-close-btn')?.addEventListener('click', () => {
     closeSheetModal(document.getElementById('nvr-link-dialog'));
   });

@@ -11,7 +11,7 @@ import { openSheetModal, closeSheetModal } from '../components/sheet-modal.js';
 import { createTimelineScrubber } from '../components/timeline-scrubber.js';
 
 const PREVIEW_LEN = 120, SPLIT5_MIN = 5, SPLIT5_CAP = 288, FAST_CAP_SEC = 1200;
-const VENDORS = new Set(['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt']);
+const VENDORS = new Set(['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt', 'seetong']);
 const QUICK = [[20, '20 phút'], [60, '1 giờ'], [180, '3 giờ'], [360, '6 giờ'], [720, '12 giờ'], [1440, '24 giờ'], [2880, '48 giờ']];
 
 let scrubber = null, cam = null, inited = false, winStart = null, winEnd = null;

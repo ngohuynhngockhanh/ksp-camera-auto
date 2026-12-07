@@ -21,6 +21,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/seetong"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
@@ -110,6 +111,17 @@ func buildVendorRTSPURL(dev config.Device, channel0, stream int) (string, error)
 	case config.VendorTVT:
 		// Verified: internal/tvt/client.go BuildRTSPLivePath (0=main, >0=sub)
 		pathAndQuery = tvt.BuildRTSPLivePath(ch1, stream)
+	case config.VendorSeetong:
+		// Verified: internal/seetong/client.go BuildRTSPURL (/mpeg4 main, /mpeg4cif sub + MD5 query auth)
+		st := 0
+		if stream > 0 {
+			st = 1
+		}
+		rtspPort := defaultLiveRTSPPort
+		if dev.RTSPPort > 0 && dev.RTSPPort <= 65535 {
+			rtspPort = dev.RTSPPort
+		}
+		return seetong.BuildRTSPURL(host, rtspPort, dev.Username, dev.Password, st), nil
 	default:
 		return "", fmt.Errorf("%w: %s", livehub.ErrUnsupportedVendor, dev.Vendor)
 	}
@@ -264,7 +276,7 @@ func newMultiVendorLiveSourceFactory(
 			}
 			return nil, fmt.Errorf("hikvision live failed (rtsp: %v; hik8000: %w)", rtspErr, hikErr)
 
-		case config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT:
+		case config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT, config.VendorSeetong:
 			rtspURL, err := buildVendorRTSPURL(dev, ch, stream)
 			if err != nil {
 				return nil, err

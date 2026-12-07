@@ -509,6 +509,9 @@ type DeviceCapabilitiesInfo struct {
 	SupportsNVRChannels       bool     `json:"supportsNVRChannels,omitempty"`
 	SupportsAuditLogs         bool     `json:"supportsAuditLogs,omitempty"`
 	SupportsUsersSessions     bool     `json:"supportsUsersSessions,omitempty"`
+	SupportsRecordSchedule    bool     `json:"supportsRecordSchedule"`
+	SupportsSecurity          bool     `json:"supportsSecurity"`
+	SupportsExceptions        bool     `json:"supportsExceptions"`
 }
 
 // CapabilitiesManager is an optional capability on Camera exposing per-SKU device abilities.

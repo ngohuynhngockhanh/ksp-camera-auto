@@ -3,7 +3,7 @@ id: am-thanh-chuyen-dong
 title: "Âm thanh, Răn đe chủ động, Chuyển động & SMD 4.0"
 section: cameras
 order: 45
-keywords: [âm thanh, audio, mic, micro, loa, âm lượng, lọc ồn, lọc nhiễu, AAC, G.711, đàm thoại, tiếng bíp, còi hú, tắt tiếng bíp, im lặng, ezviz, dahua, kbvision, imou, răn đe chủ động, deterrence, đèn chớp, loa hú, phát hiện âm thanh bất thường, phát hiện chuyển động, motion, lưới 22x18, lưới 18x22, SMD, SMD 4.0, phát hiện người, phát hiện xe, thú cưng, độ nhạy, cảnh báo ngoại lệ, ổ đầy, lỗi thẻ, trùng IP]
+keywords: [âm thanh, audio, mic, micro, loa, âm lượng, lọc ồn, lọc nhiễu, AAC, G.711, G.711 PCMU, 8000 Hz, acodec, đàm thoại, tiếng bíp, còi hú, tắt tiếng bíp, im lặng, ezviz, dahua, kbvision, imou, seetong, topsee, 8091, răn đe chủ động, deterrence, đèn chớp, loa hú, phát hiện âm thanh bất thường, phát hiện chuyển động, motion, lưới 22x18, lưới 18x22, lưới 4x3, SMD, SMD 4.0, phát hiện người, phát hiện xe, thú cưng, độ nhạy, cảnh báo ngoại lệ, ổ đầy, lỗi thẻ, trùng IP]
 ui: "#cameras"
 covers: ["/api/audio", "/api/motion", "/api/exceptions", "/api/smd", "/api/deterrence"]
 related: [hinh-anh-mau-sac, bao-tri-thiet-bi, ten-kenh-osd, kho-camera]
@@ -13,10 +13,11 @@ related: [hinh-anh-mau-sac, bao-tri-thiet-bi, ten-kenh-osd, kho-camera]
 Quản lý toàn bộ cài đặt **Âm thanh** (luồng chính/phụ, mic, lọc nhiễu âm thanh,
 ngõ vào Mic/Line-In, loa, phát hiện âm thanh bất thường, chế độ **Tiếng bíp /
 Còi hú / Im lặng** của EZVIZ), **Răn đe chủ động (Active Deterrence — Đèn chớp
-& Loa hú)**, **Phát hiện chuyển động (lưới 22×18)**, **SMD 4.0 (Phát hiện thông
-minh Người / Xe / Thú cưng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera
-và đầu ghi **Hikvision / EZVIZ** (cổng `8000`/`8443`) cũng như **Dahua /
-KBVision / Imou** (cổng DVRIP `37777`/`8888`, không cần mở HTTP cổng `80`).
+& Loa hú)**, **Phát hiện chuyển động (lưới 22×18 hoặc 4×3)**, **SMD 4.0 (Phát
+hiện thông minh Người / Xe / Thú cưng)** và **5 Cảnh báo ngoại lệ** trực tiếp
+trên camera và đầu ghi **Hikvision / EZVIZ** (cổng `8000`/`8443`), **Dahua /
+KBVision / Imou** (cổng DVRIP `37777`/`8888`, không cần mở HTTP cổng `80`) và
+**Seetong / Topsee** (cổng TCP `8091`).
 
 ## Cách dùng
 
@@ -37,6 +38,11 @@ KBVision / Imou** (cổng DVRIP `37777`/`8888`, không cần mở HTTP cổng `8
      động lớn) hoặc **Im lặng** (tắt hẳn tiếng bíp/còi từ loa camera).
    - **Với Dahua / KBVision / Imou** — mục **Phát hiện âm thanh bất thường**
      cho bật/tắt cảnh báo âm thanh đột biến và kéo **Độ nhạy âm thanh (0–100)**.
+   - **Với Seetong / Topsee (TCP `8091`)** — thiết bị chỉ hỗ trợ chuẩn âm thanh
+     **`G.711` (PCMU `8000 Hz`, mono, `64 kbps`)**, không có AAC; bạn có thể
+     bật/tắt âm thanh luồng và kéo thanh **Âm lượng Mic (0–100)** / **Âm lượng
+     Loa (0–100)**. Các thẻ riêng của Dahua/EZVIZ (lọc ồn, phát hiện âm thanh
+     bất thường, răn đe chủ động) tự động ẩn gọn gàng.
 6. Bấm **Lưu cấu hình âm thanh**.
 7. **Răn đe chủ động (Active Deterrence — Dahua / KBVision / Imou có đèn/loa)**:
    - Cuộn xuống thẻ **Răn đe chủ động** ngay trong tab **Âm thanh** (chỉ hiển
@@ -71,7 +77,14 @@ KBVision / Imou** (cổng DVRIP `37777`/`8888`, không cần mở HTTP cổng `8
 ## Lưu ý
 
 - Để xem trực tiếp và tải clip MP4 có tiếng ổn định trên điện thoại/trình duyệt,
-  nên bật **Âm thanh luồng chính** với chuẩn nén **AAC**.
+  nên bật **Âm thanh luồng chính** với chuẩn nén **AAC** (trên Dahua/Hikvision/EZVIZ).
+- Với camera **Seetong / Topsee** (`TR38Y22` / `TR38Y51`), phần cứng chỉ xuất
+  **G.711 (PCMU 8 kHz)** nên khi đồng bộ ghi hình Shinobi, hệ thống tự động đặt
+  **`acodec = no`** để tránh ngốn CPU transcode âm thanh trên hộp ghi hình ARM.
+- Trên **Seetong / Topsee**, khung **Phát hiện chuyển động** hỗ trợ lưới `4×3`
+  hoặc `22×18` cùng thanh độ nhạy (giữ nguyên lịch và hành động báo động gốc
+  của camera khi lưu); các thẻ **SMD 4.0** và **5 Cảnh báo Ngoại lệ** không có
+  trên firmware `TR38Y22`/`TR38Y51` nên tự động ẩn.
 - Trên một số đầu ghi NVR Dahua (như `DHI-NVR4232-4KS3`), cấu hình phát hiện
   chuyển động chi tiết nằm trên từng camera IP chứ không mở bảng cục bộ trên đầu
   ghi; giao diện sẽ tự động ẩn khung không khả dụng để tránh báo lỗi giả.

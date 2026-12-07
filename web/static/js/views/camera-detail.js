@@ -140,22 +140,23 @@ function applyCapabilities(cam) {
   const isDahua = cam.vendor === 'dahua';
   const isFull = isDahua || cam.vendor === 'raysharp';
   const isHik = cam.vendor === 'hikvision';
-  const supportsPicture = isFull || isHik;
-  const supportsPTZ = isFull || cam.vendor === 'xiongmai' || isHik;
-  const supportsAudio = isFull || isHik;
-  const supportsAI = cam.vendor === 'raysharp' || isHik || isDahua;
-  const supportsMaint = isFull || cam.vendor === 'xiongmai' || isHik;
-  const picAudioOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ và Raysharp hỗ trợ — camera này là ${cam.vendor}.`;
-  const ptzMaintOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ (cổng 8000), Raysharp và Xiongmai hỗ trợ — camera này là ${cam.vendor}.`;
-  const aiOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ (Chuyển động & Cảnh báo) và Raysharp AI hỗ trợ — camera này là ${cam.vendor}.`;
+  const isSeetong = cam.vendor === 'seetong';
+  const supportsPicture = isFull || isHik || isSeetong;
+  const supportsPTZ = isFull || cam.vendor === 'xiongmai' || isHik || isSeetong;
+  const supportsAudio = isFull || isHik || isSeetong;
+  const supportsAI = cam.vendor === 'raysharp' || isHik || isDahua || isSeetong;
+  const supportsMaint = isFull || cam.vendor === 'xiongmai' || isHik || isSeetong;
+  const picAudioOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ, Raysharp và Seetong/Topsee hỗ trợ — camera này là ${cam.vendor}.`;
+  const ptzMaintOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ (cổng 8000), Raysharp, Xiongmai và Seetong/Topsee hỗ trợ — camera này là ${cam.vendor}.`;
+  const aiOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ (Chuyển động & Cảnh báo), Seetong/Topsee (Chuyển động) và Raysharp AI hỗ trợ — camera này là ${cam.vendor}.`;
   const caps = {
     picture: [supportsPicture, picAudioOnly],
     ptz: [supportsPTZ, ptzMaintOnly],
     audio: [supportsAudio, picAudioOnly],
     ai: [supportsAI, aiOnly],
     maint: [supportsMaint, ptzMaintOnly],
-    video: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mã hoá cho ${cam.vendor}.`],
-    network: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mạng cho ${cam.vendor}.`],
+    video: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt', 'seetong'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mã hoá cho ${cam.vendor}.`],
+    network: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'seetong'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mạng cho ${cam.vendor}.`],
   };
   Object.entries(caps).forEach(([tab, [ok, why]]) => {
     const btn = $('ce-tab-btn-' + tab);
@@ -168,6 +169,7 @@ function applyCapabilities(cam) {
   if (aiBtn) {
     if (isHik) aiBtn.textContent = '🔔 Chuyển động & Cảnh báo';
     else if (isDahua) aiBtn.textContent = '🔔 Chuyển động & SMD';
+    else if (isSeetong) aiBtn.textContent = '🔔 Chuyển động';
     else aiBtn.textContent = '🧠 AI & Sự kiện';
   }
   const start = $('cd-live-start');
@@ -182,6 +184,10 @@ async function populateChannels(cam) {
   const select = $('detail-channel');
   select.innerHTML = '<option value="0">Kênh 1</option>';
   select.disabled = true;
+  if (cam.vendor === 'seetong') {
+    pendingChannel = 0;
+    return;
+  }
   try {
     const res = await api.get('api/nvr/channels', { id: cam.id, timeoutSeconds: store.timeoutSec() });
     const chans = (res && res.channels) || [];

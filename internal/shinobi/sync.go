@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/seetong"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/xiongmai"
 )
@@ -17,6 +18,7 @@ import (
 var (
 	shortChannelRe    = regexp.MustCompile(`^/(\d+)/\d+/?$`)
 	hikChannelRe      = regexp.MustCompile(`(?i)/streaming/channels/(\d+)`)
+	seetongMD5HexRe   = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 	sanitizerRe       = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
 	cameraNameRe      = regexp.MustCompile(`(?i)^camera\s*0*(\d+)$`)
 	cameraPrefixRe    = regexp.MustCompile(`(?i)^camera0*(\d+)(?:\s|$)`)
@@ -118,6 +120,8 @@ func (c *Client) BuildMonitorConfig(d config.Device) MonitorConfig {
 		path = xiongmai.BuildRTSPPath(d.Username, d.Password, channel, 0)
 	case config.VendorTVT:
 		path = tvt.BuildRTSPLivePath(channel, 0)
+	case config.VendorSeetong:
+		path = seetong.BuildRTSPPath(d.Username, d.Password, 0)
 	default:
 		// Default to Dahua/Hik standard path
 		path = fmt.Sprintf("/cam/realmonitor?channel=%d&subtype=0", channel)
@@ -130,7 +134,11 @@ func (c *Client) BuildMonitorConfig(d config.Device) MonitorConfig {
 	rtspPortStr := strconv.Itoa(rtspPort)
 
 	var autoHost string
-	if d.Username != "" && d.Password != "" {
+	if d.Vendor == config.VendorSeetong {
+		// Seetong / Topsee LIVE555 authenticates via ?username=...&password=<md5>
+		// query parameters rather than RTSP URL userinfo.
+		autoHost = seetong.BuildRTSPURL(d.Host, rtspPort, d.Username, d.Password, 0)
+	} else if d.Username != "" && d.Password != "" {
 		autoHost = fmt.Sprintf("rtsp://%s:%s@%s:%d%s",
 			url.QueryEscape(d.Username),
 			url.QueryEscape(d.Password),
@@ -150,9 +158,9 @@ func (c *Client) BuildMonitorConfig(d config.Device) MonitorConfig {
 	acodec := "copy"
 	streamAcodec := "copy"
 	recordAcodec := "copy"
-	if d.Vendor == config.VendorRaysharp || d.Vendor == config.VendorXiongmai || d.Vendor == config.VendorTVT {
-		// Raysharp & Xiongmai Sofia chips output G.711A/G.711U by default;
-		// disable audio copy to preserve 0% CPU zero-transcoding.
+	if d.Vendor == config.VendorRaysharp || d.Vendor == config.VendorXiongmai || d.Vendor == config.VendorTVT || d.Vendor == config.VendorSeetong {
+		// Raysharp, Xiongmai Sofia, TVT, and Seetong/Topsee output G.711A/G.711U
+		// (8kHz) by default; disable audio copy to preserve 0% CPU zero-transcoding.
 		acodec = "no"
 		streamAcodec = "no"
 		recordAcodec = "no"
@@ -285,6 +293,7 @@ func (c *Client) SyncFromShinobi(ctx context.Context, inv *config.Inventory) (*S
 		user := strings.TrimSpace(det.Muser)
 		pass := strings.TrimSpace(det.Mpass)
 		path := strings.TrimSpace(m.Path)
+		pathForVendor := path
 
 		if det.AutoHost != "" {
 			if u, err := url.Parse(strings.TrimSpace(det.AutoHost)); err == nil && u.Host != "" {
@@ -293,12 +302,23 @@ func (c *Client) SyncFromShinobi(ctx context.Context, inv *config.Inventory) (*S
 				}
 				if u.Path != "" {
 					path = u.Path
+					pathForVendor = u.RequestURI()
 				}
 				if u.User != nil {
 					user = u.User.Username()
 					if p, ok := u.User.Password(); ok {
 						pass = p
 					}
+				} else if user == "" {
+					if qu := strings.TrimSpace(u.Query().Get("username")); qu != "" {
+						user = qu
+					}
+				}
+			}
+		} else if user == "" && path != "" {
+			if u, err := url.Parse(path); err == nil {
+				if qu := strings.TrimSpace(u.Query().Get("username")); qu != "" {
+					user = qu
 				}
 			}
 		}
@@ -308,7 +328,7 @@ func (c *Client) SyncFromShinobi(ctx context.Context, inv *config.Inventory) (*S
 			continue
 		}
 
-		vendor := detectVendorFromPath(path)
+		vendor := detectVendorFromPath(pathForVendor)
 		configPort := 8000
 		if vendor == config.VendorDahua {
 			configPort = 37777
@@ -320,6 +340,8 @@ func (c *Client) SyncFromShinobi(ctx context.Context, inv *config.Inventory) (*S
 			configPort = 34567
 		} else if vendor == config.VendorTVT {
 			configPort = 80
+		} else if vendor == config.VendorSeetong {
+			configPort = seetong.DefaultPort
 		}
 		// Check if host already exists in inventory with a different port (e.g. 8888 fallback)
 		if existing, ok := inv.FindByHost(host, 0); ok && existing.Port > 0 {
@@ -504,11 +526,35 @@ func detectVendorFromPath(path string) config.Vendor {
 		return config.VendorXiongmai
 	case tvt.IsTVTRTSPPath(p):
 		return config.VendorTVT
+	case isSeetongRTSPPath(path):
+		return config.VendorSeetong
 	case strings.Contains(p, "/streaming/channels"):
 		return config.VendorHikvision
 	default:
 		return config.VendorHikvision
 	}
+}
+
+func isSeetongRTSPPath(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if u, err := url.Parse(s); err == nil {
+		cleanPath := strings.ToLower(strings.TrimRight(u.Path, "/"))
+		if cleanPath == "/mpeg4" || cleanPath == "/mpeg4cif" {
+			return true
+		}
+		if u.RawQuery != "" {
+			q := u.Query()
+			if strings.TrimSpace(q.Get("username")) != "" && seetongMD5HexRe.MatchString(strings.TrimSpace(q.Get("password"))) {
+				return true
+			}
+		}
+	}
+	lower := strings.ToLower(s)
+	return strings.HasPrefix(lower, "/mpeg4?") || strings.HasPrefix(lower, "/mpeg4cif?") ||
+		lower == "/mpeg4" || lower == "/mpeg4cif"
 }
 
 func parseChannelFromURLAndPath(rawURL, path string) int {

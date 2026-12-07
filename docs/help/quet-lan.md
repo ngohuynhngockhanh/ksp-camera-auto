@@ -3,7 +3,7 @@ id: quet-lan
 title: "Quét LAN tìm camera"
 section: scan
 order: 10
-keywords: [quét, quét mạng, scan, tìm cam, dò mạng, dò camera, onvif, sadp, dahua discover, nmap, subnet, cidr, broadcast, lan, thêm vào kho]
+keywords: [quét, quét mạng, scan, tìm cam, dò mạng, dò camera, onvif, sadp, dahua discover, seetong, topsee, tpsee, tpseecam, udp 3001, 8091, TR38Y22, TR38Y51, nmap, subnet, cidr, broadcast, lan, thêm vào kho]
 ui: "#scan"
 covers: ["/api/scan"]
 related: [gioi-thieu, thu-mat-khau, kho-camera]
@@ -11,25 +11,31 @@ related: [gioi-thieu, thu-mat-khau, kho-camera]
 ## Mục đích
 
 Tự động tìm camera đang có trong mạng LAN thay vì phải gõ tay từng IP. Tab
-**Quét mạng** dùng 3 giao thức UDP chạy song song — **ONVIF WS-Discovery**,
-**Dahua DHDiscover**, **Hikvision SADP** — và có thêm lựa chọn quét bằng
-**nmap** cho subnet đã route được nhưng không cùng LAN.
+**Quét mạng** chạy song song nhiều giao thức dò tìm UDP — **ONVIF
+WS-Discovery**, **Dahua DHDiscover**, **Hikvision SADP** và **Seetong / Topsee
+(UDP `3001`)** — cùng tùy chọn quét bằng **nmap** cho subnet đã route được
+nhưng không cùng LAN.
 
 ## Cách dùng
 
 1. Mở tab [Quét mạng](#scan).
-2. Bấm **Quét LAN (ONVIF/Dahua/Hik)** — quét đồng thời cả 3 giao thức, mất
-   vài giây.
+2. Bấm **Quét LAN** — hệ thống quét đồng thời các giao thức UDP (gồm ONVIF,
+   Dahua, Hikvision SADP và **Seetong / Topsee UDP `3001`**), mất vài giây.
 3. Xem bảng kết quả với các cột: **IP**, **Cổng**, **Hãng**, **Model**,
    **MAC**, **Nguồn** (phương thức tìm ra dòng này: onvif / dahua /
-   hikvision-sadp / nmap), **Trạng thái**.
-   Các thiết bị Dahua OEM như **Lechange/LC** được chuẩn hóa thành Dahua và
-   tự điền cổng DVRIP `37777`; khi thiết bị chỉ nghe `8888`, lần thử đăng nhập
-   sẽ tự fallback sang cổng đó.
+   hikvision-sadp / seetong / nmap), **Trạng thái**.
+   - Các thiết bị Dahua OEM như **Lechange/LC** được chuẩn hóa thành Dahua và
+     tự điền cổng DVRIP `37777`; khi thiết bị chỉ nghe `8888`, lần thử đăng nhập
+     sẽ tự fallback sang cổng đó.
+   - Các camera **Seetong / Topsee** (như `TR38Y22-ONVIF-P2P`,
+     `TR38Y51-ONVIF-P2P`, `TpseeCAM`) được phát hiện trực tiếp qua UDP **`3001`**
+     (kèm mã phần cứng, Serial gốc và tên OSD) hoặc nhận diện qua ONVIF và tự
+     động điền hãng **Seetong / Topsee** với cổng cấu hình mặc định **`8091`**.
 4. Nếu camera ở subnet khác (route được nhưng không cùng LAN với máy chạy
    kspcam): nhập **Subnet (CIDR)**, ví dụ `192.168.1.0/24`, rồi bấm **Quét
-   nmap**. Cách này chỉ dò cổng mở (80, 8000, 37777, 37778, 8888) chứ không
-   xác thực bằng đúng giao thức của hãng, nên cột Hãng/Model có thể để trống.
+   nmap**. Cách này dò các cổng cấu hình phổ biến (`80`, `8000`, `8091`,
+   `37777`, `37778`, `8888`); khi phát hiện cổng **`8091`** hoặc HTTP banner
+   `Server: TpseeCAM`, công cụ tự gắn hãng **Seetong / Topsee** (cổng `8091`).
 5. Ở dòng muốn thêm, bấm **Thêm vào kho** — công cụ lưu trực tiếp IP, Cổng,
    Hãng và Model vào [Kho camera](#cameras), dùng **Tài khoản**/**Mật khẩu
    thử** đang nhập ở thẻ bên dưới. Nếu IP đã có trong kho (kể cả port cũ
@@ -39,10 +45,11 @@ Tự động tìm camera đang có trong mạng LAN thay vì phải gõ tay từ
 
 ## Lưu ý
 
-- Quét LAN dùng UDP broadcast/multicast nên chỉ thấy thiết bị **cùng mạng
-  LAN/VLAN** với máy chạy kspcam — không xuyên NAT, không qua router. Camera
-  ở xa (đã NAT) phải thêm thủ công ở Kho camera, hoặc dùng nmap nếu subnet đó
-  reachable qua route.
+- Quét LAN dùng UDP broadcast/multicast (bao gồm **Seetong UDP `3001`** nơi
+  camera broadcast ngược phản hồi về `255.255.255.255:3001`) nên chỉ thấy thiết
+  bị **cùng mạng LAN/VLAN** với máy chạy kspcam — không xuyên NAT, không qua
+  router. Camera ở xa (đã NAT) phải thêm thủ công ở Kho camera, hoặc dùng nmap
+  (dò TCP `8091` và banner `TpseeCAM`) nếu subnet đó reachable qua route.
 - Quét nmap cần lệnh `nmap` có sẵn trong PATH của **máy chủ chạy kspcam**
   (không phải máy đang mở trình duyệt).
 - Subnet cho nmap chỉ chấp nhận CIDR, một IP, hoặc khoảng đơn giản (ví dụ

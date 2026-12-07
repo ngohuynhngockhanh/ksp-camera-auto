@@ -3,7 +3,7 @@ id: ten-kenh-osd
 title: "Tên kênh, OSD, Watermark & Che vùng riêng tư"
 section: cameras
 order: 40
-keywords: [tên kênh, đổi tên kênh, OSD, chữ trên hình, overlay, ngày giờ, định dạng ngày, dòng chữ, hiện chữ, sửa tên, chỉnh OSD, tên camera trên hình, watermark, watermark chống giả mạo, tắt logo ezviz, che vùng riêng tư, privacy mask, dahua, kbvision, imou, xem trước]
+keywords: [tên kênh, đổi tên kênh, OSD, chữ trên hình, overlay, ngày giờ, định dạng ngày, dòng chữ, hiện chữ, sửa tên, chỉnh OSD, tên camera trên hình, watermark, watermark chống giả mạo, tắt logo ezviz, che vùng riêng tư, privacy mask, dahua, kbvision, imou, seetong, topsee, 8091, 704x576, hex, xem trước]
 ui: "#cameras"
 covers: ["/api/channel-info", "/api/channel-name", "/api/channel-names", "/api/osd", "/api/osd-config", "/api/privacy-mask"]
 related: [anh-chup, kho-camera, doc-cau-hinh, hinh-anh-mau-sac]
@@ -37,7 +37,8 @@ trong [Kho camera](#help/kho-camera).
    - **Logo Watermark "EZVIZ" (Hikvision / EZVIZ cổng `8000`/`8443`)**: gạt tắt
      công tắc logo nếu bạn muốn bỏ chữ watermark EZVIZ ở góc hình.
    - Bấm **Lưu** để ghi xuống camera và tự động làm mới ảnh xem trước.
-3. **Che vùng riêng tư (Privacy Mask — Dahua / KBVision / Imou & Hikvision / EZVIZ)**:
+3. **Che vùng riêng tư (Privacy Mask — Dahua / KBVision / Imou, Hikvision /
+   EZVIZ & Seetong / Topsee)**:
    - Bật công tắc **Che vùng riêng tư**.
    - Thêm tối đa **4 vùng che** theo tọa độ `{X, Y, Rộng, Cao}` để che khu vực
      nhạy cảm (màn hình thu ngân, cửa sổ nhà dân, khu vực cá nhân).
@@ -51,6 +52,11 @@ trong [Kho camera](#help/kho-camera).
     `37777`/`8888` và không làm mất cài đặt OSD khi sửa vùng che (hoặc ngược lại).
   - **Hikvision / EZVIZ**: dùng hệ tọa độ chuẩn `704×576` (công cụ tự kẹp trong
     giới hạn khung hình để tránh lỗi ghi).
+  - **Seetong / Topsee (TCP `8091`)**: hỗ trợ **Tên kênh**, **OSD Ngày giờ** và
+    tối đa **4 vùng che riêng tư** trên khung `704×576` (tự động đồng bộ cả
+    luồng chính và luồng phụ; tắt công tắc vùng che sẽ xóa sạch cả 4 vùng). Tên
+    kênh được công cụ tự mã hóa/giải mã định dạng hex UTF-8 của thiết bị; các
+    mục không có trên Seetong (như Logo EZVIZ hay Watermark Dahua) tự động ẩn.
 - Trên các dòng **EZVIZ `V5.3.8`**, firmware không hỗ trợ dòng chữ tự do bổ
   sung ngoài Tên kênh và Ngày giờ; bạn nên dùng **Tên kênh**, **OSD Ngày giờ**
   và công tắc **Logo Watermark EZVIZ**.

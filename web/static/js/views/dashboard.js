@@ -1,5 +1,5 @@
 /**
- * Phase 1 Dashboard View: 4 core KPIs + 6-vendor breakdown + Box Telemetry Card (/api/system/metrics).
+ * Phase 1 Dashboard View: 4 core KPIs + 7-vendor breakdown + Box Telemetry Card (/api/system/metrics).
  */
 import { api } from '../core/api.js';
 import { escapeHtml } from '../core/dom.js';
@@ -12,6 +12,7 @@ const VENDOR_LABELS = [
   ['raysharp', 'Raysharp'],
   ['xiongmai', 'Xiongmai'],
   ['tvt', 'TVT'],
+  ['seetong', 'Seetong'],
 ];
 
 let metricsLoadedOnce = false;

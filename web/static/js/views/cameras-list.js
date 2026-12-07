@@ -81,7 +81,7 @@ export function sortedCameras() {
 }
 
 function cameraSerialHtml(c) {
-  if (!['dahua', 'hikvision', 'raysharp', 'xiongmai', 'tvt'].includes(c.vendor)) return '<span class="muted">–</span>';
+  if (!['dahua', 'hikvision', 'raysharp', 'xiongmai', 'tvt', 'seetong'].includes(c.vendor)) return '<span class="muted">–</span>';
   if (!c.serialNumber) return '<span class="muted">chưa dò SN</span>';
   return `<div class="camera-serial">` +
     `<button type="button" class="cam-sn-btn mono" data-action="open-sn-qr" data-id="${escapeHtml(c.id)}" title="Phóng to mã QR">${escapeHtml(c.serialNumber)}</button>` +

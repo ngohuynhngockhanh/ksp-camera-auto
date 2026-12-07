@@ -3,7 +3,7 @@ id: bao-tri-thiet-bi
 title: "Thiết bị, Ổ cứng S.M.A.R.T., Lịch ghi hình, Nhật ký & Bảo trì"
 section: cameras
 order: 40
-keywords: [thiết bị, bảo trì, khởi động lại, reboot, thẻ nhớ, ổ cứng, lưu trữ, format, tự khởi động, lịch ghi hình, ghi 24/7, ghi liên tục, ghi sự kiện, ghi đè, recycle, quota, chỉ đọc, dự phòng, redundant, workstate, đang ghi, múi giờ, DST, NTP, bảo mật, telnet, ssh, onvif, cgi, access filter, khóa đăng nhập, mã hóa luồng, khả năng thiết bị, capabilities, SMART, nhiệt độ ổ cứng, quá nhiệt, bad sector, tài nguyên, CPU, RAM, uptime, nhật ký, audit log, tài khoản, phiên đăng nhập, kick session, ngắt phiên, sao lưu, backup, khôi phục an toàn, restore, RESTORE_EXCEPT_NETWORK, dahua, kbvision, imou, ezviz, hikvision]
+keywords: [thiết bị, bảo trì, khởi động lại, reboot, thẻ nhớ, ổ cứng, lưu trữ, NO_LOCAL_STOARGE, không có thẻ nhớ, format, tự khởi động, maintain, lịch ghi hình, ghi 24/7, ghi liên tục, ghi sự kiện, ghi đè, recycle, quota, chỉ đọc, dự phòng, redundant, workstate, đang ghi, múi giờ, 720+offset, 1140, DST, NTP, bảo mật, telnet, ssh, onvif, cgi, access filter, khóa đăng nhập, mã hóa luồng, khả năng thiết bị, capabilities, H.265+, SMART, nhiệt độ ổ cứng, quá nhiệt, bad sector, tài nguyên, CPU, RAM, uptime, nhật ký, audit log, tài khoản, phiên đăng nhập, kick session, ngắt phiên, sao lưu, backup, khôi phục an toàn, restore, RESTORE_EXCEPT_NETWORK, dahua, kbvision, imou, ezviz, hikvision, seetong, topsee, 8091]
 ui: "#cameras"
 covers: ["/api/reboot", "/api/storage", "/api/storage/property", "/api/storage/mode", "/api/storage/smart", "/api/record-schedule", "/api/autoreboot", "/api/device-time", "/api/security", "/api/capabilities", "/api/system/telemetry", "/api/device-logs", "/api/users-sessions", "/api/users-sessions/kick", "/api/users-sessions/user", "/api/config/backup", "/api/config/restore-safe", "/api/nvr/health", "/api/nvr/health/check", "/api/nvr/watchdog"]
 related: [kho-camera, mang-ip-tinh, wifi, xem-lai, am-thanh-chuyen-dong, nvr-bridge]
@@ -17,8 +17,10 @@ RAM / Uptime)**, **Lịch ghi hình (24/7 vs Sự kiện)**, **Ngày giờ / NTP
 **Nhật ký Hệ thống (Audit Logs)**, **Tài khoản & Phiên đăng nhập**, **Sao lưu &
 Khôi phục An toàn** và **Tự khởi động lại** — tập trung trong tab **Bảo trì**
 của trang chi tiết camera và đầu ghi (hỗ trợ đầy đủ **Dahua / KBVision / Imou**
-trực tiếp qua cổng DVRIP `37777`/`8888` không cần mở HTTP cổng `80`, cùng
-**Hikvision / EZVIZ** qua cổng `8000`/`8443`).
+trực tiếp qua cổng DVRIP `37777`/`8888` không cần mở HTTP cổng `80`,
+**Hikvision / EZVIZ** qua cổng `8000`/`8443`, và **Seetong / Topsee** qua cổng
+TCP `8091` cho Khởi động lại, Tự khởi động lại, Ngày giờ/NTP/Múi giờ, Lưu trữ
+và Khả năng thiết bị).
 
 ## Cách dùng
 
@@ -47,6 +49,16 @@ trực tiếp qua cổng DVRIP `37777`/`8888` không cần mở HTTP cổng `80`
      **Giờ mùa hè (DST)**. Trên Dahua/KBVision/Imou, thao tác chạy trực tiếp qua
      cổng DVRIP (`37777`/`8888`), hoạt động ngay cả khi thiết bị tắt cổng `80`
      hoặc đổi cổng Web sang `81`.
+   - Trên **Seetong / Topsee (TCP `8091`)**, đồng hồ, NTP, DST và múi giờ chạy
+     trực tiếp qua cổng `8091`. Công cụ tự động quy đổi múi giờ sang chuẩn nội
+     bộ `720 + số phút lệch UTC` của Seetong (ví dụ **Việt Nam `UTC+7` =
+     `1140`**) và áp dụng ngay lập tức.
+5. **Tự khởi động lại & Khả năng thiết bị (bao gồm Seetong / Topsee)**:
+   - Bật **Lịch tự khởi động lại** theo thứ trong tuần hoặc **Hằng ngày** và
+     nhập giờ chạy (`HH:MM:SS`, hệ thống tự chuẩn hóa định dạng giờ của Seetong).
+   - Mở khung **Khả năng thiết bị** để kiểm tra nhanh các chuẩn nén video
+     (`H.264 / H.265 / H.265+` SmartCodec), âm thanh (`G.711` trên Seetong) và
+     dải FPS tối đa thực tế theo từng độ phân giải.
 
 ### Giám sát Sức khỏe Ổ cứng S.M.A.R.T. & Tài nguyên Hệ thống (Dahua / KBVision / Imou)
 
@@ -108,6 +120,13 @@ trực tiếp qua cổng DVRIP `37777`/`8888` không cần mở HTTP cổng `80`
 
 ## Lưu ý
 
+- **Camera Seetong / Topsee không có khe thẻ nhớ (`NO_LOCAL_STOARGE`)**: các mẫu
+  phổ biến như `TR38Y22` và `TR38Y51` không có bộ nhớ cục bộ (`NO_LOCAL_STOARGE`
+  / `no_record`) nên khu vực lưu trữ hiển thị gọn huy hiệu **"Không có thẻ nhớ /
+  lưu trữ nội bộ"** thay vì báo lỗi. Đồng thời, các thẻ không áp dụng (Lịch ghi
+  hình, Format, HDD S.M.A.R.T., Kênh NVR, Nhật ký kiểm toán, Quản lý tài khoản /
+  phiên) sẽ tự ẩn gọn gàng; hai lệnh phá hủy **Factory Reset** và **Format thẻ**
+  cố ý không được mở cho Seetong để bảo vệ an toàn thiết bị.
 - **Khôi phục an toàn (`RESTORE_EXCEPT_NETWORK`)** mặc định giữ lại các bảng
   `Network`, `WLan`, `DVRIP`, `Web`, `Https`, `RTSP` và `User` để giữ nguyên IP,
   Wi-Fi, cổng dịch vụ và tài khoản quản trị — tránh mất điều khiển thiết bị từ xa.
@@ -143,6 +162,11 @@ trực tiếp qua cổng DVRIP `37777`/`8888` không cần mở HTTP cổng `80`
   vào tab **Bảo trì → Lịch ghi hình Thẻ nhớ**, chuyển từ **Chỉ khi có chuyển
   động/sự kiện** sang **Ghi 24/7 Liên tục**, bật **Ghi đè tự động khi đầy** rồi
   bấm **Lưu**.
+- **Mở tab Bảo trì của camera Seetong thấy báo "Không có thẻ nhớ / lưu trữ nội
+  bộ" và không thấy khung Lịch ghi hình hay S.M.A.R.T.** → đây là hành vi bình
+  thường trên các camera Seetong không gắn khe thẻ nhớ (`TR38Y22` / `TR38Y51`,
+  cờ `NO_LOCAL_STOARGE`); ghi hình cho các camera này thực hiện tập trung trên
+  Shinobi NVR.
 - **Format thẻ nhớ / ổ cứng báo lỗi bảo vệ ghi** → kiểm tra ổ/thẻ có đang đặt ở
   chế độ **Chỉ đọc (ReadOnly)** không; chuyển lại về **Đọc/Ghi (ReadWrite)** rồi
   thử format lại.

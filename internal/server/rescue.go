@@ -20,6 +20,7 @@ import (
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mcp"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/seetong"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/tvt"
 )
@@ -28,6 +29,7 @@ var (
 	rescueMidNumRe     = regexp.MustCompile(`(?i)^camera0*([1-9][0-9]*)$`)
 	rescueHikTrackChRe = regexp.MustCompile(`(?i)/Streaming/Channels/([0-9]+)`)
 	rescueDahuaChRe    = regexp.MustCompile(`(?i)[?&]channel=([0-9]+)`)
+	rescueSeetongMD5Re = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 )
 
 type rescuePeerSpec struct {
@@ -168,6 +170,8 @@ func extractRTSPChannelAndVendor(autoHost, pathStr string) (config.Vendor, int, 
 			if u.User != nil {
 				user = u.User.Username()
 				pass, _ = u.User.Password()
+			} else if qu := strings.TrimSpace(u.Query().Get("username")); qu != "" {
+				user = qu
 			}
 			if pathStr == "" {
 				pathStr = u.RequestURI()
@@ -207,8 +211,37 @@ func extractRTSPChannelAndVendor(autoHost, pathStr string) (config.Vendor, int, 
 		if n, ok := tvt.ParseChannelFromRTSP(autoHost, pathStr); ok {
 			ch = n
 		}
+	} else if isRescueSeetongRTSP(autoHost, pathStr) {
+		vendor = config.VendorSeetong
 	}
 	return vendor, ch, host, user, pass, rtspPort
+}
+
+func isRescueSeetongRTSP(autoHost, pathStr string) bool {
+	for _, raw := range []string{autoHost, pathStr} {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if u, err := url.Parse(s); err == nil {
+			clean := strings.ToLower(strings.TrimRight(u.Path, "/"))
+			if clean == "/mpeg4" || clean == "/mpeg4cif" {
+				return true
+			}
+			if u.RawQuery != "" {
+				q := u.Query()
+				if strings.TrimSpace(q.Get("username")) != "" && rescueSeetongMD5Re.MatchString(strings.TrimSpace(q.Get("password"))) {
+					return true
+				}
+			}
+		}
+		lower := strings.ToLower(s)
+		if lower == "/mpeg4" || lower == "/mpeg4cif" ||
+			strings.HasPrefix(lower, "/mpeg4?") || strings.HasPrefix(lower, "/mpeg4cif?") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) primaryCameraCount() int {
@@ -405,9 +438,15 @@ func (s *Server) handleBoxRescueActivate(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		if ctrlPort <= 0 {
-			if vendor == config.VendorDahua {
+			switch vendor {
+			case config.VendorDahua:
 				ctrlPort = s.cfg.Defaults.DahuaPort
-			} else {
+			case config.VendorSeetong:
+				ctrlPort = s.cfg.Defaults.SeetongPort
+				if ctrlPort <= 0 {
+					ctrlPort = seetong.DefaultPort
+				}
+			default:
 				ctrlPort = 80
 			}
 		}
@@ -434,13 +473,17 @@ func (s *Server) handleBoxRescueActivate(w http.ResponseWriter, r *http.Request)
 		}
 
 		if autoHost == "" && host != "" {
-			u := url.URL{
-				Scheme: "rtsp",
-				User:   url.UserPassword(muser, mpass),
-				Host:   fmt.Sprintf("%s:%d", host, rtspPort),
-				Path:   item.mon.Path,
+			if vendor == config.VendorSeetong {
+				autoHost = seetong.BuildRTSPURL(host, rtspPort, muser, mpass, 0)
+			} else {
+				u := url.URL{
+					Scheme: "rtsp",
+					User:   url.UserPassword(muser, mpass),
+					Host:   fmt.Sprintf("%s:%d", host, rtspPort),
+					Path:   item.mon.Path,
+				}
+				autoHost = u.String()
 			}
-			autoHost = u.String()
 		}
 
 		// Save monitor in go-shinobi-ksp with mode="idle" (0 FFmpeg processes, 0 SD writes!)

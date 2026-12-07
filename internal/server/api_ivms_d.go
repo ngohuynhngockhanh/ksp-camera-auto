@@ -48,7 +48,7 @@ func (s *Server) handleExceptionsGet(w http.ResponseWriter, r *http.Request) {
 
 	em, ok := cam.(camera.ExceptionManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	cfg, err := em.GetExceptions(ctx)
@@ -80,7 +80,7 @@ func (s *Server) handleExceptionsSet(w http.ResponseWriter, r *http.Request) {
 
 	em, ok := cam.(camera.ExceptionManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	cfg, err := em.SetExceptions(ctx, req.ExceptionsUpdate)
@@ -115,7 +115,7 @@ func (s *Server) handleEzvizCloudGet(w http.ResponseWriter, r *http.Request) {
 
 	cm, ok := cam.(camera.EzvizCloudManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, err := cm.GetEzvizCloud(ctx)
@@ -147,7 +147,7 @@ func (s *Server) handleEzvizCloudSet(w http.ResponseWriter, r *http.Request) {
 
 	cm, ok := cam.(camera.EzvizCloudManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, err := cm.SetEzvizCloud(ctx, req.EzvizCloudUpdate)
@@ -182,7 +182,7 @@ func (s *Server) handleNetworkAdvancedGet(w http.ResponseWriter, r *http.Request
 
 	nm, ok := cam.(camera.NetworkAdvancedManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, err := nm.GetNetworkAdvanced(ctx)
@@ -214,7 +214,7 @@ func (s *Server) handleNetworkAdvancedSet(w http.ResponseWriter, r *http.Request
 
 	nm, ok := cam.(camera.NetworkAdvancedManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, rebootRecommended, err := nm.SetNetworkAdvanced(ctx, req.NetworkAdvancedUpdate)
@@ -253,7 +253,7 @@ func (s *Server) handleSecurityGet(w http.ResponseWriter, r *http.Request) {
 
 	sm, ok := cam.(camera.SecurityManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, err := sm.GetSecurityConfig(ctx)
@@ -285,7 +285,7 @@ func (s *Server) handleSecuritySet(w http.ResponseWriter, r *http.Request) {
 
 	sm, ok := cam.(camera.SecurityManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, err := sm.SetSecurityConfig(ctx, req.SecurityConfigUpdate)
@@ -313,7 +313,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 
 	cm, ok := cam.(camera.CapabilitiesManager)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, notDahuaErr)
+		writeErr(w, http.StatusNotImplemented, notDahuaErr)
 		return
 	}
 	info, err := cm.GetDeviceCapabilities(ctx)

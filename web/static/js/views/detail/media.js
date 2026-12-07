@@ -113,12 +113,13 @@ export async function loadVideo(tile) {
     }
     body.innerHTML = mine.map(s => {
       const st = s.stream;
+      const codecList = s.compression && !CODECS.includes(s.compression) ? [s.compression, ...CODECS] : CODECS;
       return `<fieldset class="ce-vid-stream" data-stream="${st}">
         <legend>${escapeHtml(STREAM_LABELS[st] || ('Stream ' + st))}</legend>
         <div class="row">
           <div class="field field-sm"><label>Rộng</label><input type="number" class="cv-w"></div>
           <div class="field field-sm"><label>Cao</label><input type="number" class="cv-h"></div>
-          <div class="field field-sm"><label>Codec</label><select class="cv-codec">${CODECS.map(c => `<option>${c}</option>`).join('')}</select></div>
+          <div class="field field-sm"><label>Codec</label><select class="cv-codec">${codecList.map(c => `<option>${escapeHtml(c)}</option>`).join('')}</select></div>
           <div class="field field-sm"><label>FPS</label><input type="number" class="cv-fps" min="1" step="1"><span class="muted cv-fps-hint"></span></div>
         </div>
         <div class="row">

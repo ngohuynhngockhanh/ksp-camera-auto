@@ -3,7 +3,7 @@ id: tong-quan
 title: "Tổng quan (Dashboard)"
 section: start
 order: 20
-keywords: [tổng quan, dashboard, trang chủ, thống kê, số lượng camera, kết quả áp dụng gần nhất, hoạt động gần đây, quét mạng, quản lý camera, dahua, hikvision, kbvision]
+keywords: [tổng quan, dashboard, trang chủ, thống kê, số lượng camera, kết quả áp dụng gần nhất, hoạt động gần đây, quét mạng, quản lý camera, dahua, hikvision, kbvision, seetong, topsee]
 ui: "#dashboard"
 covers: []
 related: [gioi-thieu, giao-dien, chinh-hang-loat]
@@ -17,7 +17,9 @@ gần nhất, kèm hai lối tắt vào các thao tác hay dùng.
 ## Cách dùng
 
 1. Xem 4 thẻ thống kê ở đầu trang:
-   - **Tổng camera** — tổng số camera đang có trong kho.
+   - **Tổng camera** — tổng số camera đang có trong kho (gồm tất cả các hãng hỗ
+     trợ như Dahua/KBVision/Imou, Hikvision/EZVIZ, Seetong/Topsee, Tiandy,
+     Raysharp, Xiongmai, TVT).
    - **Dahua / KBVision** — số camera thuộc hai hãng này.
    - **Hikvision** — số camera Hikvision.
    - **Kết quả áp dụng gần nhất** — số camera **thành công / lỗi** của lần

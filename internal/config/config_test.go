@@ -32,6 +32,9 @@ func TestDefaultConfig(t *testing.T) {
 	if !cfg.Scheduler.Enabled || cfg.Scheduler.SchedulesFile != "schedules.json" {
 		t.Errorf("unexpected Scheduler defaults: %+v", cfg.Scheduler)
 	}
+	if cfg.Defaults.SeetongPort != 8091 {
+		t.Errorf("expected default Defaults.SeetongPort 8091, got %d", cfg.Defaults.SeetongPort)
+	}
 }
 
 func TestLoadMissingFileReturnsDefaults(t *testing.T) {

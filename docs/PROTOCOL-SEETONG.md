@@ -2,6 +2,8 @@
 
 Tài liệu kỹ thuật chi tiết cho dòng Camera IP **Seetong / Topsee (`TpseeCAM`)** được triển khai thuần Go (`CGO_ENABLED=0`, không phụ thuộc thư viện ngoài) trong package `internal/seetong`. Toàn bộ mã lệnh và cấu trúc gói tin đã được xác minh thực địa (read-only) trên hai thế hệ phần cứng phổ biến: **`TR38Y22` (Novatek NT9856x)** và **`TR38Y51` (HiSilicon Hi3516CV610)**.
 
+Để xem tài liệu REST API, bộ công cụ MCP, ma trận khả năng `vendor: "seetong"`, tích hợp Shinobi NVR và quy trình vận hành Web UI, xem thêm [SEETONG-CONFIG-API.md](SEETONG-CONFIG-API.md). Các đặc tả giao thức hãng khác trong cùng hệ thống: [PROTOCOL-DAHUA.md](PROTOCOL-DAHUA.md), [PROTOCOL-HIKVISION.md](PROTOCOL-HIKVISION.md).
+
 ---
 
 ## 1. Ma Trận Phần Cứng & Firmware (`TR38Y22` vs `TR38Y51`)
@@ -246,3 +248,11 @@ Bốn cấu trúc gói tin dưới đây đã được bắt trực tiếp từ 
     `rtsp://<host>:554/mpeg4cif?username=<user>&password=<md5_lower>`
 - **Âm thanh G.711:** Vì cả `TR38Y22` và `TR38Y51` chỉ xuất `PCMU/8000` (không hỗ trợ AAC), cấu hình ghi hình Shinobi cần đặt `acodec="no"` (hoặc bỏ transcode âm thanh) để tránh tốn CPU trên box ARM.
 - **Chụp ảnh nhanh (`Snapshot`):** Vì `no_picture_capture` chặn hoàn toàn HTTP/8091 JPEG still capture, `Client.Snapshot` dùng `ffmpeg` bắt 1 khung hình đơn (`-rtsp_transport tcp -frames:v 1 -f image2 -c:v mjpeg pipe:1`) từ luồng phụ `/mpeg4cif` trước (nhanh, nhẹ băng thông) và tự động dự phòng sang `/mpeg4` nếu luồng phụ lỗi. Mọi tham số `username=...` / `password=...` trong `stderr` đều được che (`<REDACTED>`) trước khi trả lỗi.
+
+---
+
+## 8. Tài Liệu Liên Quan
+
+- [SEETONG-CONFIG-API.md](SEETONG-CONFIG-API.md) — Tài liệu REST API, MCP tools, ánh xạ `camera_ivms_types.go`, khám phá mạng, đồng bộ Shinobi (`acodec="no"`) và hướng dẫn Web UI cho `vendor: "seetong"`.
+- [PROTOCOL-DAHUA.md](PROTOCOL-DAHUA.md) & [SMARTPSS-DVRIP-API.md](SMARTPSS-DVRIP-API.md) — Đặc tả & API cho Dahua / KBVision / Imou.
+- [PROTOCOL-HIKVISION.md](PROTOCOL-HIKVISION.md) & [EZVIZ-IVMS-CONFIG-API.md](EZVIZ-IVMS-CONFIG-API.md) — Đặc tả & API cho Hikvision / EZVIZ.

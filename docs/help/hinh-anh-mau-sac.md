@@ -1,9 +1,9 @@
 ---
 id: hinh-anh-mau-sac
-title: "Chỉnh màu hình ảnh (Dahua, Hikvision/EZVIZ, Raysharp)"
+title: "Chỉnh màu hình ảnh (Dahua, Hikvision/EZVIZ, Seetong, Raysharp)"
 section: dahua
 order: 10
-keywords: [chỉnh màu, màu, độ sáng, sáng, tối, độ tương phản, bão hòa, sắc độ, độ sắc nét, ngược sáng, chống chói, WDR, BLC, HLC, SmartIR, cân bằng trắng, ngày đêm, xoay ảnh, lật ảnh, lật 180, gắn trần, preset, bida chống chói, phơi sáng, chống nhấp nháy, giảm nhiễu, ezviz, hikvision]
+keywords: [chỉnh màu, màu, độ sáng, sáng, tối, độ tương phản, bão hòa, sắc độ, độ sắc nét, ngược sáng, chống chói, WDR, BLC, HLC, SmartIR, cân bằng trắng, ngày đêm, xoay ảnh, lật ảnh, lật 180, gắn trần, preset, bida chống chói, phơi sáng, chống nhấp nháy, giảm nhiễu, LDC, chống lóa hồng ngoại, ezviz, hikvision, seetong, topsee, 8091]
 ui: "#cameras"
 covers: ["/api/picture"]
 related: [anh-chup, ten-kenh-osd, ptz, am-thanh-chuyen-dong]
@@ -17,7 +17,9 @@ Khung xem bên trái tự làm mới ảnh ngay sau khi lưu để bạn kiểm 
 
 > **Lưu ý:** hỗ trợ đầy đủ **Dahua/KBVision**, **Hikvision/EZVIZ** (trực tiếp
 > qua cổng `8000`/`8443` với thang màu chuẩn `0–100` cùng đầy đủ tùy chọn ISP,
-> và qua HTTP ISAPI cổng `80` trên camera Hikvision chuẩn) và **Raysharp**.
+> và qua HTTP ISAPI cổng `80` trên camera Hikvision chuẩn), **Seetong / Topsee**
+> (trực tiếp qua TCP **`8091`** — tự động quy đổi thang màu `0–255` của thiết bị
+> sang `0–100` trên giao diện) và **Raysharp**.
 
 ## Cách dùng
 
@@ -48,6 +50,13 @@ Khung xem bên trái tự làm mới ảnh ngay sau khi lưu để bạn kiểm 
 - Các thanh chống ngược sáng (WDR/BLC/HLC/SmartIR) chỉ hiển thị hoặc có tác
   dụng khi **phần cứng model camera thực sự hỗ trợ** (ví dụ dòng EZVIZ H6c hỗ
   trợ WDR, trong khi một số dòng 2MP không có WDR phần cứng).
+- Trên **Seetong / Topsee** (TCP `8091`), công cụ hỗ trợ **Độ sáng**, **Tương
+  phản**, **Bão hòa**, **Độ sắc nét**, **Lật dọc (Flip) / Gương ngang (Mirror)**,
+  **Xoay ảnh (`0°/90°/180°/270°`)**, **Ngày/Đêm**, **BLC**, **Cân bằng trắng**,
+  **Chống nhấp nháy (`50Hz/60Hz`)**, **Giảm nhiễu (TNF/SNF)**, **LDC** và
+  **Chống lóa hồng ngoại**. Riêng dòng `TR38Y22` (Novatek) được bảo toàn nguyên
+  vẹn cấu hình ISP mở rộng (`LightConfig` / `AdvacedMediaConfig`) khi lưu, còn
+  `TR38Y51` (HiSilicon) hiển thị gọn các mục `<Capture>` mà thiết bị hỗ trợ.
 - Công cụ chỉ gửi những trường **bạn thực sự thay đổi** và giữ nguyên toàn bộ
   tham số còn lại trên thiết bị.
 
@@ -61,5 +70,5 @@ Khung xem bên trái tự làm mới ảnh ngay sau khi lưu để bạn kiểm 
 - Kéo WDR/BLC mà cảnh vẫn chói đèn trần → thử chọn preset **Bida chống chói**
   hoặc giảm nhẹ **Độ sáng (Brightness)** xuống `20–30` kèm bật **HLC**.
 - Báo lỗi tải hoặc lưu → kiểm tra cổng cấu hình (Dahua `37777`, Hikvision/EZVIZ
-  `8000`/`8443`) và quyền tài khoản admin; thử [Đọc cấu hình (Dò)](#help/doc-cau-hinh)
-  trước.
+  `8000`/`8443`, **Seetong / Topsee `8091`**) và quyền tài khoản admin; thử
+  [Đọc cấu hình (Dò)](#help/doc-cau-hinh) trước.

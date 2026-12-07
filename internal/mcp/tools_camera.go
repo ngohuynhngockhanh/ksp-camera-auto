@@ -21,7 +21,7 @@ func registerCameraInventoryTools(r *Registry, cfg *config.Config, inv *config.I
 			Properties: map[string]any{
 				"vendor": map[string]any{
 					"type":        "string",
-					"enum":        []string{"hikvision", "dahua", "tiandy", "raysharp", "xiongmai", "tvt"},
+					"enum":        []string{"hikvision", "dahua", "tiandy", "raysharp", "xiongmai", "tvt", "seetong"},
 					"description": "Filter cameras by vendor family",
 				},
 				"isNvr": map[string]any{
@@ -95,11 +95,11 @@ func registerCameraInventoryTools(r *Registry, cfg *config.Config, inv *config.I
 				},
 				"port": map[string]any{
 					"type":        "integer",
-					"description": "Control port (37777/8888 for Dahua, 80 for Hikvision ISAPI, 554 for Tiandy)",
+					"description": "Control port (37777/8888 for Dahua, 80 for Hikvision ISAPI, 8091 for Seetong, 554 for Tiandy)",
 				},
 				"vendor": map[string]any{
 					"type":        "string",
-					"enum":        []string{"hikvision", "dahua", "tiandy", "raysharp", "xiongmai", "tvt"},
+					"enum":        []string{"hikvision", "dahua", "tiandy", "raysharp", "xiongmai", "tvt", "seetong"},
 					"description": "Vendor family identifier",
 				},
 				"username": map[string]any{
@@ -176,10 +176,10 @@ func registerCameraInventoryTools(r *Registry, cfg *config.Config, inv *config.I
 
 		vendor := config.Vendor(strings.ToLower(strings.TrimSpace(req.Vendor)))
 		switch vendor {
-		case config.VendorDahua, config.VendorHikvision, config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT:
+		case config.VendorDahua, config.VendorHikvision, config.VendorTiandy, config.VendorRaysharp, config.VendorXiongmai, config.VendorTVT, config.VendorSeetong:
 			// valid
 		default:
-			return NewErrorResult(fmt.Sprintf("unsupported vendor %q (must be dahua, hikvision, tiandy, raysharp, xiongmai, or tvt)", req.Vendor)), fmt.Errorf("unsupported vendor")
+			return NewErrorResult(fmt.Sprintf("unsupported vendor %q (must be dahua, hikvision, tiandy, raysharp, xiongmai, tvt, or seetong)", req.Vendor)), fmt.Errorf("unsupported vendor")
 		}
 
 		id := strings.TrimSpace(req.ID)

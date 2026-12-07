@@ -19,7 +19,7 @@ const scanTimeout = 6 * time.Second
 
 // scanReq is the body of POST /api/scan.
 type scanReq struct {
-	Method string `json:"method"` // "all" (default), "onvif", "dahua", "hikvision", "nmap"
+	Method string `json:"method"` // "all" (default), "onvif", "dahua", "hikvision", "seetong", "nmap"
 	Subnet string `json:"subnet"` // required when method == "nmap", e.g. "192.168.1.0/24"
 }
 
@@ -52,7 +52,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	switch req.Method {
 	case "all":
 		results, err = discovery.Scan(ctx, scanTimeout)
-	case "onvif", "dahua", "hikvision":
+	case "onvif", "dahua", "hikvision", "seetong":
 		results, err = scanAndFilter(ctx, req.Method)
 	case "nmap":
 		if req.Subnet == "" {
@@ -61,7 +61,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		}
 		results, err = discovery.ScanSubnet(ctx, req.Subnet)
 	default:
-		writeErr(w, http.StatusBadRequest, "method must be one of: all, onvif, dahua, hikvision, nmap")
+		writeErr(w, http.StatusBadRequest, "method must be one of: all, onvif, dahua, hikvision, seetong, nmap")
 		return
 	}
 	if err != nil {

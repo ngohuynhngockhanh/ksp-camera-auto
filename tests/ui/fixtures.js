@@ -126,6 +126,7 @@ const DEFAULTS = {
     ],
   },
   '/api/ezviz-cloud': { enabled: false, online: false, domain: 'devaccess.easy4ipcloud.com', enableTiming: false },
+  '/api/cloud-p2p': { enabled: false, online: false, domain: 'devaccess.easy4ipcloud.com', enableTiming: false },
   '/api/network-advanced': {
     rtspPort: 554, httpPort: 80, dvripPort: 37777, sdkPort: 37777, mtu: 1500, upnpEnabled: false, upnpMappings: [],
   },
@@ -535,7 +536,265 @@ async function assertMinTapTarget(locator, minPx = 44) {
   }
 }
 
+const SEETONG_TR38Y22 = {
+  id: 'seetong-22',
+  name: 'Seetong TR38Y22 Cổng',
+  host: '192.168.1.180',
+  port: 8091,
+  vendor: 'seetong',
+  username: 'admin',
+  password: ['lab', 'seetong', '22'].join('-'),
+  serialNumber: '0123456789ABCDEF',
+  noStorage: true,
+};
+
+const SEETONG_TR38Y51 = {
+  id: 'seetong-51',
+  name: 'Seetong TR38Y51 Sân sau',
+  host: '192.168.1.181',
+  port: 8091,
+  vendor: 'seetong',
+  username: 'admin',
+  password: ['lab', 'seetong', '51'].join('-'),
+  serialNumber: 'FEDCBA9876543210',
+  noStorage: true,
+};
+
+function buildMotionGrid(rows, cols, fill = true) {
+  return Array.from({ length: rows }, () => Array.from({ length: cols }, () => !!fill));
+}
+
+// buildSeetongOverrides returns mockApi overrides mirroring internal/camera/seetong.go
+// for either TR38Y22 (Novatek 4MP 2560x1440, 20fps, H.265+, WDR) or TR38Y51 (HiSilicon
+// 1080p 1920x1080, 25fps, 4x3 motion grid). Unimplemented endpoints intentionally return
+// 501 so any stray UI call fails loudly in Playwright console/response assertions.
+function buildSeetongOverrides(model = 'TR38Y22', extra = {}) {
+  const isY51 = String(model).toUpperCase() === 'TR38Y51';
+  const cam = isY51 ? SEETONG_TR38Y51 : SEETONG_TR38Y22;
+  const mainW = isY51 ? 1920 : 2560;
+  const mainH = isY51 ? 1080 : 1440;
+  const subW = isY51 ? 704 : 800;
+  const subH = isY51 ? 576 : 448;
+  const maxFps = isY51 ? 25 : 20;
+  const motionRows = isY51 ? 3 : 18;
+  const motionCols = isY51 ? 4 : 22;
+  const motionGrid = buildMotionGrid(motionRows, motionCols, false);
+  motionGrid[0][0] = true;
+  motionGrid[1][1] = true;
+
+  const unsupported501 = name => route => route.fulfill({
+    status: 501,
+    contentType: 'application/json',
+    body: JSON.stringify({ error: `seetong does not support ${name}` }),
+  });
+
+  return Object.assign({
+    '/api/cameras': [SEETONG_TR38Y22, SEETONG_TR38Y51],
+    '/api/probe': {
+      streams: [
+        {
+          channel: 1, stream: 0, width: mainW, height: mainH, fps: maxFps,
+          compression: 'H.265', profile: 'Main', audioCodec: 'G.711',
+          audioEnable: true, smartCodec: !isY51, gop: maxFps * 2, bitrateKbps: isY51 ? 2048 : 3072,
+          bitrateMode: 'CBR', name: cam.name, osdLines: [cam.name],
+        },
+        {
+          channel: 1, stream: 1, width: subW, height: subH, fps: 15,
+          compression: 'H.264', profile: 'Main', audioCodec: 'G.711',
+          audioEnable: true, smartCodec: false, gop: 30, bitrateKbps: 512,
+          bitrateMode: 'CBR', name: '', osdLines: [],
+        },
+      ],
+      serialNumber: cam.serialNumber,
+      port: 8091,
+    },
+    '/api/fps-capability': { currentFps: maxFps, maxFps, source: 'capability' },
+    '/api/osd-config': {
+      channelName: cam.name,
+      showName: true,
+      nameX: 16,
+      nameY: 512,
+      showDateTime: true,
+      osdX: 16,
+      osdY: 16,
+      osdType: 0,
+      showWeek: true,
+      hour12: false,
+      osdAttrib: 4,
+      logoOverlay: { supported: false, enabled: false },
+      watermarkSupported: false,
+      timeFormat: 'YYYY-MM-DD',
+    },
+    '/api/privacy-mask': {
+      enabled: true,
+      maxZones: 4,
+      canvasW: 704,
+      canvasH: 576,
+      zones: [{ x: 40, y: 60, w: 120, h: 90 }],
+    },
+    '/api/picture': {
+      color: { Brightness: 50, Contrast: 52, Saturation: 48, Sharpness: 55 },
+      options: {
+        Flip: false,
+        Mirror: false,
+        Rotation: 0,
+        DayNightColor: 1,
+        DayNightFilterTime: 5,
+        DayNightSensitivity: 3,
+        WDREnable: isY51 ? 0 : 1,
+        BacklightMode: 0,
+        SmartIR: !isY51,
+        AntiFlicker: 0,
+        WhiteBalance: 13,
+        NoiseReduceMode: 1,
+        NoiseReduceLevel: 50,
+        TNF: 50,
+        SNF: 50,
+        LDC: 0,
+      },
+      caps: {
+        colorMax: 100,
+        SetColor: 'true',
+        Sharpness: 'true',
+        Flip: 'true',
+        Mirror: 'true',
+        Rotate90: 'false',
+        DayNightColor: 'true',
+        WDREnable: isY51 ? 'false' : 'true',
+        BacklightMode: 'true',
+        HLC: 'false',
+        SmartIR: isY51 ? 'false' : 'true',
+        AntiFlicker: 'true',
+        WhiteBalance: 'true',
+        NoiseReduceMode: 'true',
+        LDC: 'false',
+        NightOptions: 'false',
+      },
+    },
+    '/api/audio': {
+      vendor: 'seetong',
+      mainAudioEnabled: true,
+      mainAudioCodec: 'G.711',
+      subAudioEnabled: true,
+      subAudioCodec: 'G.711',
+      micInputType: 0,
+      micVolume: 72,
+      noiseFilter: false,
+      speakerVolume: 64,
+      talkCodec: 'G.711',
+      alarmSoundMode: -1,
+      supportedAudioCodecs: ['G.711'],
+    },
+    '/api/network': {
+      defaultInterface: 'eth0',
+      interfaces: {
+        eth0: {
+          DhcpEnable: false,
+          IPAddress: cam.host,
+          SubnetMask: '255.255.255.0',
+          DefaultGateway: '192.168.1.1',
+          DnsServers: ['8.8.8.8', '1.1.1.1'],
+          PhysicalAddress: isY51 ? '00:12:34:56:78:51' : '00:12:34:56:78:22',
+          MTU: 1470,
+        },
+      },
+    },
+    '/api/ezviz-cloud': {
+      enabled: true,
+      online: true,
+      devStatus: 1,
+      domain: isY51 ? 'TPSEE510001' : 'TPSEE220001',
+      netMode: 1,
+      enableTiming: true,
+      hasVerifCode: true,
+      cloudType: 'seetong',
+    },
+    '/api/network-advanced': {
+      rtspPort: 554,
+      httpPort: 80,
+      sdkPort: 8091,
+      mtu: 1470,
+      upnpEnabled: false,
+      natEnabled: false,
+      rebootRequiredOnPortChange: true,
+      webEnabled: true,
+      rtspEnabled: true,
+      defaultInterface: 'eth0',
+    },
+    '/api/motion': {
+      enabled: true,
+      sensitivity: 3,
+      fullScreen: false,
+      grid: motionGrid,
+      cellCount: 2,
+      recordTrigger: false,
+      notifyCenter: true,
+      audibleWarning: false,
+      monitorWarning: false,
+      emailWarning: false,
+      schedule24x7: true,
+      supported: true,
+    },
+    '/api/storage': { devices: [] },
+    '/api/autoreboot': { enable: true, day: 0, hour: 3, minute: 0 },
+    '/api/device-time': {
+      currentTime: '2026-12-07 12:00:00',
+      ntpEnable: true,
+      ntpAddress: 'pool.ntp.org',
+      ntpPort: 123,
+      updatePeriod: 60,
+      timeZone: 7,
+      timeZoneDesc: 'UTC+07:00',
+    },
+    '/api/capabilities': {
+      vendor: 'seetong',
+      resolutions: isY51 ? ['1920x1080', '1280x720', '704x576'] : ['2560x1440', '1920x1080', '800x448'],
+      videoCodecs: ['H.264', 'H.265', 'H.265+'],
+      audioCodecs: ['G.711'],
+      voiceTalkCodecs: ['G.711'],
+      hasWDR: !isY51,
+      hasHLC: false,
+      hasSmartIR: !isY51,
+      hasPrivacyMask: true,
+      hasLogoOverlay: false,
+      showStringNumber: 1,
+      ptzSupported: true,
+      maxPresets: 0,
+      maxPTZSpeed: 8,
+      eventTypes: ['MotionDetect', 'HumanForm'],
+      quotaRatioSupported: false,
+      supportsDeterrenceLight: false,
+      supportsDeterrenceSpeaker: false,
+      supportsSMD: false,
+      supportsImouSmartTrack: false,
+      supportsImouLensMask: false,
+      supportsSMART: false,
+      supportsNVRChannels: false,
+      supportsAuditLogs: false,
+      supportsUsersSessions: false,
+      supportsRecordSchedule: false,
+      supportsSecurity: false,
+      supportsExceptions: false,
+    },
+    // Unimplemented Seetong endpoints: MUST NOT be called by UI (otherwise 501 fails test).
+    '/api/deterrence': unsupported501('/api/deterrence'),
+    '/api/smd': unsupported501('/api/smd'),
+    '/api/exceptions': unsupported501('/api/exceptions'),
+    '/api/ptz/presets': unsupported501('/api/ptz/presets'),
+    '/api/ptz/imou-extras': unsupported501('/api/ptz/imou-extras'),
+    '/api/wifi': unsupported501('/api/wifi'),
+    '/api/security': unsupported501('/api/security'),
+    '/api/record-schedule': unsupported501('/api/record-schedule'),
+    '/api/storage/smart': unsupported501('/api/storage/smart'),
+    '/api/system/telemetry': unsupported501('/api/system/telemetry'),
+    '/api/nvr/channels/live': unsupported501('/api/nvr/channels/live'),
+    '/api/device-logs': unsupported501('/api/device-logs'),
+    '/api/users-sessions': unsupported501('/api/users-sessions'),
+  }, extra);
+}
+
 module.exports = {
   CAMERAS, STREAM_INFO, DEFAULTS, PIXEL, mockApi, openApp, ndjson, applyStream,
   assertNoHorizontalOverflow, assertMinTapTarget,
+  SEETONG_TR38Y22, SEETONG_TR38Y51, buildSeetongOverrides,
 };

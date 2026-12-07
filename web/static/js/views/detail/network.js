@@ -33,6 +33,10 @@ function isDahuaCam(c) {
   return v === 'dahua' || v === 'kbvision' || v === 'imou';
 }
 
+function isSeetongCam(c) {
+  return (c?.vendor || '').toLowerCase() === 'seetong';
+}
+
 function isActiveCam(c) {
   return !!(c && ctx && ctx.cam()?.id === c.id);
 }
@@ -225,11 +229,14 @@ function renderEzvizCloudBody(cam, cloud) {
 
   const dahua = isDahuaCam(cam);
   const hik = isHikCam(cam);
+  const seetong = isSeetongCam(cam);
   const enabled = cloud.enabled !== undefined ? !!cloud.enabled : !!cloud.enable;
   const domain = cloud.domain ?? cloud.rsServerIP ?? '';
   const enableTiming = cloud.enableTiming !== undefined ? !!cloud.enableTiming : !!cloud.timeSync;
   const isOnline = !!(cloud.online || cloud.devStatus === 1);
-  const titleText = dahua ? 'Dahua / Imou P2P Cloud' : 'EZVIZ Cloud / Hik-Connect';
+  const titleText = seetong
+    ? 'Seetong P2P Cloud'
+    : (dahua ? 'Dahua / Imou P2P Cloud' : 'EZVIZ Cloud / Hik-Connect');
   const statusBadge = `<span class="cloud-status-badge ${isOnline ? 'is-online' : 'is-offline'}" data-testid="net-cloud-status">${isOnline ? '● Online' : '○ Offline'}</span>`;
   const authBadge = cloud.authorityLimited
     ? '<span class="badge warn" data-testid="net-cloud-authority-limited">🔒 Giới hạn quyền</span>'
@@ -252,9 +259,22 @@ function renderEzvizCloudBody(cam, cloud) {
       </div>`
     : '';
 
-  const noteText = dahua
-    ? 'Tắt P2P Cloud (Easy4ip / Imou / DMSS) giúp cô lập camera/đầu ghi chạy hoàn toàn trong mạng nội bộ (air-gapped).'
-    : 'Tắt Cloud giúp cô lập camera chạy hoàn toàn trong mạng nội bộ (air-gapped), không kết nối ra máy chủ EZVIZ.';
+  const domainFieldHtml = (!seetong || domain)
+    ? `<div class="field pf-row">
+        <label for="net-cloud-domain">${seetong ? 'Tài khoản / Máy chủ P2P' : 'Máy chủ Cloud (Domain)'}</label>
+        <input id="net-cloud-domain" type="text" maxlength="64" value="${escapeHtml(domain)}" placeholder="${dahua ? 'devaccess.easy4ipcloud.com' : (seetong ? 'seetong' : 'litedev.ezvizlife.com')}">
+      </div>`
+    : '';
+
+  const enableLabel = seetong
+    ? 'Bật dịch vụ Seetong P2P Cloud'
+    : (dahua ? 'Bật dịch vụ Cloud / P2P (DMSS / Imou)' : 'Bật dịch vụ Cloud (EZVIZ / Hik-Connect)');
+
+  const noteText = seetong
+    ? 'Tắt Seetong P2P Cloud giúp cô lập camera chạy hoàn toàn trong mạng nội bộ (air-gapped), không kết nối ra máy chủ P2P bên ngoài.'
+    : (dahua
+      ? 'Tắt P2P Cloud (Easy4ip / Imou / DMSS) giúp cô lập camera/đầu ghi chạy hoàn toàn trong mạng nội bộ (air-gapped).'
+      : 'Tắt Cloud giúp cô lập camera chạy hoàn toàn trong mạng nội bộ (air-gapped), không kết nối ra máy chủ EZVIZ.');
 
   box.innerHTML = `<section class="pf-group" data-testid="net-ezviz-cloud-card">
     <header class="pf-group-head">
@@ -265,7 +285,7 @@ function renderEzvizCloudBody(cam, cloud) {
       <div class="pf-row">
         <label class="pf-toggle-row" for="net-cloud-enable">
           <input type="checkbox" id="net-cloud-enable" data-testid="net-cloud-enable" ${enabled ? 'checked' : ''}>
-          <span class="pf-toggle-label">${dahua ? 'Bật dịch vụ Cloud / P2P (DMSS / Imou)' : 'Bật dịch vụ Cloud (EZVIZ / Hik-Connect)'}</span>
+          <span class="pf-toggle-label">${escapeHtml(enableLabel)}</span>
         </label>
       </div>
       <div class="pf-row">
@@ -274,10 +294,7 @@ function renderEzvizCloudBody(cam, cloud) {
           <span class="pf-toggle-label">Đồng bộ giờ từ Cloud</span>
         </label>
       </div>
-      <div class="field pf-row">
-        <label for="net-cloud-domain">Máy chủ Cloud (Domain)</label>
-        <input id="net-cloud-domain" type="text" maxlength="64" value="${escapeHtml(domain)}" placeholder="${dahua ? 'devaccess.easy4ipcloud.com' : 'litedev.ezvizlife.com'}">
-      </div>
+      ${domainFieldHtml}
       ${hikOnlyFields}
       <p class="muted pf-row pf-row-wide">${escapeHtml(noteText)}</p>
     </div>
@@ -295,10 +312,12 @@ function renderEzvizCloudBody(cam, cloud) {
     const payload = {
       id: cam.id,
       enabled: !!$('net-cloud-enable')?.checked,
-      domain: ($('net-cloud-domain')?.value || '').trim(),
       enableTiming: !!$('net-cloud-timing')?.checked,
       timeoutSeconds: store.timeoutSec(),
     };
+    if ($('net-cloud-domain')) {
+      payload.domain = ($('net-cloud-domain').value || '').trim();
+    }
     if (hik) {
       payload.netMode = parseInt($('net-cloud-netmode')?.value, 10) || 0;
       const newCode = ($('net-cloud-verif')?.value || '').trim();
@@ -330,8 +349,8 @@ function renderEzvizCloudBody(cam, cloud) {
 async function loadEzvizCloud(cam) {
   const box = $('net-ezviz-cloud');
   if (!box || !isActiveCam(cam)) return;
-  const dahua = isDahuaCam(cam);
-  if (!dahua) {
+  const silentErr = isDahuaCam(cam) || isSeetongCam(cam);
+  if (!silentErr) {
     box.innerHTML = '<p class="muted">Đang đọc trạng thái Cloud EZVIZ / Hik-Connect...</p>';
   }
   try {
@@ -340,7 +359,7 @@ async function loadEzvizCloud(cam) {
     renderEzvizCloudBody(cam, cloud || {});
   } catch (e) {
     if (!isActiveCam(cam) || !$('net-ezviz-cloud')) return;
-    if (dahua) {
+    if (silentErr) {
       box.innerHTML = '';
     } else {
       box.innerHTML = `<p class="muted">Cấu hình đám mây EZVIZ / Hik-Connect không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
@@ -386,16 +405,20 @@ function renderNetworkAdvancedBody(cam, adv) {
 
   const dahua = isDahuaCam(cam);
   const hik = isHikCam(cam);
+  const seetong = isSeetongCam(cam);
+  const mtuMin = seetong ? 576 : 500;
+  const mtuMax = seetong ? 1500 : 9676;
   const orig = {
     rtspPort: Number(adv.rtspPort || 554),
     httpPort: Number(adv.httpPort || adv.webPort || 80),
-    sdkPort: Number(adv.sdkPort || 8000),
+    sdkPort: Number(adv.sdkPort || (seetong ? 8091 : 8000)),
     dvripPort: Number(adv.dvripPort || adv.tcpPort || adv.sdkPort || 37777),
-    mtu: Number(adv.mtu || 1500),
+    mtu: Number(adv.mtu || (seetong ? 1470 : 1500)),
     upnpEnabled: !!(adv.upnpEnabled ?? adv.upnpEnable),
     natEnabled: !!adv.natEnabled,
   };
-  const showNat = hik || ('natEnabled' in adv);
+  const showUpnp = !seetong || adv.upnpSupported === true || adv.upnpEnabled === true;
+  const showNat = hik || (!seetong && 'natEnabled' in adv);
   const mappingsHtml = renderUpnpMappingsTable(adv.upnpMappings);
 
   const primaryPortField = dahua
@@ -403,10 +426,24 @@ function renderNetworkAdvancedBody(cam, adv) {
         <label for="net-adv-dvrip">Cổng DVRIP (TCP)</label>
         <input id="net-adv-dvrip" data-testid="net-adv-dvrip" type="number" min="1" max="65535" value="${orig.dvripPort}">
       </div>`
-    : `<div class="field pf-row">
-        <label for="net-adv-sdk">Cổng SDK (Port 8000)</label>
-        <input id="net-adv-sdk" type="number" min="1" max="65535" value="${orig.sdkPort}">
-      </div>`;
+    : (seetong
+      ? `<div class="field pf-row">
+          <label for="net-adv-sdk">Cổng điều khiển Seetong (TCP 8091)</label>
+          <input id="net-adv-sdk" data-testid="net-adv-seetong" type="number" min="1" max="65535" value="${orig.sdkPort}">
+        </div>`
+      : `<div class="field pf-row">
+          <label for="net-adv-sdk">Cổng SDK (Port 8000)</label>
+          <input id="net-adv-sdk" type="number" min="1" max="65535" value="${orig.sdkPort}">
+        </div>`);
+
+  const upnpToggleHtml = showUpnp
+    ? `<div class="pf-row">
+        <label class="pf-toggle-row" for="net-adv-upnp">
+          <input type="checkbox" id="net-adv-upnp" ${orig.upnpEnabled ? 'checked' : ''}>
+          <span class="pf-toggle-label">Bật UPnP (tự phát hiện mạng)</span>
+        </label>
+      </div>`
+    : '';
 
   const natToggleHtml = showNat
     ? `<div class="pf-row">
@@ -417,40 +454,43 @@ function renderNetworkAdvancedBody(cam, adv) {
       </div>`
     : '';
 
+  const portSummaryLabel = dahua
+    ? 'RTSP / HTTP / DVRIP'
+    : (seetong ? 'RTSP / HTTP / Seetong 8091' : 'RTSP / HTTP / SDK');
+  const primaryPortLabel = dahua ? 'DVRIP' : (seetong ? 'Seetong' : 'SDK');
+  const cardTitle = seetong ? 'Cổng luồng dịch vụ &amp; MTU (Stream Ports)' : 'Cổng dịch vụ, MTU &amp; UPnP / NAT';
+  const cardBadge = seetong ? 'Stream Ports' : 'Ports &amp; UPnP';
+  const saveLabel = seetong ? 'Lưu cổng &amp; MTU' : 'Lưu cổng &amp; UPnP/MTU';
+
   box.innerHTML = `<section class="pf-group" data-testid="net-advanced-card">
     <header class="pf-group-head">
-      <h4 class="pf-group-title">Cổng dịch vụ, MTU &amp; UPnP / NAT</h4>
-      <span class="pf-group-badge">Ports &amp; UPnP</span>
+      <h4 class="pf-group-title">${cardTitle}</h4>
+      <span class="pf-group-badge">${cardBadge}</span>
     </header>
     <div class="pf-group-body">
       <div class="pf-row pf-row-wide ivms-warn-banner">
         <span aria-hidden="true">⚠️</span>
-        <div><b>Lưu ý:</b> Đổi cổng dịch vụ (${dahua ? 'RTSP / HTTP / DVRIP' : 'RTSP / HTTP / SDK'}) sẽ cần <b>khởi động lại thiết bị</b> để có hiệu lực. Nếu đổi cổng kết nối chính, nhớ cập nhật lại cổng trong Kho camera.</div>
+        <div><b>Lưu ý:</b> Đổi cổng dịch vụ (${portSummaryLabel}) sẽ cần <b>khởi động lại thiết bị</b> để có hiệu lực. Nếu đổi cổng kết nối chính, nhớ cập nhật lại cổng trong Kho camera.</div>
       </div>
       <div class="field pf-row">
         <label for="net-adv-rtsp">Cổng RTSP</label>
-        <input id="net-adv-rtsp" type="number" min="1" max="65535" value="${orig.rtspPort}">
+        <input id="net-adv-rtsp" data-testid="net-adv-rtsp" type="number" min="1" max="65535" value="${orig.rtspPort}">
       </div>
       <div class="field pf-row">
-        <label for="net-adv-http">${dahua ? 'Cổng HTTP / Web' : 'Cổng HTTP / ISAPI'}</label>
-        <input id="net-adv-http" type="number" min="1" max="65535" value="${orig.httpPort}">
+        <label for="net-adv-http">${(dahua || seetong) ? 'Cổng HTTP / Web' : 'Cổng HTTP / ISAPI'}</label>
+        <input id="net-adv-http" data-testid="net-adv-http" type="number" min="1" max="65535" value="${orig.httpPort}">
       </div>
       ${primaryPortField}
       <div class="field pf-row">
-        <label for="net-adv-mtu">MTU (500–9676)</label>
-        <input id="net-adv-mtu" data-testid="net-adv-mtu" type="number" min="500" max="9676" value="${orig.mtu}">
+        <label for="net-adv-mtu">MTU (${mtuMin}–${mtuMax})</label>
+        <input id="net-adv-mtu" data-testid="net-adv-mtu" type="number" min="${mtuMin}" max="${mtuMax}" value="${orig.mtu}">
       </div>
-      <div class="pf-row">
-        <label class="pf-toggle-row" for="net-adv-upnp">
-          <input type="checkbox" id="net-adv-upnp" ${orig.upnpEnabled ? 'checked' : ''}>
-          <span class="pf-toggle-label">Bật UPnP (tự phát hiện mạng)</span>
-        </label>
-      </div>
+      ${upnpToggleHtml}
       ${natToggleHtml}
       ${mappingsHtml}
     </div>
     <div class="ivms-card-foot">
-      <button class="btn btn-primary btn-sm" type="button" id="net-adv-save-btn" data-testid="net-adv-save-btn">Lưu cổng &amp; UPnP/MTU</button>
+      <button class="btn btn-primary btn-sm" type="button" id="net-adv-save-btn" data-testid="net-adv-save-btn">${saveLabel}</button>
       <button class="btn btn-ghost btn-sm" type="button" id="net-adv-refresh-btn">Đọc lại</button>
       <span class="msg" id="net-adv-msg" style="margin:0"></span>
     </div>
@@ -466,16 +506,16 @@ function renderNetworkAdvancedBody(cam, adv) {
       ? parseInt($('net-adv-dvrip')?.value, 10)
       : parseInt($('net-adv-sdk')?.value, 10);
     const mtu = parseInt($('net-adv-mtu')?.value, 10);
-    const upnpEnabled = !!$('net-adv-upnp')?.checked;
+    const upnpEnabled = showUpnp ? !!$('net-adv-upnp')?.checked : orig.upnpEnabled;
     const natEnabled = showNat ? !!$('net-adv-nat')?.checked : orig.natEnabled;
 
     const validPort = p => Number.isFinite(p) && p >= 1 && p <= 65535;
     if (!validPort(rtspPort) || !validPort(httpPort) || !validPort(primaryPort)) {
-      setInlineMsg('net-adv-msg', `Cổng RTSP / HTTP / ${dahua ? 'DVRIP' : 'SDK'} phải nằm trong khoảng 1–65535.`, 'err');
+      setInlineMsg('net-adv-msg', `Cổng RTSP / HTTP / ${primaryPortLabel} phải nằm trong khoảng 1–65535.`, 'err');
       return;
     }
-    if (!Number.isFinite(mtu) || mtu < 500 || mtu > 9676) {
-      setInlineMsg('net-adv-msg', 'MTU phải nằm trong khoảng 500–9676.', 'err');
+    if (!Number.isFinite(mtu) || mtu < mtuMin || mtu > mtuMax) {
+      setInlineMsg('net-adv-msg', `MTU phải nằm trong khoảng ${mtuMin}–${mtuMax}.`, 'err');
       return;
     }
 
@@ -497,7 +537,7 @@ function renderNetworkAdvancedBody(cam, adv) {
       portChanged = true;
     }
     if (mtu !== orig.mtu) { payload.mtu = mtu; changed++; }
-    if (upnpEnabled !== orig.upnpEnabled) { payload.upnpEnabled = upnpEnabled; changed++; }
+    if (showUpnp && upnpEnabled !== orig.upnpEnabled) { payload.upnpEnabled = upnpEnabled; changed++; }
     if (showNat && natEnabled !== orig.natEnabled) { payload.natEnabled = natEnabled; changed++; }
 
     if (!changed) {
@@ -508,7 +548,7 @@ function renderNetworkAdvancedBody(cam, adv) {
     if (portChanged) {
       const ok = await showConfirm(
         'Đổi cổng dịch vụ thiết bị',
-        `Xác nhận thay đổi cổng dịch vụ cho "${cam.name || cam.host}"? Đổi cổng sẽ cần khởi động lại thiết bị để áp dụng (và cập nhật lại cổng trong Kho camera nếu đổi cổng ${dahua ? 'DVRIP' : 'SDK'}).`,
+        `Xác nhận thay đổi cổng dịch vụ cho "${cam.name || cam.host}"? Đổi cổng sẽ cần khởi động lại thiết bị để áp dụng (và cập nhật lại cổng trong Kho camera nếu đổi cổng ${primaryPortLabel}).`,
         { danger: true, okLabel: 'Lưu đổi cổng' },
       );
       if (!ok) return;
@@ -543,8 +583,8 @@ function renderNetworkAdvancedBody(cam, adv) {
 async function loadNetworkAdvanced(cam) {
   const box = $('net-advanced');
   if (!box || !isActiveCam(cam)) return;
-  const dahua = isDahuaCam(cam);
-  if (!dahua) {
+  const silentErr = isDahuaCam(cam) || isSeetongCam(cam);
+  if (!silentErr) {
     box.innerHTML = '<p class="muted">Đang đọc cổng dịch vụ, MTU &amp; UPnP/NAT...</p>';
   }
   try {
@@ -553,7 +593,7 @@ async function loadNetworkAdvanced(cam) {
     renderNetworkAdvancedBody(cam, adv || {});
   } catch (e) {
     if (!isActiveCam(cam) || !$('net-advanced')) return;
-    if (dahua) {
+    if (silentErr) {
       box.innerHTML = '';
     } else {
       box.innerHTML = `<p class="muted">Cấu hình cổng/MTU/UPnP-NAT không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
@@ -736,6 +776,7 @@ function renderBody(net, wifi) {
   const dns = Array.isArray(iface.DnsServers) ? iface.DnsServers : [];
   const isHik = isHikCam(device);
   const isDahua = isDahuaCam(device);
+  const isSeetong = isSeetongCam(device);
 
   let html = ifaceNames.length > 1
     ? `<div class="field field-sm"><label for="net-iface">Interface</label><select id="net-iface">${ifaceNames.map(n => `<option value="${escapeHtml(n)}" ${n === defaultIface ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select></div>`
@@ -752,45 +793,47 @@ function renderBody(net, wifi) {
     </div>
     <p class="muted" id="net-macmtu">MAC: ${escapeHtml(iface.PhysicalAddress || '–')} · MTU: ${escapeHtml(String(iface.MTU == null ? '–' : iface.MTU))}</p>
     <div class="checkbox-row"><input type="checkbox" id="net-confirm-risk"><label for="net-confirm-risk">Tôi hiểu đổi IP/gateway sai có thể khiến camera mất kết nối, phải vào tận nơi để sửa lại.</label></div>
-    <button class="btn btn-danger" type="button" id="net-save-btn" disabled>Lưu cấu hình mạng</button>
-    <div class="card-title section-gap">Wi-Fi</div>`;
+    <button class="btn btn-danger" type="button" id="net-save-btn" disabled>Lưu cấu hình mạng</button>`;
 
-  const wifiNames = wifi ? Object.keys(wifi) : [];
-  if (!wifiNames.length) {
-    const wifiUnsupportedMsg = isHik
-      ? 'Thiết bị không có/không đọc được cấu hình Wi-Fi (camera chỉ dùng mạng dây LAN hoặc chưa hỗ trợ Wi-Fi qua cổng hiện tại).'
-      : 'Thiết bị không có/không đọc được cấu hình Wi-Fi (có thể không có ăng-ten Wi-Fi hoặc chưa mở cổng HTTP 80).';
-    html += `<p class="muted" id="net-wifi-unsupported">${wifiUnsupportedMsg}</p>`;
-  } else {
-    const wifiIfaceName = wifiNames[0];
-    const wifiIface = wifi[wifiIfaceName] || {};
-    const wifiMetaParts = [];
-    if (wifiIface.Status === 1 || wifiIface.Connected === true) wifiMetaParts.push('Trạng thái: Đã kết nối');
-    else if (wifiIface.Status === 3) wifiMetaParts.push('Trạng thái: Đang kết nối...');
-    else if (wifiIface.Status === 2 || wifiIface.Connected === false) wifiMetaParts.push('Trạng thái: Chưa kết nối');
-    const secLabel = wifiIface.Encryption || wifiIface.EncryptionType || '';
-    if (secLabel) wifiMetaParts.push(`Bảo mật: ${secLabel}`);
-    if (wifiIface.IPAddress) wifiMetaParts.push(`IP Wi-Fi: ${wifiIface.IPAddress}`);
-    const wifiMetaHtml = wifiMetaParts.length
-      ? `<p class="muted" id="net-wifi-meta">${escapeHtml(wifiMetaParts.join(' · '))}</p>`
-      : '';
-    const closeWifiBtn = isHik
-      ? '<button class="btn btn-ghost" type="button" id="net-wifi-disable-btn" title="Tắt hoàn toàn kết nối Wi-Fi (CloseWiFi)">Tắt Wi-Fi (CloseWiFi)</button>'
-      : '';
-    html += `<input type="hidden" id="net-wifi-iface" value="${escapeHtml(wifiIfaceName)}">
-      ${wifiMetaHtml}
-      <div class="field field-sm"><label for="net-wifi-ssid">SSID</label><input id="net-wifi-ssid" value="${escapeHtml(wifiIface.SSID || '')}"></div>
-      <div class="field field-sm"><label for="net-wifi-pass">Mật khẩu Wi-Fi (để trống = giữ nguyên)</label><input id="net-wifi-pass" type="text" placeholder="nhập mật khẩu Wi-Fi mới"></div>
-      <div class="row"><button class="btn btn-secondary" type="button" id="net-wifi-scan-btn">Quét Wi-Fi</button></div>
-      <div id="net-wifi-scan-results"></div>
-      <div class="checkbox-row"><input type="checkbox" id="net-wifi-confirm-risk"><label for="net-wifi-confirm-risk">Tôi hiểu đổi Wi-Fi sai có thể khiến camera mất kết nối.</label></div>
-      <div class="row">
-        <button class="btn btn-danger" type="button" id="net-wifi-save-btn" disabled>Lưu Wi-Fi</button>
-        ${closeWifiBtn}
-      </div>`;
+  const wifiNames = (wifi && wifi.supported !== false) ? Object.keys(wifi) : [];
+  if (!isSeetong || wifiNames.length > 0) {
+    html += '<div class="card-title section-gap">Wi-Fi</div>';
+    if (!wifiNames.length) {
+      const wifiUnsupportedMsg = isHik
+        ? 'Thiết bị không có/không đọc được cấu hình Wi-Fi (camera chỉ dùng mạng dây LAN hoặc chưa hỗ trợ Wi-Fi qua cổng hiện tại).'
+        : 'Thiết bị không có/không đọc được cấu hình Wi-Fi (có thể không có ăng-ten Wi-Fi hoặc chưa mở cổng HTTP 80).';
+      html += `<p class="muted" id="net-wifi-unsupported">${wifiUnsupportedMsg}</p>`;
+    } else {
+      const wifiIfaceName = wifiNames[0];
+      const wifiIface = wifi[wifiIfaceName] || {};
+      const wifiMetaParts = [];
+      if (wifiIface.Status === 1 || wifiIface.Connected === true) wifiMetaParts.push('Trạng thái: Đã kết nối');
+      else if (wifiIface.Status === 3) wifiMetaParts.push('Trạng thái: Đang kết nối...');
+      else if (wifiIface.Status === 2 || wifiIface.Connected === false) wifiMetaParts.push('Trạng thái: Chưa kết nối');
+      const secLabel = wifiIface.Encryption || wifiIface.EncryptionType || '';
+      if (secLabel) wifiMetaParts.push(`Bảo mật: ${secLabel}`);
+      if (wifiIface.IPAddress) wifiMetaParts.push(`IP Wi-Fi: ${wifiIface.IPAddress}`);
+      const wifiMetaHtml = wifiMetaParts.length
+        ? `<p class="muted" id="net-wifi-meta">${escapeHtml(wifiMetaParts.join(' · '))}</p>`
+        : '';
+      const closeWifiBtn = isHik
+        ? '<button class="btn btn-ghost" type="button" id="net-wifi-disable-btn" title="Tắt hoàn toàn kết nối Wi-Fi (CloseWiFi)">Tắt Wi-Fi (CloseWiFi)</button>'
+        : '';
+      html += `<input type="hidden" id="net-wifi-iface" value="${escapeHtml(wifiIfaceName)}">
+        ${wifiMetaHtml}
+        <div class="field field-sm"><label for="net-wifi-ssid">SSID</label><input id="net-wifi-ssid" value="${escapeHtml(wifiIface.SSID || '')}"></div>
+        <div class="field field-sm"><label for="net-wifi-pass">Mật khẩu Wi-Fi (để trống = giữ nguyên)</label><input id="net-wifi-pass" type="text" placeholder="nhập mật khẩu Wi-Fi mới"></div>
+        <div class="row"><button class="btn btn-secondary" type="button" id="net-wifi-scan-btn">Quét Wi-Fi</button></div>
+        <div id="net-wifi-scan-results"></div>
+        <div class="checkbox-row"><input type="checkbox" id="net-wifi-confirm-risk"><label for="net-wifi-confirm-risk">Tôi hiểu đổi Wi-Fi sai có thể khiến camera mất kết nối.</label></div>
+        <div class="row">
+          <button class="btn btn-danger" type="button" id="net-wifi-save-btn" disabled>Lưu Wi-Fi</button>
+          ${closeWifiBtn}
+        </div>`;
+    }
   }
 
-  if (isHik || isDahua) {
+  if (isHik || isDahua || isSeetong) {
     html += '<div id="net-ezviz-cloud" class="section-gap"></div>';
     html += '<div id="net-advanced" class="section-gap"></div>';
   }
@@ -843,10 +886,12 @@ export async function load(cam) {
     const params = { id: cam.id, timeoutSeconds: store.timeoutSec() };
     const net = await api.get('api/network', params);
     let wifi = null;
-    try { wifi = await api.get('api/wifi', params); } catch (_) { /* no Wi-Fi radio */ }
+    if (!isSeetongCam(cam)) {
+      try { wifi = await api.get('api/wifi', params); } catch (_) { /* no Wi-Fi radio */ }
+    }
     if (!isActiveCam(cam)) return;
     renderBody(net, wifi);
-    if (isHikCam(cam)) {
+    if (isHikCam(cam) || isSeetongCam(cam)) {
       await Promise.allSettled([
         loadEzvizCloud(cam),
         loadNetworkAdvanced(cam),

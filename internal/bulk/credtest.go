@@ -137,6 +137,11 @@ func normalizeCredTestTarget(t CredTestTarget, defaults config.Defaults) (config
 			if port <= 0 {
 				port = builtIn.TiandyPort
 			}
+		case config.VendorSeetong:
+			port = defaults.SeetongPort
+			if port <= 0 {
+				port = builtIn.SeetongPort
+			}
 		}
 	}
 	if port <= 0 || port > 65535 {
@@ -162,6 +167,8 @@ func normalizeCredTestVendor(raw string) (config.Vendor, bool) {
 		return config.VendorTVT, true
 	case "tiandy":
 		return config.VendorTiandy, true
+	case "seetong", "topsee", "tpsee", "anjvision", "anjoy":
+		return config.VendorSeetong, true
 	default:
 		return "", false
 	}
