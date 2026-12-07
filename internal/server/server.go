@@ -308,6 +308,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/scheduler/history", api(s.handleSchedulerHistory))
 	s.registerIVMSABRoutes(s.mux)
 	s.registerIVMSDRoutes(s.mux)
+	s.registerSmartPSSRoutes(s.mux)
 	s.mux.HandleFunc("/logo.png", s.handleLogoFile)
 	s.mux.Handle("/api/upload-logo", api(s.handleUploadLogo))
 	s.mux.HandleFunc("/uploads/", s.handleUploads)
@@ -370,7 +371,8 @@ func viewerAllowed(path, method string) bool {
 	case "/api/events/status", "/api/events/list", "/api/events/stream":
 		return method == http.MethodGet
 	case "/api/record-schedule", "/api/audio", "/api/osd-config", "/api/privacy-mask", "/api/motion",
-		"/api/exceptions", "/api/ezviz-cloud", "/api/network-advanced", "/api/security", "/api/capabilities":
+		"/api/exceptions", "/api/ezviz-cloud", "/api/cloud-p2p", "/api/network-advanced", "/api/security", "/api/capabilities",
+		"/api/storage/smart", "/api/system/telemetry", "/api/nvr/channels/live", "/api/ptz/presets":
 		return method == http.MethodGet
 	case "/api/playback-token":
 		return true

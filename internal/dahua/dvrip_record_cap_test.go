@@ -409,7 +409,7 @@ func TestGetHDDHealth_NVRSMARTAndClassifications(t *testing.T) {
 			map[string]any{"ID": float64(198), "Name": "Offline_Uncorrectable", "Value": float64(200), "Worst": float64(200), "Threshold": float64(0), "Raw": float64(0)},
 			map[string]any{"ID": float64(199), "Name": "UDMA_CRC_Error_Count", "Value": float64(200), "Worst": float64(200), "Threshold": float64(0), "Raw": float64(0)},
 		},
-		// 5.82 KBV108 live overheating alert: 62C >= 55C -> warning
+		// 5.82 KBV108 live overheating alert: 62C >= 60C -> critical
 		"/dev/sdb": {
 			map[string]any{"ID": float64(1), "Raw": float64(6)},
 			map[string]any{"ID": float64(5), "Raw": float64(0)},
@@ -488,8 +488,8 @@ func TestGetHDDHealth_NVRSMARTAndClassifications(t *testing.T) {
 		disks[0].TemperatureC != 43 || disks[0].PowerOnHours != 13151 || disks[0].HealthStatus != HDDHealthHealthy {
 		t.Fatalf("unexpected /dev/sda health: %+v", disks[0])
 	}
-	// Verify /dev/sdb (5.82 KBV108 62C overheating warning + ReadErrorRate=6)
-	if disks[1].TemperatureC != 62 || disks[1].PowerOnHours != 11856 || disks[1].ReadErrorRate != 6 || disks[1].HealthStatus != HDDHealthWarning {
+	// Verify /dev/sdb (5.82 KBV108 62C overheating critical + ReadErrorRate=6)
+	if disks[1].TemperatureC != 62 || disks[1].PowerOnHours != 11856 || disks[1].ReadErrorRate != 6 || disks[1].HealthStatus != HDDHealthCritical {
 		t.Fatalf("unexpected /dev/sdb health: %+v", disks[1])
 	}
 	// Verify /dev/sdc (Reallocated=3 + Pending=1 + CRC=2 -> warning)
@@ -502,6 +502,113 @@ func TestGetHDDHealth_NVRSMARTAndClassifications(t *testing.T) {
 	}
 
 	// Strict handle-leak check: every factory.instance MUST be destroyed!
+	if created.Load() != 4 || destroyed.Load() != 4 {
+		t.Fatalf("devStorage factory leak: created=%d destroyed=%d", created.Load(), destroyed.Load())
+	}
+}
+
+func TestGetHDDHealth_LiveWireDeviceAndValuesSchema(t *testing.T) {
+	var nextObj atomic.Int64
+	var activeHandles sync.Map
+	var created, destroyed atomic.Int32
+
+	// Verbatim live wire shapes captured from 4.20 DHI-NVR4232-4KS3 & 5.82 KBVision XVRs:
+	// - StorageDeviceManager.getDeviceInfos uses params.device (array)
+	// - devStorage.getSmartValue uses params.values (array with string Raw values)
+	// - devStorage.getDeviceInfo uses params.device (object)
+	smartValues := map[string][]any{
+		"/dev/sda": {
+			map[string]any{"Current": float64(200), "ID": float64(1), "Name": "Read Error Rate", "Predict": float64(0), "Raw": "0", "Threshold": float64(51), "Worst": float64(200)},
+			map[string]any{"Current": float64(82), "ID": float64(9), "Name": "Power On Hours Count", "Predict": float64(0), "Raw": "13153", "Threshold": float64(0), "Worst": float64(82)},
+			map[string]any{"Current": float64(107), "ID": float64(194), "Name": "Temperature", "Predict": float64(0), "Raw": "43", "Threshold": float64(0), "Worst": float64(96)},
+		},
+		"/dev/sdb": {
+			map[string]any{"Current": float64(200), "ID": float64(1), "Name": "Read Error Rate", "Predict": float64(0), "Raw": "6", "Threshold": float64(51), "Worst": float64(200)},
+			map[string]any{"Current": float64(84), "ID": float64(9), "Name": "Power On Hours Count", "Predict": float64(0), "Raw": "11857", "Threshold": float64(0), "Worst": float64(84)},
+			map[string]any{"Current": float64(85), "ID": float64(194), "Name": "Temperature", "Predict": float64(0), "Raw": "62", "Threshold": float64(0), "Worst": float64(77)},
+		},
+		"/dev/sdc": {
+			map[string]any{"Current": float64(71), "ID": float64(9), "Name": "Power On Hours Count", "Predict": float64(0), "Raw": "25928", "Threshold": float64(0), "Worst": float64(71)},
+			map[string]any{"Current": float64(55), "ID": float64(194), "Name": "Temperature", "Predict": float64(0), "Raw": "55", "Threshold": float64(0), "Worst": float64(63)},
+			map[string]any{"Current": float64(200), "ID": float64(199), "Name": "Ultra ATA CRC Error Rate", "Predict": float64(0), "Raw": "1", "Threshold": float64(0), "Worst": float64(200)},
+		},
+	}
+
+	srv := startFakeDVRIPRPCServer(t, func(method string, object int64, params map[string]any) (any, any, any) {
+		switch method {
+		case "StorageDeviceManager.getDeviceInfos":
+			return true, map[string]any{
+				"device": []any{
+					map[string]any{"BUS": "SATA", "Capacity": float64(6001175126016), "Firmware": "8000A80", "Module": "WDCWD63PURU64C4FY0", "Name": "/dev/sda", "Parent": "ReadWrite", "SerialNo": "WD-420"},
+					map[string]any{"BUS": "SATA", "Capacity": float64(1000159051776), "Firmware": "1501H15", "Module": "WDCWD10EALX009BA0", "Name": "/dev/sdb", "Parent": "ReadWrite", "SerialNo": "WDWCATR9577427"},
+					map[string]any{"BUS": "SATA", "Capacity": float64(2000398934016), "Firmware": "CC32", "Module": "ST2000VX008", "Name": "/dev/sdc", "Parent": "ReadWrite", "SerialNo": "ZFL12345"},
+				},
+			}, nil
+		case "storage.getDeviceAllInfo":
+			return true, map[string]any{
+				"info": []any{
+					map[string]any{"Name": "/dev/sda", "State": "Success"},
+					map[string]any{"Name": "/dev/sdb", "State": "Success"},
+					map[string]any{"Name": "/dev/sdc", "State": "Success"},
+					map[string]any{"Name": "/dev/mmc0", "State": "Success"},
+				},
+			}, nil
+		case "devStorage.factory.instance":
+			id := nextObj.Add(1) + 900
+			activeHandles.Store(id, anyString(params["name"]))
+			created.Add(1)
+			return id, nil, nil
+		case "devStorage.getSmartValue":
+			dev := anyString(params["name"])
+			if vals, ok := smartValues[dev]; ok {
+				return true, map[string]any{"values": vals}, nil
+			}
+			return false, nil, "no smart"
+		case "devStorage.getDeviceInfo":
+			return true, map[string]any{
+				"device": map[string]any{
+					"BUS":        "MMC",
+					"FileSystem": "FAT32",
+					"Module":     "SD64G",
+					"SerialNo":   "SD-SN-99",
+					"Total":      float64(62898307072),
+					"Remain":     float64(12000000000),
+				},
+			}, nil
+		case "devStorage.destroy":
+			if _, ok := activeHandles.LoadAndDelete(object); ok {
+				destroyed.Add(1)
+			}
+			return true, nil, nil
+		}
+		return false, nil, "unknown"
+	})
+
+	cl, err := Dial(srv.addr, "live", testFixtureCred, 3*time.Second)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer cl.Close()
+
+	disks, err := cl.GetHDDHealth(context.Background())
+	if err != nil {
+		t.Fatalf("GetHDDHealth: %v", err)
+	}
+	if len(disks) != 4 {
+		t.Fatalf("expected 4 disks, got %d", len(disks))
+	}
+	if disks[0].Model != "WDCWD63PURU64C4FY0" || disks[0].TemperatureC != 43 || disks[0].PowerOnHours != 13153 || disks[0].HealthStatus != HDDHealthHealthy {
+		t.Fatalf("unexpected /dev/sda: %+v", disks[0])
+	}
+	if disks[1].Model != "WDCWD10EALX009BA0" || disks[1].SerialNo != "WDWCATR9577427" || disks[1].TemperatureC != 62 || disks[1].PowerOnHours != 11857 || disks[1].ReadErrorRate != 6 || disks[1].HealthStatus != HDDHealthCritical {
+		t.Fatalf("unexpected /dev/sdb (62C critical): %+v", disks[1])
+	}
+	if disks[2].TemperatureC != 55 || disks[2].PowerOnHours != 25928 || disks[2].CRCErrors != 1 || disks[2].HealthStatus != HDDHealthWarning {
+		t.Fatalf("unexpected /dev/sdc (55C warning): %+v", disks[2])
+	}
+	if disks[3].Name != "/dev/mmc0" || disks[3].Model != "SD64G" || disks[3].SerialNo != "SD-SN-99" || disks[3].FileSystem != "FAT32" {
+		t.Fatalf("unexpected /dev/mmc0 device info: %+v", disks[3])
+	}
 	if created.Load() != 4 || destroyed.Load() != 4 {
 		t.Fatalf("devStorage factory leak: created=%d destroyed=%d", created.Load(), destroyed.Load())
 	}

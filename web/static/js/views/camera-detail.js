@@ -137,16 +137,17 @@ function toggleFullscreen() {
 
 // applyCapabilities disables tabs the vendor can't serve — and says why.
 function applyCapabilities(cam) {
-  const isFull = cam.vendor === 'dahua' || cam.vendor === 'raysharp';
+  const isDahua = cam.vendor === 'dahua';
+  const isFull = isDahua || cam.vendor === 'raysharp';
   const isHik = cam.vendor === 'hikvision';
   const supportsPicture = isFull || isHik;
   const supportsPTZ = isFull || cam.vendor === 'xiongmai' || isHik;
   const supportsAudio = isFull || isHik;
-  const supportsAI = cam.vendor === 'raysharp' || isHik;
+  const supportsAI = cam.vendor === 'raysharp' || isHik || isDahua;
   const supportsMaint = isFull || cam.vendor === 'xiongmai' || isHik;
-  const picAudioOnly = `Chỉ Dahua/KBVision, Hikvision/EZVIZ và Raysharp hỗ trợ — camera này là ${cam.vendor}.`;
-  const ptzMaintOnly = `Chỉ Dahua/KBVision, Hikvision/EZVIZ (cổng 8000), Raysharp và Xiongmai hỗ trợ — camera này là ${cam.vendor}.`;
-  const aiOnly = `Chỉ Raysharp AI và Hikvision/EZVIZ (Chuyển động & Cảnh báo) hỗ trợ — camera này là ${cam.vendor}.`;
+  const picAudioOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ và Raysharp hỗ trợ — camera này là ${cam.vendor}.`;
+  const ptzMaintOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ (cổng 8000), Raysharp và Xiongmai hỗ trợ — camera này là ${cam.vendor}.`;
+  const aiOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ (Chuyển động & Cảnh báo) và Raysharp AI hỗ trợ — camera này là ${cam.vendor}.`;
   const caps = {
     picture: [supportsPicture, picAudioOnly],
     ptz: [supportsPTZ, ptzMaintOnly],
@@ -165,7 +166,9 @@ function applyCapabilities(cam) {
   });
   const aiBtn = $('ce-tab-btn-ai');
   if (aiBtn) {
-    aiBtn.textContent = isHik ? '🔔 Chuyển động & Cảnh báo' : '🧠 AI & Sự kiện';
+    if (isHik) aiBtn.textContent = '🔔 Chuyển động & Cảnh báo';
+    else if (isDahua) aiBtn.textContent = '🔔 Chuyển động & SMD';
+    else aiBtn.textContent = '🧠 AI & Sự kiện';
   }
   const start = $('cd-live-start');
   const liveOk = supportsLive(cam.vendor);

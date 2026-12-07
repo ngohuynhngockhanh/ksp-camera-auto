@@ -773,10 +773,10 @@ func (c *Client) ExportConfigBackup(ctx context.Context) (ConfigBackupMetadata, 
 	if !resp.ok() {
 		return ConfigBackupMetadata{}, nvrsysWrapRPCErr("configManager.exportPackConfig", resp)
 	}
-	return nvrsysBuildBackupMetadata(resp.Params, time.Now().UTC()), nil
+	return nvrsysBuildBackupMetadata(resp.Params, resp.Binary, time.Now().UTC()), nil
 }
 
-func nvrsysBuildBackupMetadata(raw json.RawMessage, now time.Time) ConfigBackupMetadata {
+func nvrsysBuildBackupMetadata(raw json.RawMessage, binaryAttachment []byte, now time.Time) ConfigBackupMetadata {
 	meta := ConfigBackupMetadata{
 		Format:     "pack",
 		ExportedAt: now,
@@ -785,27 +785,39 @@ func nvrsysBuildBackupMetadata(raw json.RawMessage, now time.Time) ConfigBackupM
 	if len(raw) > 0 && json.Unmarshal(raw, &root) == nil && root != nil {
 		meta.FileName = nvrsysFirstStr(root, "fileName", "FileName", "file", "File", "path", "Path")
 
-		// Look for an inline packed config blob.
-		for _, k := range []string{"data", "Data", "config", "Config", "pack", "Pack", "content", "Content"} {
-			v, exists := root[k]
-			if !exists || v == nil {
-				continue
-			}
-			switch val := v.(type) {
-			case string:
-				meta.OpaquePayload = []byte(val)
-				meta.Format = "pack"
-			default:
-				if encoded, err := json.Marshal(val); err == nil {
-					meta.OpaquePayload = encoded
-					meta.Format = "json"
+		// Prefer the DVRIP \xf6 binary attachment (header[20:24]) when present,
+		// as real Dahua/KBVision NVRs stream the opaque packed config blob after
+		// the {"params":{"length":N},"result":true} JSON envelope.
+		if len(binaryAttachment) > 0 {
+			cp := make([]byte, len(binaryAttachment))
+			copy(cp, binaryAttachment)
+			meta.OpaquePayload = cp
+			meta.Format = "pack"
+		}
+
+		// Look for an inline packed config blob if no binary attachment was sent.
+		if len(meta.OpaquePayload) == 0 {
+			for _, k := range []string{"data", "Data", "config", "Config", "pack", "Pack", "content", "Content"} {
+				v, exists := root[k]
+				if !exists || v == nil {
+					continue
 				}
-				if obj, ok := val.(map[string]any); ok {
-					meta.Sections = nvrsysSortedKeys(obj)
+				switch val := v.(type) {
+				case string:
+					meta.OpaquePayload = []byte(val)
+					meta.Format = "pack"
+				default:
+					if encoded, err := json.Marshal(val); err == nil {
+						meta.OpaquePayload = encoded
+						meta.Format = "json"
+					}
+					if obj, ok := val.(map[string]any); ok {
+						meta.Sections = nvrsysSortedKeys(obj)
+					}
 				}
-			}
-			if len(meta.OpaquePayload) > 0 {
-				break
+				if len(meta.OpaquePayload) > 0 {
+					break
+				}
 			}
 		}
 
@@ -813,12 +825,17 @@ func nvrsysBuildBackupMetadata(raw json.RawMessage, now time.Time) ConfigBackupM
 			meta.Format = "file"
 		}
 		if len(meta.Sections) == 0 && meta.Format != "file" {
-			// If the inline blob itself parses as a JSON object, expose only top-level section names.
+			// If the opaque blob itself parses as a JSON object, expose only top-level section names.
 			var inner map[string]any
 			if len(meta.OpaquePayload) > 0 && json.Unmarshal(meta.OpaquePayload, &inner) == nil && len(inner) > 0 {
 				meta.Sections = nvrsysSortedKeys(inner)
 			}
 		}
+	} else if len(binaryAttachment) > 0 {
+		cp := make([]byte, len(binaryAttachment))
+		copy(cp, binaryAttachment)
+		meta.OpaquePayload = cp
+		meta.Format = "pack"
 	}
 
 	if len(meta.OpaquePayload) == 0 && len(raw) > 0 {

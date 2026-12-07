@@ -18,6 +18,7 @@ func (s *Server) registerIVMSDRoutes(mux *http.ServeMux) {
 	}
 	mux.Handle("/api/exceptions", api(s.handleExceptions))
 	mux.Handle("/api/ezviz-cloud", api(s.handleEzvizCloud))
+	mux.Handle("/api/cloud-p2p", api(s.handleEzvizCloud))
 	mux.Handle("/api/network-advanced", api(s.handleNetworkAdvanced))
 	mux.Handle("/api/security", api(s.handleSecurity))
 	mux.Handle("/api/capabilities", api(s.handleCapabilities))

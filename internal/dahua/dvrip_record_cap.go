@@ -886,7 +886,7 @@ func parseStorageDeviceManagerInfos(raw json.RawMessage) ([]rawStorageAllEntry, 
 			return nil, err
 		}
 		foundSlice := false
-		for _, key := range []string{"infos", "info", "list", "devices", "deviceInfos", "Infos", "Info"} {
+		for _, key := range []string{"device", "Device", "infos", "info", "list", "devices", "deviceInfos", "Infos", "Info"} {
 			if arr, ok := root[key].([]any); ok {
 				foundSlice = true
 				for _, v := range arr {
@@ -895,6 +895,12 @@ func parseStorageDeviceManagerInfos(raw json.RawMessage) ([]rawStorageAllEntry, 
 						itemNames = append(itemNames, "")
 					}
 				}
+				break
+			}
+			if obj, ok := root[key].(map[string]any); ok {
+				foundSlice = true
+				items = append(items, obj)
+				itemNames = append(itemNames, "")
 				break
 			}
 		}
@@ -1143,7 +1149,7 @@ func parseSmartValueParams(raw json.RawMessage) ([]SMARTAttribute, error) {
 				}
 			}
 		case map[string]any:
-			for _, k := range []string{"list", "List", "smartInfo", "smartInfos", "smart", "attrs", "attributes", "items", "info"} {
+			for _, k := range []string{"values", "Values", "list", "List", "smartInfo", "smartInfos", "smart", "attrs", "attributes", "items", "info"} {
 				if sub, ok := x[k]; ok {
 					extract(sub)
 					if len(attrObjs) > 0 {
@@ -1276,7 +1282,11 @@ func (c *Client) fetchDevStorageDeviceInfo(devName string) (map[string]any, erro
 		if err := json.Unmarshal(resp.Params, &m); err != nil {
 			return err
 		}
-		if sub, ok := m["info"].(map[string]any); ok {
+		if sub, ok := m["device"].(map[string]any); ok {
+			out = sub
+		} else if sub, ok := m["Device"].(map[string]any); ok {
+			out = sub
+		} else if sub, ok := m["info"].(map[string]any); ok {
 			out = sub
 		} else if sub, ok := m["deviceInfo"].(map[string]any); ok {
 			out = sub
@@ -1297,6 +1307,12 @@ func applyDevStorageDeviceInfo(info *HDDHealthInfo, meta map[string]any) {
 	}
 	if model := firstNonEmptyString(meta, "Module", "Model", "ProductName"); model != "" && info.Model == "" {
 		info.Model = model
+	}
+	if fw := firstNonEmptyString(meta, "Firmware", "FWVersion", "FirmwareVersion"); fw != "" && info.Firmware == "" {
+		info.Firmware = fw
+	}
+	if sn := firstNonEmptyString(meta, "SerialNo", "SN", "SerialNumber"); sn != "" && info.SerialNo == "" {
+		info.SerialNo = sn
 	}
 	if total := firstPositiveInt64(meta, "Total", "TotalBytes", "Capacity"); total > 0 && info.CapacityBytes == 0 {
 		info.CapacityBytes = total
@@ -1327,7 +1343,7 @@ func classifyHDDHealth(info *HDDHealthInfo, hasPartitionErr, isNeedFormat bool) 
 		elevate(HDDHealthWarning, "disk_needs_format")
 	}
 
-	if info.TemperatureC >= 65 {
+	if info.TemperatureC >= 60 {
 		elevate(HDDHealthCritical, fmt.Sprintf("critical_temperature:%dC", info.TemperatureC))
 	} else if info.TemperatureC >= 55 {
 		elevate(HDDHealthWarning, fmt.Sprintf("high_temperature:%dC", info.TemperatureC))

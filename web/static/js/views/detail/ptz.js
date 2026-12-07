@@ -1,13 +1,15 @@
 /**
  * Camera Detail — PTZ tab (#ce-panel-ptz):
  * Press-and-hold [data-ptz] buttons with safe pointer capture, vendor-aware
- * speed slider clamp (1–7 for Hikvision/EZVIZ, 1–8 for others), Arrow/WASD
- * keyboard shortcuts (ignoring inputs & open dialogs), guaranteed stop on tab
- * leave / hashchange, and PTZ Presets (1–32: GotoPreset / SetPreset / ClearPreset).
+ * speed slider clamp (1–7 for Hikvision/EZVIZ, 1–8 for Dahua/KBVision/Imou & others),
+ * Arrow/WASD keyboard shortcuts (ignoring inputs & open dialogs), guaranteed stop on
+ * tab leave / hashchange, dynamic PTZ Presets (1–32 for Hikvision, 1–300 for Dahua
+ * with GET /api/ptz/presets + /api/capabilities refinement), and Imou PTZ Extras
+ * (SmartTrack & LensMask via GET/POST /api/ptz/imou-extras).
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
-import { setBusy } from '../../core/dom.js';
+import { escapeHtml, setBusy } from '../../core/dom.js';
 import { showToast } from '../../components/toast.js';
 
 const $ = id => document.getElementById(id);
@@ -19,7 +21,6 @@ const KEY_MAP = {
 };
 
 const QUICK_PRESET_COUNT = 8;
-const MAX_PRESETS = 32;
 
 const PRESET_ACTION_LABELS = {
   GotoPreset: 'Đã gọi điểm đặt sẵn',
@@ -30,14 +31,30 @@ const PRESET_ACTION_LABELS = {
 let ctx = null;
 let activeCode = null;
 let selectedPreset = 1;
+let currentMaxSpeed = 8;
+let currentMaxPresets = 32;
+let imouExtrasState = null;
+
+function vendorLower() {
+  return (ctx?.cam?.()?.vendor || '').toLowerCase();
+}
 
 function isHikvision() {
-  const v = (ctx?.cam?.()?.vendor || '').toLowerCase();
+  const v = vendorLower();
   return v === 'hikvision' || v === 'ezviz';
 }
 
-function maxSpeedForVendor() {
+function isDahua() {
+  const v = vendorLower();
+  return v === 'dahua' || v === 'kbvision' || v === 'imou';
+}
+
+function defaultMaxSpeed() {
   return isHikvision() ? 7 : 8;
+}
+
+function defaultMaxPresets() {
+  return isDahua() ? 300 : 32;
 }
 
 function clampInt(v, min, max, fallback = min) {
@@ -53,11 +70,18 @@ function setMsg(text, cls) {
   el.className = 'msg' + (cls ? ' ' + cls : '');
 }
 
+function setImouMsg(text, cls) {
+  const el = $('ptz-imou-msg');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'msg' + (cls ? ' ' + cls : '');
+}
+
 function syncSpeedBounds() {
   const speed = $('ce-ptz-speed');
   const speedOut = $('ce-ptz-speed-out');
   if (!speed) return;
-  const max = maxSpeedForVendor();
+  const max = currentMaxSpeed;
   speed.max = String(max);
   const clamped = clampInt(speed.value, 1, max, Math.min(5, max));
   if (String(clamped) !== speed.value) speed.value = String(clamped);
@@ -66,13 +90,28 @@ function syncSpeedBounds() {
   if (label) label.textContent = `Tốc độ (1–${max})`;
 }
 
+function syncPresetBounds() {
+  const max = currentMaxPresets;
+  const badge = $('ce-ptz-presets-badge');
+  if (badge) badge.textContent = `1–${max}`;
+  const label = $('ce-ptz-preset-num-label');
+  if (label) label.textContent = `Số điểm (1–${max})`;
+  const input = $('ce-ptz-preset-num');
+  if (input) input.max = String(max);
+  const hint = $('ce-ptz-presets-hint');
+  if (hint) {
+    hint.innerHTML = `Chọn điểm 1–${max} rồi bấm <b>Gọi</b>, <b>Lưu vị trí</b> hoặc <b>Xóa</b> (nhấp đúp nút 1–${QUICK_PRESET_COUNT} để gọi nhanh).`;
+  }
+  syncPresetSelection(selectedPreset);
+}
+
 function syncPresetSelection(num) {
-  selectedPreset = clampInt(num, 1, MAX_PRESETS, 1);
+  selectedPreset = clampInt(num, 1, currentMaxPresets, 1);
   const input = $('ce-ptz-preset-num');
   if (input) input.value = String(selectedPreset);
   const container = $('ce-ptz-presets');
   if (!container) return;
-  container.querySelectorAll('.ptz-preset-btn[data-ptz-preset]').forEach(btn => {
+  container.querySelectorAll('[data-ptz-preset]').forEach(btn => {
     const n = parseInt(btn.dataset.ptzPreset, 10);
     const active = n === selectedPreset;
     btn.classList.toggle('is-active', active);
@@ -80,12 +119,54 @@ function syncPresetSelection(num) {
   });
 }
 
+function renderSavedPresets(list) {
+  const host = $('ce-ptz-saved-presets');
+  if (!host) return;
+  const presets = Array.isArray(list)
+    ? list.filter(p => p && Number(p.index) >= 1 && Number(p.index) <= currentMaxPresets)
+    : [];
+  if (!presets.length) {
+    host.innerHTML = '';
+    host.hidden = true;
+    return;
+  }
+  host.hidden = false;
+  host.innerHTML = `
+    <div class="muted" style="font-size:0.75rem;margin-bottom:5px">Điểm đặt sẵn đã lưu trên thiết bị (${presets.length}):</div>
+    <div class="chip-list">
+      ${presets.map(p => {
+        const idx = clampInt(p.index, 1, currentMaxPresets, 1);
+        const name = p.name ? ` · ${escapeHtml(p.name)}` : '';
+        const active = idx === selectedPreset;
+        return `<button type="button" class="chip chip-btn${active ? ' is-active' : ''}" data-ptz-preset="${idx}" data-testid="ptz-saved-preset-${idx}" aria-pressed="${active ? 'true' : 'false'}" title="Chọn điểm #${idx} (nhấp đúp để gọi ngay)">#${idx}${name}</button>`;
+      }).join('')}
+    </div>
+  `;
+}
+
+async function refreshSavedPresets(tile) {
+  if (!tile || (!isHikvision() && !isDahua())) return;
+  try {
+    const res = await api.get('api/ptz/presets', {
+      id: tile.camId,
+      channel: tile.channel,
+      timeoutSeconds: store.timeoutSec(),
+    });
+    if (!ctx || ctx.tile !== tile) return;
+    const list = Array.isArray(res) ? res : (Array.isArray(res?.presets) ? res.presets : []);
+    renderSavedPresets(list);
+  } catch (_) {
+    if (!ctx || ctx.tile !== tile) return;
+    renderSavedPresets([]);
+  }
+}
+
 async function runPresetAction(code, btn) {
   const tile = ctx && ctx.tile;
   if (!tile) return;
   stop();
   const input = $('ce-ptz-preset-num');
-  const presetNum = clampInt(input?.value ?? selectedPreset, 1, MAX_PRESETS, 1);
+  const presetNum = clampInt(input?.value ?? selectedPreset, 1, currentMaxPresets, 1);
   syncPresetSelection(presetNum);
 
   if (btn) setBusy(btn, true, 'Đang gửi...');
@@ -106,6 +187,8 @@ async function runPresetAction(code, btn) {
     showToast(text, 'ok');
     if (code === 'GotoPreset') {
       ctx.refreshPreview?.();
+    } else if (code === 'SetPreset' || code === 'ClearPreset') {
+      refreshSavedPresets(tile);
     }
   } catch (e) {
     if (!ctx || ctx.tile !== tile) return;
@@ -133,7 +216,7 @@ function ensurePresetsUi() {
   section.innerHTML = `
     <header class="pf-group-head">
       <h4 class="pf-group-title">Điểm đặt sẵn (PTZ Presets)</h4>
-      <span class="pf-group-badge">1–${MAX_PRESETS}</span>
+      <span class="pf-group-badge" id="ce-ptz-presets-badge" data-testid="ptz-presets-range">1–${currentMaxPresets}</span>
     </header>
     <div class="pf-group-body">
       <div class="pf-row pf-row-wide">
@@ -141,22 +224,28 @@ function ensurePresetsUi() {
           ${quickButtons}
         </div>
       </div>
+      <div class="pf-row pf-row-wide" id="ce-ptz-saved-presets" data-testid="ptz-saved-presets" hidden></div>
       <div class="pf-row pf-row-wide">
         <div class="row" style="align-items:flex-end;gap:8px;flex-wrap:wrap">
-          <div class="field field-sm" style="margin-bottom:0;max-width:130px">
-            <label for="ce-ptz-preset-num">Số điểm (1–${MAX_PRESETS})</label>
-            <input type="number" id="ce-ptz-preset-num" data-testid="ptz-preset-num" min="1" max="${MAX_PRESETS}" step="1" value="${selectedPreset}">
+          <div class="field field-sm" style="margin-bottom:0;max-width:140px">
+            <label for="ce-ptz-preset-num" id="ce-ptz-preset-num-label">Số điểm (1–${currentMaxPresets})</label>
+            <input type="number" id="ce-ptz-preset-num" data-testid="ptz-preset-num" min="1" max="${currentMaxPresets}" step="1" value="${selectedPreset}">
           </div>
           <button type="button" class="btn btn-primary btn-sm" data-ptz-preset-action="GotoPreset" data-testid="ptz-preset-goto">Gọi (GotoPreset)</button>
           <button type="button" class="btn btn-secondary btn-sm" data-ptz-preset-action="SetPreset" data-testid="ptz-preset-set">Lưu vị trí (SetPreset)</button>
           <button type="button" class="btn btn-ghost btn-sm" data-ptz-preset-action="ClearPreset" data-testid="ptz-preset-clear">Xóa (ClearPreset)</button>
         </div>
-        <p class="muted" style="margin-top:6px;font-size:0.78rem">Chọn điểm 1–${MAX_PRESETS} rồi bấm <b>Gọi</b>, <b>Lưu vị trí</b> hoặc <b>Xóa</b> (nhấp đúp nút 1–${QUICK_PRESET_COUNT} để gọi nhanh).</p>
+        <p class="muted" id="ce-ptz-presets-hint" style="margin-top:6px;font-size:0.78rem">Chọn điểm 1–${currentMaxPresets} rồi bấm <b>Gọi</b>, <b>Lưu vị trí</b> hoặc <b>Xóa</b> (nhấp đúp nút 1–${QUICK_PRESET_COUNT} để gọi nhanh).</p>
       </div>
     </div>
   `;
 
   panel.appendChild(section);
+
+  const imouHost = document.createElement('div');
+  imouHost.id = 'ce-ptz-imou-extras';
+  imouHost.className = 'section-gap';
+  panel.appendChild(imouHost);
 
   section.addEventListener('click', ev => {
     const numBtn = ev.target.closest('[data-ptz-preset]');
@@ -179,9 +268,9 @@ function ensurePresetsUi() {
 
   $('ce-ptz-preset-num')?.addEventListener('input', ev => {
     const raw = parseInt(ev.currentTarget.value, 10);
-    if (Number.isFinite(raw) && raw >= 1 && raw <= MAX_PRESETS) {
+    if (Number.isFinite(raw) && raw >= 1 && raw <= currentMaxPresets) {
       selectedPreset = raw;
-      section.querySelectorAll('.ptz-preset-btn[data-ptz-preset]').forEach(btn => {
+      section.querySelectorAll('[data-ptz-preset]').forEach(btn => {
         const n = parseInt(btn.dataset.ptzPreset, 10);
         const active = n === selectedPreset;
         btn.classList.toggle('is-active', active);
@@ -195,10 +284,104 @@ function ensurePresetsUi() {
   });
 }
 
+function renderImouExtras(tile, data) {
+  const host = $('ce-ptz-imou-extras');
+  if (!host) return;
+  const supTrack = !!(data && (data.supportedSmartTrack ?? data.smartTrackSupported));
+  const supLens = !!(data && (data.supportedLensMask ?? data.lensMaskSupported));
+  if (!supTrack && !supLens) {
+    imouExtrasState = null;
+    host.innerHTML = '';
+    return;
+  }
+
+  imouExtrasState = {
+    supportedSmartTrack: supTrack,
+    supportedLensMask: supLens,
+    smartTrack: !!data.smartTrack,
+    lensMask: !!data.lensMask,
+  };
+
+  const trackRow = supTrack
+    ? `<div class="pf-row">
+        <label class="pf-toggle-row" for="ptz-imou-smarttrack">
+          <input type="checkbox" id="ptz-imou-smarttrack" data-testid="ptz-imou-smarttrack" ${imouExtrasState.smartTrack ? 'checked' : ''}>
+          <span class="pf-toggle-label">🎯 Theo dõi thông minh (SmartTrack)</span>
+        </label>
+      </div>`
+    : '';
+
+  const lensRow = supLens
+    ? `<div class="pf-row">
+        <label class="pf-toggle-row" for="ptz-imou-lensmask">
+          <input type="checkbox" id="ptz-imou-lensmask" data-testid="ptz-imou-lensmask" ${imouExtrasState.lensMask ? 'checked' : ''}>
+          <span class="pf-toggle-label">🙈 Che ống kính riêng tư (LensMask)</span>
+        </label>
+      </div>`
+    : '';
+
+  host.innerHTML = `
+    <section class="pf-group" data-testid="ptz-imou-extras">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Tính năng mở rộng Imou PTZ</h4>
+        <span class="pf-group-badge">Imou Smart</span>
+      </header>
+      <div class="pf-group-body">
+        ${trackRow}
+        ${lensRow}
+        <p class="muted pf-row pf-row-wide" style="font-size:0.78rem">SmartTrack tự động xoay camera bám theo đối tượng chuyển động; LensMask gập ống kính vào chế độ riêng tư.</p>
+      </div>
+      <div class="ivms-card-foot">
+        <button type="button" class="btn btn-primary btn-sm" id="ptz-imou-save" data-testid="detail-save-imou-extras">Lưu Imou PTZ</button>
+        <span class="msg" id="ptz-imou-msg" style="margin:0"></span>
+      </div>
+    </section>
+  `;
+
+  $('ptz-imou-save')?.addEventListener('click', () => onSaveImouExtras(tile));
+}
+
+async function onSaveImouExtras(tile) {
+  if (!ctx || ctx.tile !== tile || !imouExtrasState) return;
+  const btn = $('ptz-imou-save');
+  const payload = {
+    id: tile.camId,
+    channel: tile.channel,
+    timeoutSeconds: store.timeoutSec(),
+  };
+  if (imouExtrasState.supportedSmartTrack) {
+    payload.smartTrack = !!$('ptz-imou-smarttrack')?.checked;
+  }
+  if (imouExtrasState.supportedLensMask) {
+    payload.lensMask = !!$('ptz-imou-lensmask')?.checked;
+  }
+  setBusy(btn, true, 'Đang lưu...');
+  setImouMsg('');
+  try {
+    const res = await api.post('api/ptz/imou-extras', payload);
+    if (!ctx || ctx.tile !== tile) return;
+    const next = (res && (res.imouExtras || res.extras || res)) || {};
+    renderImouExtras(tile, {
+      supportedSmartTrack: next.supportedSmartTrack ?? next.smartTrackSupported ?? imouExtrasState.supportedSmartTrack,
+      supportedLensMask: next.supportedLensMask ?? next.lensMaskSupported ?? imouExtrasState.supportedLensMask,
+      smartTrack: next.smartTrack !== undefined ? !!next.smartTrack : !!payload.smartTrack,
+      lensMask: next.lensMask !== undefined ? !!next.lensMask : !!payload.lensMask,
+    });
+    setImouMsg('Đã lưu cấu hình Imou PTZ.', 'ok');
+    showToast('Đã lưu cấu hình Imou PTZ.', 'ok');
+  } catch (e) {
+    if (!ctx || ctx.tile !== tile) return;
+    setImouMsg('Lỗi lưu Imou PTZ: ' + e.message, 'err');
+    showToast('Lỗi lưu Imou PTZ: ' + e.message, 'err');
+  } finally {
+    if (btn && btn.isConnected) setBusy(btn, false);
+  }
+}
+
 async function sendPtz(code, start) {
   const tile = ctx && ctx.tile;
   if (!tile) return;
-  const maxSpd = maxSpeedForVendor();
+  const maxSpd = currentMaxSpeed;
   const speed = clampInt($('ce-ptz-speed')?.value, 1, maxSpd, Math.min(5, maxSpd));
   try {
     await api.post('api/ptz', {
@@ -228,18 +411,72 @@ export function stop() {
   sendPtz(code, false);
 }
 
-export function load() {
+export async function load(tileArg) {
+  const tile = tileArg || (ctx && ctx.tile);
+  currentMaxSpeed = defaultMaxSpeed();
+  currentMaxPresets = defaultMaxPresets();
+  imouExtrasState = null;
+
   ensurePresetsUi();
   syncSpeedBounds();
-  syncPresetSelection(selectedPreset);
+  syncPresetBounds();
+  renderSavedPresets([]);
+  if ($('ce-ptz-imou-extras')) $('ce-ptz-imou-extras').innerHTML = '';
   setMsg('');
+
+  if (!tile || (!isHikvision() && !isDahua())) return;
+
+  const params = {
+    id: tile.camId,
+    channel: tile.channel,
+    timeoutSeconds: store.timeoutSec(),
+  };
+
+  const reqs = [
+    api.get('api/capabilities', { id: tile.camId, timeoutSeconds: store.timeoutSec() }),
+    api.get('api/ptz/presets', params),
+  ];
+  if (isDahua()) {
+    reqs.push(api.get('api/ptz/imou-extras', params));
+  }
+
+  const [capRes, presetsRes, imouRes] = await Promise.allSettled(reqs);
+  if (!ctx || ctx.tile !== tile) return;
+
+  if (capRes.status === 'fulfilled' && capRes.value && typeof capRes.value === 'object') {
+    const cap = capRes.value;
+    if (Number(cap.maxPTZSpeed) >= 1 && Number(cap.maxPTZSpeed) <= 16) {
+      currentMaxSpeed = Number(cap.maxPTZSpeed);
+      syncSpeedBounds();
+    }
+    if (Number(cap.maxPresets) >= 1 && Number(cap.maxPresets) <= 300) {
+      currentMaxPresets = Number(cap.maxPresets);
+      syncPresetBounds();
+    }
+  }
+
+  if (presetsRes.status === 'fulfilled' && presetsRes.value) {
+    const list = Array.isArray(presetsRes.value)
+      ? presetsRes.value
+      : (Array.isArray(presetsRes.value.presets) ? presetsRes.value.presets : []);
+    renderSavedPresets(list);
+  }
+
+  if (imouRes && imouRes.status === 'fulfilled' && imouRes.value && typeof imouRes.value === 'object') {
+    renderImouExtras(tile, imouRes.value);
+  }
 }
 
 export function reset() {
   stop();
   selectedPreset = 1;
-  syncPresetSelection(1);
+  currentMaxSpeed = defaultMaxSpeed();
+  currentMaxPresets = defaultMaxPresets();
+  imouExtrasState = null;
   syncSpeedBounds();
+  syncPresetBounds();
+  renderSavedPresets([]);
+  if ($('ce-ptz-imou-extras')) $('ce-ptz-imou-extras').innerHTML = '';
   setMsg('');
 }
 
@@ -274,6 +511,7 @@ export function init(detailCtx) {
         if (!panel.hidden) {
           ensurePresetsUi();
           syncSpeedBounds();
+          syncPresetBounds();
         }
       });
       obs.observe(panel, { attributes: true, attributeFilter: ['hidden'] });

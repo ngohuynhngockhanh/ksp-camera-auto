@@ -2106,9 +2106,13 @@ func (s *Server) handlePTZ(w http.ResponseWriter, r *http.Request) {
 		start = *req.Start
 	}
 	if isPTZPresetCode(req.Code) {
+		maxPreset := 32
+		if dev, found := s.inv.Get(req.ID); found && dev.Vendor == config.VendorDahua {
+			maxPreset = 300
+		}
 		if req.Preset > 0 {
-			if req.Preset > 32 {
-				writeErr(w, http.StatusBadRequest, "preset must be between 1 and 32")
+			if req.Preset > maxPreset {
+				writeErr(w, http.StatusBadRequest, fmt.Sprintf("preset must be between 1 and %d", maxPreset))
 				return
 			}
 			speed = req.Preset

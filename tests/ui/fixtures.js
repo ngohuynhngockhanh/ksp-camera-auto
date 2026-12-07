@@ -55,6 +55,143 @@ const DEFAULTS = {
   },
   '/api/channel-name': { ok: true },
   '/api/osd': { ok: true, appliedLines: 2 },
+  // Legacy OSD tests expect .ce-osd-line by default; Full OSD specs override /api/osd-config.
+  '/api/osd-config': { supported: false },
+  '/api/privacy-mask': { supported: false, enabled: false, maxZones: 4, canvasW: 704, canvasH: 576, zones: [] },
+  '/api/capabilities': (route, url) => {
+    const id = url.searchParams.get('id');
+    const dev = CAMERAS.find(c => c.id === id);
+    const isHik = dev && (dev.vendor === 'hikvision' || dev.vendor === 'ezviz');
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        vendor: isHik ? 'hikvision' : 'dahua',
+        resolutions: ['1920x1080', '704x576'],
+        videoCodecs: ['H.265', 'H.264'],
+        audioCodecs: ['AAC', 'G.711A'],
+        voiceTalkCodecs: ['G.711A'],
+        hasWDR: true,
+        hasHLC: true,
+        hasSmartIR: true,
+        hasPrivacyMask: true,
+        hasLogoOverlay: false,
+        showStringNumber: 4,
+        ptzSupported: true,
+        maxPresets: isHik ? 32 : 300,
+        maxPTZSpeed: isHik ? 7 : 8,
+        eventTypes: ['VideoMotion'],
+        quotaRatioSupported: false,
+        supportsSMART: !isHik,
+      }),
+    });
+  },
+  '/api/audio': {
+    vendor: 'dahua',
+    mainAudioEnabled: true,
+    mainAudioCodec: 'AAC',
+    subAudioEnabled: false,
+    subAudioCodec: 'G.711A',
+    micInputType: 0,
+    inputType: 'Mic',
+    micVolume: 60,
+    noiseFilter: true,
+    noiseReduction: true,
+    speakerVolume: 60,
+    supportedAudioCodecs: ['AAC', 'G.711A', 'G.711U'],
+    audioDetectSupported: false,
+  },
+  '/api/deterrence': { supportedLight: false, supportedSpeaker: false, lightOn: false, speakerOn: false },
+  '/api/motion': {
+    enabled: true,
+    sensitivity: 3,
+    fullScreen: true,
+    grid: [],
+    cellCount: 396,
+    recordTrigger: true,
+    notifyCenter: false,
+    audibleWarning: false,
+    monitorWarning: false,
+    emailWarning: false,
+    schedule24x7: true,
+  },
+  '/api/smd': { enabled: false, sensitivity: 'Middle', human: false, vehicle: false, animal: false, supported: false },
+  '/api/exceptions': {
+    items: [
+      { key: 'diskFull', monitorWarning: false, audibleWarning: false, notifyCenter: false, email: false },
+      { key: 'diskError', monitorWarning: false, audibleWarning: false, notifyCenter: false, email: false },
+      { key: 'nicBroken', monitorWarning: false, audibleWarning: false, notifyCenter: false, email: false },
+      { key: 'ipConflict', monitorWarning: false, audibleWarning: false, notifyCenter: false, email: false },
+      { key: 'illAccess', monitorWarning: false, audibleWarning: false, notifyCenter: false, email: false },
+    ],
+  },
+  '/api/ezviz-cloud': { enabled: false, online: false, domain: 'devaccess.easy4ipcloud.com', enableTiming: false },
+  '/api/network-advanced': {
+    rtspPort: 554, httpPort: 80, dvripPort: 37777, sdkPort: 37777, mtu: 1500, upnpEnabled: false, upnpMappings: [],
+  },
+  '/api/security': {
+    deviceName: 'Cổng chính',
+    loginLockEnabled: true,
+    onvifEnabled: true,
+    cgiEnabled: false,
+    sshEnabled: false,
+    telnetEnabled: false,
+    accessFilterEnabled: false,
+    authorityLimited: false,
+  },
+  '/api/record-schedule': {
+    enabled: true, mode: 'continuous', audioRec: true, preRecord: 1, recordDelay: 2, recycleRecord: true,
+    quota: { supported: false, picRatio: 0, recRatio: 100 },
+  },
+  '/api/storage/property': { ok: true },
+  '/api/storage/smart': { id: 'cam-1', disks: [] },
+  '/api/system/telemetry': {
+    id: 'cam-1',
+    cpuUsagePercent: 18,
+    memoryTotalMB: 512,
+    memoryFreeMB: 256,
+    memoryUsedPercent: 50,
+    uptimeSeconds: 86400,
+    serialNumber: '8K01234PAZ56789',
+    deviceType: 'IPC-HDW',
+    firmwareVersion: 'V2.840.0000000.1.R',
+  },
+  '/api/ptz/presets': { id: 'cam-1', channel: 0, presets: [] },
+  '/api/ptz/imou-extras': { supportedSmartTrack: false, supportedLensMask: false, smartTrack: false, lensMask: false },
+  '/api/nvr/channels/live': (route, url) => {
+    const id = url.searchParams.get('id');
+    const dev = CAMERAS.find(c => c.id === id);
+    const channels = dev && dev.isNvr
+      ? [{
+        channel: 0, name: 'Kênh 1', ip: '192.168.1.10', port: 37777,
+        protocol: 'Private', vendor: 'Dahua', username: 'admin',
+        status: 'Connected', online: true, bitRateKbps: 2048,
+      }]
+      : [];
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: id || '', totalChannels: channels.length, activeChannels: channels.length, channels }),
+    });
+  },
+  '/api/nvr/channels/discover': { id: 'nvr-1', devices: [] },
+  '/api/nvr/channels/manage': { ok: true },
+  '/api/device-logs': { id: 'cam-1', total: 0, logs: [] },
+  '/api/users-sessions': {
+    id: 'cam-1',
+    authorityLimited: false,
+    users: [{ id: 1, name: 'admin', group: 'admin', memo: '', reserved: true }],
+    groups: [{ name: 'admin' }, { name: 'user' }],
+    sessions: [],
+  },
+  '/api/users-sessions/kick': { ok: true },
+  '/api/users-sessions/user': { ok: true },
+  '/api/config/backup': {
+    id: 'cam-1', format: 'pack', sizeBytes: 4096,
+    sha256: '0000000000000000000000000000000000000000000000000000000000000000',
+    sections: ['Network', 'Encode'],
+  },
+  '/api/config/restore-safe': { ok: true, preservedTables: ['Network', 'WLan', 'DVRIP', 'Web', 'RTSP', 'User'] },
   '/api/picture': {
     color: { Brightness: 50, Contrast: 50, Saturation: 50, Hue: 50, Gamma: 50 },
     options: { Flip: false, Mirror: false, Rotate90: 0, BacklightMode: 'Off' },

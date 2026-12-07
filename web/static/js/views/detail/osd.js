@@ -1,11 +1,13 @@
 /**
  * Camera Detail — Tên & OSD tab (#ce-panel-osd):
- * - Dahua / KBVision / Raysharp / others: Preserves existing GET api/channel-info
- *   + POST api/channel-name + POST api/osd flow 100%.
  * - Hikvision / EZVIZ (Port 8000): Full OSD (Channel Name + coords, Date/Time
  *   format/12h/weekday/coords, EZVIZ Logo Watermark toggle when supported) via
- *   GET/POST api/osd-config, plus 4-Zone Privacy Mask (704×576) via
- *   GET/POST api/privacy-mask, with graceful fallback on older devices.
+ *   GET/POST api/osd-config, plus 4-Zone Privacy Mask via GET/POST api/privacy-mask.
+ * - Dahua / KBVision / Imou (DVRIP :37777): Full OSD Position/Format + Digital
+ *   Watermark (watermarkEnabled, watermarkText) via GET/POST api/osd-config +
+ *   4-Zone Privacy Mask via GET/POST api/privacy-mask, with graceful fallback to
+ *   legacy GET api/channel-info + POST api/channel-name + POST api/osd.
+ * - Raysharp / others: Preserves existing channel-info / channel-name / osd flow.
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
@@ -34,13 +36,28 @@ const OSD_ATTRIB_OPTIONS = [
 ];
 
 let ctx = null;
-let hikOsdMode = false;
-let hikOsdState = null;
+let fullOsdMode = false;
+let fullOsdState = null;
+let osdCoordMaxX = 704;
+let osdCoordMaxY = 576;
 let privacyState = null;
 
+function vendorLower() {
+  return (ctx?.cam?.()?.vendor || '').toLowerCase();
+}
+
 function isHikvision() {
-  const v = (ctx?.cam?.()?.vendor || '').toLowerCase();
+  const v = vendorLower();
   return v === 'hikvision' || v === 'ezviz';
+}
+
+function isDahua() {
+  const v = vendorLower();
+  return v === 'dahua' || v === 'kbvision' || v === 'imou';
+}
+
+function supportsFullOsd() {
+  return isHikvision() || isDahua();
 }
 
 function clampInt(v, min, max, fallback = min) {
@@ -90,28 +107,44 @@ function buildSelectOpts(list, current) {
     .join('');
 }
 
-function renderHikOsd(osd) {
+function renderFullOsd(osd) {
   const nameInput = $('ce-name');
   const osdFields = $('ce-osd-fields');
   const osdHint = $('ce-osd-hint');
   if (!nameInput || !osdFields || !osdHint) return;
 
-  hikOsdMode = true;
-  hikOsdState = osd || {};
-  nameInput.value = hikOsdState.channelName || '';
+  fullOsdMode = true;
+  fullOsdState = osd || {};
+  nameInput.value = fullOsdState.channelName || '';
   osdHint.textContent = '';
 
-  const showName = !!hikOsdState.showName;
-  const nameX = clampInt(hikOsdState.nameX, 0, 704, 0);
-  const nameY = clampInt(hikOsdState.nameY, 0, 576, 0);
-  const showDateTime = !!hikOsdState.showDateTime;
-  const osdX = clampInt(hikOsdState.osdX, 0, 704, 0);
-  const osdY = clampInt(hikOsdState.osdY, 0, 576, 0);
-  const osdType = clampInt(hikOsdState.osdType, 0, 15, 0);
-  const showWeek = !!hikOsdState.showWeek;
-  const hour12 = !!hikOsdState.hour12;
-  const osdAttrib = clampInt(hikOsdState.osdAttrib, 1, 4, 4);
-  const logo = hikOsdState.logoOverlay || {};
+  const dahua = isDahua();
+  const rawMaxX = Number(fullOsdState.canvasW) > 0
+    ? Number(fullOsdState.canvasW)
+    : ((Number(fullOsdState.nameX) > 704 || Number(fullOsdState.osdX) > 704) ? 8192 : 704);
+  const rawMaxY = Number(fullOsdState.canvasH) > 0
+    ? Number(fullOsdState.canvasH)
+    : ((Number(fullOsdState.nameY) > 576 || Number(fullOsdState.osdY) > 576) ? 8192 : 576);
+  osdCoordMaxX = rawMaxX;
+  osdCoordMaxY = rawMaxY;
+
+  const showName = !!fullOsdState.showName;
+  const nameX = clampInt(fullOsdState.nameX, 0, osdCoordMaxX, 0);
+  const nameY = clampInt(fullOsdState.nameY, 0, osdCoordMaxY, 0);
+  const showDateTime = !!fullOsdState.showDateTime;
+  const osdX = clampInt(fullOsdState.osdX, 0, osdCoordMaxX, 0);
+  const osdY = clampInt(fullOsdState.osdY, 0, osdCoordMaxY, 0);
+  const osdType = clampInt(fullOsdState.osdType, 0, 15, 0);
+  const showWeek = !!fullOsdState.showWeek;
+  const hour12 = !!fullOsdState.hour12;
+  const osdAttrib = clampInt(fullOsdState.osdAttrib, 1, 4, 4);
+  const logo = fullOsdState.logoOverlay || {};
+
+  const showWatermark = fullOsdState.watermarkSupported === false
+    ? false
+    : (dahua || fullOsdState.watermarkSupported === true || fullOsdState.watermarkEnabled !== undefined || fullOsdState.watermarkText !== undefined);
+  const wmEnabled = !!fullOsdState.watermarkEnabled;
+  const wmText = fullOsdState.watermarkText || '';
 
   const logoSection = logo.supported ? `
     <section class="pf-group" data-testid="hik-osd-logo">
@@ -137,11 +170,34 @@ function renderHikOsd(osd) {
     </section>
   ` : '';
 
+  const watermarkSection = showWatermark ? `
+    <section class="pf-group" data-testid="dahua-osd-watermark">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Watermark chống giả mạo (Video Watermark)</h4>
+        <span class="pf-group-badge" id="ce-wm-badge">${wmEnabled ? 'Đang BẬT' : 'Đang TẮT'}</span>
+      </header>
+      <div class="pf-group-body">
+        <div class="pf-row">
+          <label class="pf-toggle-row" for="ce-wm-enable">
+            <input type="checkbox" id="ce-wm-enable" data-testid="osd-watermark-enable" ${wmEnabled ? 'checked' : ''}>
+            <span class="pf-toggle-label">Bật Watermark kỹ thuật số chống chỉnh sửa video</span>
+          </label>
+        </div>
+        <div class="field field-sm pf-row" data-osd-dep="watermark">
+          <label for="ce-wm-text">Chuỗi Watermark (tối đa 64 ký tự)</label>
+          <input type="text" id="ce-wm-text" data-testid="osd-watermark-text" maxlength="64" value="${escapeHtml(wmText)}" placeholder="DigitalCCTV">
+        </div>
+      </div>
+    </section>
+  ` : '';
+
+  const coordBadge = `Tọa độ ${osdCoordMaxX}×${osdCoordMaxY}`;
+
   osdFields.innerHTML = `
     <section class="pf-group" data-testid="hik-osd-name">
       <header class="pf-group-head">
         <h4 class="pf-group-title">Hiển thị Tên kênh</h4>
-        <span class="pf-group-badge">Tọa độ 704×576</span>
+        <span class="pf-group-badge">${coordBadge}</span>
       </header>
       <div class="pf-group-body">
         <div class="pf-row pf-row-wide">
@@ -151,16 +207,16 @@ function renderHikOsd(osd) {
           </label>
         </div>
         <div class="field field-sm pf-row" data-osd-dep="name">
-          <label for="ce-hik-name-x">Vị trí X (0–704)</label>
+          <label for="ce-hik-name-x">Vị trí X (0–${osdCoordMaxX})</label>
           <div class="pf-num-unit">
-            <input type="number" id="ce-hik-name-x" data-testid="hik-name-x" min="0" max="704" step="1" value="${nameX}">
+            <input type="number" id="ce-hik-name-x" data-testid="hik-name-x" min="0" max="${osdCoordMaxX}" step="1" value="${nameX}">
             <span class="pf-unit">px</span>
           </div>
         </div>
         <div class="field field-sm pf-row" data-osd-dep="name">
-          <label for="ce-hik-name-y">Vị trí Y (0–576)</label>
+          <label for="ce-hik-name-y">Vị trí Y (0–${osdCoordMaxY})</label>
           <div class="pf-num-unit">
-            <input type="number" id="ce-hik-name-y" data-testid="hik-name-y" min="0" max="576" step="1" value="${nameY}">
+            <input type="number" id="ce-hik-name-y" data-testid="hik-name-y" min="0" max="${osdCoordMaxY}" step="1" value="${nameY}">
             <span class="pf-unit">px</span>
           </div>
         </div>
@@ -170,7 +226,7 @@ function renderHikOsd(osd) {
     <section class="pf-group" data-testid="hik-osd-datetime">
       <header class="pf-group-head">
         <h4 class="pf-group-title">OSD Ngày giờ</h4>
-        <span class="pf-group-badge">Tọa độ 704×576</span>
+        <span class="pf-group-badge">${coordBadge}</span>
       </header>
       <div class="pf-group-body">
         <div class="pf-row pf-row-wide">
@@ -204,34 +260,42 @@ function renderHikOsd(osd) {
           </label>
         </div>
         <div class="field field-sm pf-row" data-osd-dep="dt">
-          <label for="ce-hik-osd-x">Vị trí X (0–704)</label>
+          <label for="ce-hik-osd-x">Vị trí X (0–${osdCoordMaxX})</label>
           <div class="pf-num-unit">
-            <input type="number" id="ce-hik-osd-x" data-testid="hik-osd-x" min="0" max="704" step="1" value="${osdX}">
+            <input type="number" id="ce-hik-osd-x" data-testid="hik-osd-x" min="0" max="${osdCoordMaxX}" step="1" value="${osdX}">
             <span class="pf-unit">px</span>
           </div>
         </div>
         <div class="field field-sm pf-row" data-osd-dep="dt">
-          <label for="ce-hik-osd-y">Vị trí Y (0–576)</label>
+          <label for="ce-hik-osd-y">Vị trí Y (0–${osdCoordMaxY})</label>
           <div class="pf-num-unit">
-            <input type="number" id="ce-hik-osd-y" data-testid="hik-osd-y" min="0" max="576" step="1" value="${osdY}">
+            <input type="number" id="ce-hik-osd-y" data-testid="hik-osd-y" min="0" max="${osdCoordMaxY}" step="1" value="${osdY}">
             <span class="pf-unit">px</span>
           </div>
         </div>
       </div>
     </section>
 
+    ${watermarkSection}
     ${logoSection}
   `;
 
   const syncOsdDimming = () => {
     const nameOn = !!$('ce-hik-show-name')?.checked;
     const dtOn = !!$('ce-hik-show-dt')?.checked;
+    const wmOn = !!$('ce-wm-enable')?.checked;
     osdFields.querySelectorAll('[data-osd-dep="name"]').forEach(el => el.classList.toggle('is-dimmed', !nameOn));
     osdFields.querySelectorAll('[data-osd-dep="dt"]').forEach(el => el.classList.toggle('is-dimmed', !dtOn));
+    osdFields.querySelectorAll('[data-osd-dep="watermark"]').forEach(el => el.classList.toggle('is-dimmed', !wmOn));
   };
   syncOsdDimming();
   $('ce-hik-show-name')?.addEventListener('change', syncOsdDimming);
   $('ce-hik-show-dt')?.addEventListener('change', syncOsdDimming);
+  $('ce-wm-enable')?.addEventListener('change', ev => {
+    const badge = $('ce-wm-badge');
+    if (badge) badge.textContent = ev.currentTarget.checked ? 'Đang BẬT' : 'Đang TẮT';
+    syncOsdDimming();
+  });
   $('ce-hik-logo-enable')?.addEventListener('change', ev => {
     const badge = $('ce-hik-logo-badge');
     if (badge) badge.textContent = ev.currentTarget.checked ? 'Đang BẬT' : 'Đang TẮT';
@@ -268,9 +332,14 @@ function renderPrivacyPreviewHtml(state) {
 function renderPrivacyMask(tile, pm) {
   const wrap = ensurePrivacyWrap();
   if (!wrap) return;
+  if (pm && pm.supported === false) {
+    privacyState = null;
+    wrap.innerHTML = '';
+    return;
+  }
 
-  const canvasW = clampInt(pm?.canvasW, 64, 4096, 704);
-  const canvasH = clampInt(pm?.canvasH, 64, 4096, 576);
+  const canvasW = clampInt(pm?.canvasW, 64, 8192, 704);
+  const canvasH = clampInt(pm?.canvasH, 64, 8192, 576);
   const maxZones = clampInt(pm?.maxZones, 1, 8, 4);
   const rawZones = Array.isArray(pm?.zones) ? pm.zones : [];
   privacyState = {
@@ -367,10 +436,10 @@ function renderPrivacyMask(tile, pm) {
     $('ce-pm-add')?.addEventListener('click', () => {
       if (privacyState.zones.length >= privacyState.maxZones) return;
       const idx = privacyState.zones.length;
-      const w = 160;
-      const h = 120;
-      const x = Math.min(privacyState.canvasW - w, 48 + idx * 96);
-      const y = Math.min(privacyState.canvasH - h, 48 + idx * 72);
+      const w = Math.max(64, Math.round(privacyState.canvasW * 0.22));
+      const h = Math.max(48, Math.round(privacyState.canvasH * 0.2));
+      const x = Math.min(privacyState.canvasW - w, Math.round(privacyState.canvasW * 0.07) + idx * Math.round(privacyState.canvasW * 0.14));
+      const y = Math.min(privacyState.canvasH - h, Math.round(privacyState.canvasH * 0.08) + idx * Math.round(privacyState.canvasH * 0.12));
       privacyState.zones.push({ x: Math.max(0, x), y: Math.max(0, y), w, h });
       renderInner();
     });
@@ -420,8 +489,8 @@ async function loadLegacyOsd(tile) {
   const osdFields = $('ce-osd-fields');
   const osdHint = $('ce-osd-hint');
   if (!nameInput || !osdFields || !osdHint) return;
-  hikOsdMode = false;
-  hikOsdState = null;
+  fullOsdMode = false;
+  fullOsdState = null;
   const info = await api.get('api/channel-info', {
     id: tile.camId, channel: tile.channel, timeoutSeconds: store.timeoutSec(),
   });
@@ -448,9 +517,11 @@ async function loadLegacyOsd(tile) {
 }
 
 export function reset() {
-  hikOsdMode = false;
-  hikOsdState = null;
+  fullOsdMode = false;
+  fullOsdState = null;
   privacyState = null;
+  osdCoordMaxX = 704;
+  osdCoordMaxY = 576;
   setMsg('');
   if ($('ce-name')) $('ce-name').value = '';
   if ($('ce-osd-fields')) $('ce-osd-fields').innerHTML = '';
@@ -464,8 +535,8 @@ export async function load(tile) {
   const osdFields = $('ce-osd-fields');
   const osdHint = $('ce-osd-hint');
   if (!nameInput || !osdFields || !osdHint) return;
-  hikOsdMode = false;
-  hikOsdState = null;
+  fullOsdMode = false;
+  fullOsdState = null;
   privacyState = null;
   nameInput.value = '';
   osdFields.innerHTML = '';
@@ -474,7 +545,7 @@ export async function load(tile) {
   setMsg('Đang tải...');
 
   try {
-    if (isHikvision()) {
+    if (supportsFullOsd()) {
       const params = { id: tile.camId, channel: tile.channel, timeoutSeconds: store.timeoutSec() };
       const [osdRes, pmRes] = await Promise.allSettled([
         api.get('api/osd-config', params),
@@ -482,11 +553,11 @@ export async function load(tile) {
       ]);
       if (!ctx || ctx.tile !== tile) return;
 
-      if (osdRes.status === 'fulfilled' && osdRes.value && typeof osdRes.value === 'object') {
-        renderHikOsd(osdRes.value);
-        if (pmRes.status === 'fulfilled' && pmRes.value && typeof pmRes.value === 'object') {
+      if (osdRes.status === 'fulfilled' && osdRes.value && typeof osdRes.value === 'object' && osdRes.value.supported !== false) {
+        renderFullOsd(osdRes.value);
+        if (pmRes.status === 'fulfilled' && pmRes.value && typeof pmRes.value === 'object' && pmRes.value.supported !== false) {
           renderPrivacyMask(tile, pmRes.value);
-        } else {
+        } else if (isHikvision()) {
           const wrap = ensurePrivacyWrap();
           if (wrap) {
             wrap.innerHTML = '<p class="muted" style="font-size:0.82rem">Che vùng riêng tư (Privacy Mask) chưa khả dụng trên camera này.</p>';
@@ -496,10 +567,10 @@ export async function load(tile) {
         return;
       }
 
-      // Graceful fallback on older/HTTP-only Hikvision cameras without /api/osd-config
+      // Graceful fallback when /api/osd-config returns 404/501 or is unavailable
       await loadLegacyOsd(tile);
       if (!ctx || ctx.tile !== tile) return;
-      if (pmRes.status === 'fulfilled' && pmRes.value && typeof pmRes.value === 'object') {
+      if (pmRes.status === 'fulfilled' && pmRes.value && typeof pmRes.value === 'object' && pmRes.value.supported !== false) {
         renderPrivacyMask(tile, pmRes.value);
       }
       setMsg('');
@@ -523,29 +594,35 @@ async function onSave() {
   setMsg('');
   try {
     const timeoutSeconds = store.timeoutSec();
-    if (hikOsdMode) {
+    if (fullOsdMode) {
       const req = {
         id: tile.camId,
         channel: tile.channel,
         channelName: $('ce-name')?.value ?? '',
         showName: !!$('ce-hik-show-name')?.checked,
-        nameX: clampInt($('ce-hik-name-x')?.value, 0, 704, 0),
-        nameY: clampInt($('ce-hik-name-y')?.value, 0, 576, 0),
+        nameX: clampInt($('ce-hik-name-x')?.value, 0, osdCoordMaxX, 0),
+        nameY: clampInt($('ce-hik-name-y')?.value, 0, osdCoordMaxY, 0),
         showDateTime: !!$('ce-hik-show-dt')?.checked,
-        osdX: clampInt($('ce-hik-osd-x')?.value, 0, 704, 0),
-        osdY: clampInt($('ce-hik-osd-y')?.value, 0, 576, 0),
+        osdX: clampInt($('ce-hik-osd-x')?.value, 0, osdCoordMaxX, 0),
+        osdY: clampInt($('ce-hik-osd-y')?.value, 0, osdCoordMaxY, 0),
         osdType: clampInt($('ce-hik-osd-type')?.value, 0, 15, 0),
         showWeek: !!$('ce-hik-show-week')?.checked,
         hour12: !!$('ce-hik-hour12')?.checked,
         osdAttrib: clampInt($('ce-hik-osd-attrib')?.value, 1, 4, 4),
         timeoutSeconds,
       };
-      if (hikOsdState?.logoOverlay?.supported && $('ce-hik-logo-enable')) {
+      if (fullOsdState?.logoOverlay?.supported && $('ce-hik-logo-enable')) {
         req.logoOverlayEnabled = $('ce-hik-logo-enable').checked;
+      }
+      if ($('ce-wm-enable')) {
+        req.watermarkEnabled = !!$('ce-wm-enable').checked;
+      }
+      if ($('ce-wm-text')) {
+        req.watermarkText = ($('ce-wm-text').value || '').trim();
       }
       const res = await api.post('api/osd-config', req);
       if (!ctx || ctx.tile !== tile) return;
-      if (res && res.osd) renderHikOsd(res.osd);
+      if (res && res.osd) renderFullOsd(res.osd);
       setMsg('Đã lưu tên kênh & cấu hình OSD xuống camera.', 'ok');
       showToast('Đã lưu OSD xuống camera.', 'ok');
       const cache = bridge().getProbeCache?.();

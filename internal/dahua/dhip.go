@@ -88,6 +88,7 @@ type rpcResp struct {
 	Result  json.RawMessage `json:"result"`
 	Params  json.RawMessage `json:"params"`
 	Error   json.RawMessage `json:"error"`
+	Binary  []byte          `json:"-"` // optional binary attachment (header[20:24]) in \xf6 responses
 }
 
 func (r rpcResp) ok() bool {
@@ -367,15 +368,17 @@ func (c *Client) CallObjectWithBinary(method string, object int64, params any, b
 		return rpcResp{}, err
 	}
 	for {
-		_, body, err := c.readFrame()
+		hdr, body, err := c.readFrame()
 		if err != nil {
 			return rpcResp{}, err
 		}
-		body = bytesTrimNull(body)
+		jsonBody, binResp := splitDVRIPJSONAndBinary(hdr, body)
+		jsonBody = bytesTrimNull(jsonBody)
 		var resp rpcResp
-		if err := json.Unmarshal(body, &resp); err != nil {
-			return rpcResp{}, fmt.Errorf("decode response: %w (raw: %.200s)", err, body)
+		if err := json.Unmarshal(jsonBody, &resp); err != nil {
+			return rpcResp{}, fmt.Errorf("decode response: %w (raw: %.200s)", err, jsonBody)
 		}
+		resp.Binary = binResp
 		if uint32(resp.ID) == c.id || resp.ID == 0 {
 			return resp, nil
 		}
@@ -415,15 +418,41 @@ func (c *Client) callEnv(method string, params any, object *int64) (rpcResp, err
 	if err := c.writeRaw(append(hdr, payload...)); err != nil {
 		return rpcResp{}, err
 	}
-	_, body, err := c.readFrame()
+	hdr, body, err := c.readFrame()
 	if err != nil {
 		return rpcResp{}, err
 	}
+	jsonBody, binData := splitDVRIPJSONAndBinary(hdr, body)
+	jsonBody = bytesTrimNull(jsonBody)
 	var resp rpcResp
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return rpcResp{}, fmt.Errorf("decode response: %w (raw: %.200s)", err, body)
+	if err := json.Unmarshal(jsonBody, &resp); err != nil {
+		return rpcResp{}, fmt.Errorf("decode response: %w (raw: %.200s)", err, jsonBody)
 	}
+	resp.Binary = binData
 	return resp, nil
+}
+
+// splitDVRIPJSONAndBinary separates the JSON envelope (header[16:20]) from any
+// trailing binary attachment (header[20:24]) on a \xf6 response frame, such as
+// configManager.exportPackConfig. Ordinary JSON-only frames (binLen == 0)
+// return body untouched.
+func splitDVRIPJSONAndBinary(hdr, body []byte) (jsonBody, binData []byte) {
+	if len(hdr) < headerLen || hdr[0] != 0xf6 {
+		return body, nil
+	}
+	jsonLen := int(binary.LittleEndian.Uint32(hdr[16:20]))
+	binLen := int(binary.LittleEndian.Uint32(hdr[20:24]))
+	if binLen <= 0 || jsonLen <= 0 || jsonLen > len(body) {
+		return body, nil
+	}
+	jsonBody = body[:jsonLen]
+	end := jsonLen + binLen
+	if end > len(body) {
+		end = len(body)
+	}
+	binData = make([]byte, end-jsonLen)
+	copy(binData, body[jsonLen:end])
+	return jsonBody, binData
 }
 
 func (c *Client) writeRaw(b []byte) error {
@@ -460,14 +489,17 @@ func (c *Client) readFrame() (header, payload []byte, err error) {
 	}
 
 	// JSON (\xf6) responses fragment: keep reading (header + chunk) frames and
-	// appending their payloads until we have the full `total` bytes. header[16:20]
-	// is the total ONLY for JSON frames; on \xb0 login frames it is not a length,
-	// so this block must not run for them.
+	// appending their payloads until we have the full `jsonLen + binLen` bytes.
+	// header[16:20] is the total JSON size and header[20:24] is an optional
+	// binary attachment size (e.g. configManager.exportPackConfig). On \xb0
+	// login frames these offsets are not lengths, so this block must not run.
 	if header[0] == 0xf6 {
-		total := binary.LittleEndian.Uint32(header[16:20])
-		if total > maxFrame {
-			return nil, nil, fmt.Errorf("json frame too large: total=%d", total)
+		jsonLen := binary.LittleEndian.Uint32(header[16:20])
+		binLen := binary.LittleEndian.Uint32(header[20:24])
+		if jsonLen > maxFrame || binLen > maxFrame || uint64(jsonLen)+uint64(binLen) > maxFrame {
+			return nil, nil, fmt.Errorf("json frame too large: jsonLen=%d binLen=%d", jsonLen, binLen)
 		}
+		total := jsonLen + binLen
 		for uint32(len(payload)) < total {
 			_ = c.conn.SetReadDeadline(time.Now().Add(c.timeout))
 			h := make([]byte, headerLen)

@@ -2,7 +2,8 @@
  * Camera Detail — Mạng tab (#ce-panel-network):
  * The single shared network & Wi-Fi editor (ids #net-*, ZERO #ce-net-*),
  * including multi-tier RSSI signal meter chips for Wi-Fi scan results,
- * plus Hikvision/EZVIZ CloseWiFi, EZVIZ Cloud / Hik-Connect, and Ports/MTU/UPnP-NAT.
+ * plus Hikvision/EZVIZ & Dahua/KBVision/Imou Cloud/P2P, Ports/MTU/UPnP-NAT
+ * (with dvripPort & upnpMappings table), and Dahua Security toggles.
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
@@ -21,6 +22,16 @@ const CLOUD_NET_MODE_OPTIONS = [
 
 let ctx = null;
 let device = null;
+
+function isHikCam(c) {
+  const v = (c?.vendor || '').toLowerCase();
+  return v === 'hikvision' || v === 'ezviz';
+}
+
+function isDahuaCam(c) {
+  const v = (c?.vendor || '').toLowerCase();
+  return v === 'dahua' || v === 'kbvision' || v === 'imou';
+}
 
 function isActiveCam(c) {
   return !!(c && ctx && ctx.cam()?.id === c.id);
@@ -201,42 +212,34 @@ async function disableWiFi() {
 }
 
 /* ==========================================================================
- * Hikvision / EZVIZ: Cloud / Hik-Connect (/api/ezviz-cloud)
+ * Cloud / P2P Status (Hikvision EZVIZ Cloud & Dahua/Imou P2P Cloud)
  * ========================================================================== */
 
 function renderEzvizCloudBody(cam, cloud) {
   const box = $('net-ezviz-cloud');
   if (!box || !isActiveCam(cam)) return;
+  if (cloud && cloud.supported === false) {
+    box.innerHTML = '';
+    return;
+  }
 
+  const dahua = isDahuaCam(cam);
+  const hik = isHikCam(cam);
+  const enabled = cloud.enabled !== undefined ? !!cloud.enabled : !!cloud.enable;
+  const domain = cloud.domain ?? cloud.rsServerIP ?? '';
+  const enableTiming = cloud.enableTiming !== undefined ? !!cloud.enableTiming : !!cloud.timeSync;
   const isOnline = !!(cloud.online || cloud.devStatus === 1);
+  const titleText = dahua ? 'Dahua / Imou P2P Cloud' : 'EZVIZ Cloud / Hik-Connect';
   const statusBadge = `<span class="cloud-status-badge ${isOnline ? 'is-online' : 'is-offline'}" data-testid="net-cloud-status">${isOnline ? '● Online' : '○ Offline'}</span>`;
+  const authBadge = cloud.authorityLimited
+    ? '<span class="badge warn" data-testid="net-cloud-authority-limited">🔒 Giới hạn quyền</span>'
+    : '';
   const verifBadge = cloud.hasVerifCode
     ? '<span class="badge ok">✓ Đã đặt mã xác thực (ẩn)</span>'
     : '<span class="badge">Chưa đặt mã xác thực</span>';
 
-  box.innerHTML = `<section class="pf-group" data-testid="net-ezviz-cloud-card">
-    <header class="pf-group-head">
-      <h4 class="pf-group-title">Đám mây EZVIZ / Hik-Connect</h4>
-      ${statusBadge}
-    </header>
-    <div class="pf-group-body">
-      <div class="pf-row">
-        <label class="pf-toggle-row" for="net-cloud-enable">
-          <input type="checkbox" id="net-cloud-enable" ${cloud.enabled ? 'checked' : ''}>
-          <span class="pf-toggle-label">Bật dịch vụ Cloud (EZVIZ / Hik-Connect)</span>
-        </label>
-      </div>
-      <div class="pf-row">
-        <label class="pf-toggle-row" for="net-cloud-timing">
-          <input type="checkbox" id="net-cloud-timing" ${cloud.enableTiming ? 'checked' : ''}>
-          <span class="pf-toggle-label">Đồng bộ giờ từ Cloud</span>
-        </label>
-      </div>
-      <div class="field pf-row">
-        <label for="net-cloud-domain">Máy chủ Cloud (Domain)</label>
-        <input id="net-cloud-domain" type="text" maxlength="64" value="${escapeHtml(cloud.domain || '')}" placeholder="litedev.ezvizlife.com">
-      </div>
-      <div class="field pf-row">
+  const hikOnlyFields = hik
+    ? `<div class="field pf-row">
         <label for="net-cloud-netmode">Chế độ mạng Cloud</label>
         <select id="net-cloud-netmode">${buildIntOptions(CLOUD_NET_MODE_OPTIONS, cloud.netMode ?? 1)}</select>
       </div>
@@ -246,11 +249,40 @@ function renderEzvizCloudBody(cam, cloud) {
           <input id="net-cloud-verif" type="password" maxlength="32" autocomplete="new-password" placeholder="Để trống = giữ nguyên mã hiện tại" style="flex:1 1 220px">
           ${verifBadge}
         </div>
+      </div>`
+    : '';
+
+  const noteText = dahua
+    ? 'Tắt P2P Cloud (Easy4ip / Imou / DMSS) giúp cô lập camera/đầu ghi chạy hoàn toàn trong mạng nội bộ (air-gapped).'
+    : 'Tắt Cloud giúp cô lập camera chạy hoàn toàn trong mạng nội bộ (air-gapped), không kết nối ra máy chủ EZVIZ.';
+
+  box.innerHTML = `<section class="pf-group" data-testid="net-ezviz-cloud-card">
+    <header class="pf-group-head">
+      <h4 class="pf-group-title" data-testid="net-cloud-title">${escapeHtml(titleText)}</h4>
+      <div class="row" style="gap:6px;margin:0">${authBadge}${statusBadge}</div>
+    </header>
+    <div class="pf-group-body">
+      <div class="pf-row">
+        <label class="pf-toggle-row" for="net-cloud-enable">
+          <input type="checkbox" id="net-cloud-enable" data-testid="net-cloud-enable" ${enabled ? 'checked' : ''}>
+          <span class="pf-toggle-label">${dahua ? 'Bật dịch vụ Cloud / P2P (DMSS / Imou)' : 'Bật dịch vụ Cloud (EZVIZ / Hik-Connect)'}</span>
+        </label>
       </div>
-      <p class="muted pf-row pf-row-wide">Tắt Cloud giúp cô lập camera chạy hoàn toàn trong mạng nội bộ (air-gapped), không kết nối ra máy chủ EZVIZ.</p>
+      <div class="pf-row">
+        <label class="pf-toggle-row" for="net-cloud-timing">
+          <input type="checkbox" id="net-cloud-timing" ${enableTiming ? 'checked' : ''}>
+          <span class="pf-toggle-label">Đồng bộ giờ từ Cloud</span>
+        </label>
+      </div>
+      <div class="field pf-row">
+        <label for="net-cloud-domain">Máy chủ Cloud (Domain)</label>
+        <input id="net-cloud-domain" type="text" maxlength="64" value="${escapeHtml(domain)}" placeholder="${dahua ? 'devaccess.easy4ipcloud.com' : 'litedev.ezvizlife.com'}">
+      </div>
+      ${hikOnlyFields}
+      <p class="muted pf-row pf-row-wide">${escapeHtml(noteText)}</p>
     </div>
     <div class="ivms-card-foot">
-      <button class="btn btn-primary btn-sm" type="button" id="net-cloud-save-btn">Lưu cấu hình Cloud</button>
+      <button class="btn btn-primary btn-sm" type="button" id="net-cloud-save-btn" data-testid="net-cloud-save-btn">Lưu cấu hình Cloud</button>
       <button class="btn btn-ghost btn-sm" type="button" id="net-cloud-refresh-btn">Đọc lại</button>
       <span class="msg" id="net-cloud-msg" style="margin:0"></span>
     </div>
@@ -264,23 +296,23 @@ function renderEzvizCloudBody(cam, cloud) {
       id: cam.id,
       enabled: !!$('net-cloud-enable')?.checked,
       domain: ($('net-cloud-domain')?.value || '').trim(),
-      netMode: parseInt($('net-cloud-netmode')?.value, 10) || 0,
       enableTiming: !!$('net-cloud-timing')?.checked,
       timeoutSeconds: store.timeoutSec(),
     };
-    const newCode = ($('net-cloud-verif')?.value || '').trim();
-    if (newCode) {
-      payload.verifCode = newCode;
+    if (hik) {
+      payload.netMode = parseInt($('net-cloud-netmode')?.value, 10) || 0;
+      const newCode = ($('net-cloud-verif')?.value || '').trim();
+      if (newCode) payload.verifCode = newCode;
     }
     setBusy(btn, true, 'Đang lưu...');
     setInlineMsg('net-cloud-msg', '');
     try {
       const res = await api.post('api/ezviz-cloud', payload);
       if (!isActiveCam(cam)) return;
-      showToast('Đã lưu cấu hình Cloud EZVIZ / Hik-Connect.', 'ok');
+      showToast(`Đã lưu cấu hình ${titleText}.`, 'ok');
       if (res && res.cloud) {
         renderEzvizCloudBody(cam, res.cloud);
-        setInlineMsg('net-cloud-msg', 'Đã lưu và xác nhận từ camera.', 'ok');
+        setInlineMsg('net-cloud-msg', 'Đã lưu và xác nhận từ thiết bị.', 'ok');
       } else {
         if ($('net-cloud-verif')) $('net-cloud-verif').value = '';
         await loadEzvizCloud(cam);
@@ -298,59 +330,115 @@ function renderEzvizCloudBody(cam, cloud) {
 async function loadEzvizCloud(cam) {
   const box = $('net-ezviz-cloud');
   if (!box || !isActiveCam(cam)) return;
-  box.innerHTML = '<p class="muted">Đang đọc trạng thái Cloud EZVIZ / Hik-Connect...</p>';
+  const dahua = isDahuaCam(cam);
+  if (!dahua) {
+    box.innerHTML = '<p class="muted">Đang đọc trạng thái Cloud EZVIZ / Hik-Connect...</p>';
+  }
   try {
     const cloud = await api.get('api/ezviz-cloud', { id: cam.id, timeoutSeconds: store.timeoutSec() });
     if (!isActiveCam(cam) || !$('net-ezviz-cloud')) return;
     renderEzvizCloudBody(cam, cloud || {});
   } catch (e) {
     if (!isActiveCam(cam) || !$('net-ezviz-cloud')) return;
-    box.innerHTML = `<p class="muted">Cấu hình đám mây EZVIZ / Hik-Connect không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
+    if (dahua) {
+      box.innerHTML = '';
+    } else {
+      box.innerHTML = `<p class="muted">Cấu hình đám mây EZVIZ / Hik-Connect không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
+    }
   }
 }
 
 /* ==========================================================================
- * Hikvision / EZVIZ: Service Ports, MTU & UPnP/NAT (/api/network-advanced)
+ * Service Ports, MTU & UPnP / NAT (/api/network-advanced)
  * ========================================================================== */
+
+function renderUpnpMappingsTable(mappings) {
+  if (!Array.isArray(mappings) || !mappings.length) return '';
+  const rows = mappings.map(m => {
+    const st = String(m.status || '').trim();
+    const ok = st.toLowerCase() === 'ok' || st.toLowerCase() === 'mapped' || st.toLowerCase() === 'success' || st.toLowerCase() === 'active';
+    return `<tr>
+      <td>${escapeHtml(m.serviceName || '—')}</td>
+      <td class="mono">${escapeHtml(m.protocol || 'TCP')}</td>
+      <td class="mono">${escapeHtml(String(m.innerPort ?? '—'))}</td>
+      <td class="mono">${escapeHtml(String(m.outerPort ?? '—'))}</td>
+      <td>${st ? `<span class="badge ${ok ? 'ok' : ''}">${escapeHtml(st)}</span>` : '—'}</td>
+    </tr>`;
+  }).join('');
+  return `<div class="pf-row pf-row-wide" data-testid="net-upnp-mappings">
+    <div style="font-size:0.82rem;font-weight:600;margin-bottom:6px">Bảng ánh xạ cổng UPnP đang hoạt động</div>
+    <div class="table-wrap">
+      <table class="mini-table">
+        <thead><tr><th>Dịch vụ</th><th>Giao thức</th><th>Cổng trong</th><th>Cổng ngoài</th><th>Trạng thái</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  </div>`;
+}
 
 function renderNetworkAdvancedBody(cam, adv) {
   const box = $('net-advanced');
   if (!box || !isActiveCam(cam)) return;
+  if (adv && adv.supported === false) {
+    box.innerHTML = '';
+    return;
+  }
 
+  const dahua = isDahuaCam(cam);
+  const hik = isHikCam(cam);
   const orig = {
     rtspPort: Number(adv.rtspPort || 554),
-    httpPort: Number(adv.httpPort || 80),
+    httpPort: Number(adv.httpPort || adv.webPort || 80),
     sdkPort: Number(adv.sdkPort || 8000),
+    dvripPort: Number(adv.dvripPort || adv.tcpPort || adv.sdkPort || 37777),
     mtu: Number(adv.mtu || 1500),
-    upnpEnabled: !!adv.upnpEnabled,
+    upnpEnabled: !!(adv.upnpEnabled ?? adv.upnpEnable),
     natEnabled: !!adv.natEnabled,
   };
+  const showNat = hik || ('natEnabled' in adv);
+  const mappingsHtml = renderUpnpMappingsTable(adv.upnpMappings);
+
+  const primaryPortField = dahua
+    ? `<div class="field pf-row">
+        <label for="net-adv-dvrip">Cổng DVRIP (TCP)</label>
+        <input id="net-adv-dvrip" data-testid="net-adv-dvrip" type="number" min="1" max="65535" value="${orig.dvripPort}">
+      </div>`
+    : `<div class="field pf-row">
+        <label for="net-adv-sdk">Cổng SDK (Port 8000)</label>
+        <input id="net-adv-sdk" type="number" min="1" max="65535" value="${orig.sdkPort}">
+      </div>`;
+
+  const natToggleHtml = showNat
+    ? `<div class="pf-row">
+        <label class="pf-toggle-row" for="net-adv-nat">
+          <input type="checkbox" id="net-adv-nat" ${orig.natEnabled ? 'checked' : ''}>
+          <span class="pf-toggle-label">Bật ánh xạ cổng NAT</span>
+        </label>
+      </div>`
+    : '';
 
   box.innerHTML = `<section class="pf-group" data-testid="net-advanced-card">
     <header class="pf-group-head">
       <h4 class="pf-group-title">Cổng dịch vụ, MTU &amp; UPnP / NAT</h4>
-      <span class="pf-group-badge">Ports &amp; NAT</span>
+      <span class="pf-group-badge">Ports &amp; UPnP</span>
     </header>
     <div class="pf-group-body">
       <div class="pf-row pf-row-wide ivms-warn-banner">
         <span aria-hidden="true">⚠️</span>
-        <div><b>Lưu ý:</b> Đổi cổng dịch vụ (RTSP / HTTP / SDK) sẽ cần <b>khởi động lại camera</b> để có hiệu lực. Nếu đổi cổng SDK, nhớ cập nhật lại cổng trong Kho camera.</div>
+        <div><b>Lưu ý:</b> Đổi cổng dịch vụ (${dahua ? 'RTSP / HTTP / DVRIP' : 'RTSP / HTTP / SDK'}) sẽ cần <b>khởi động lại thiết bị</b> để có hiệu lực. Nếu đổi cổng kết nối chính, nhớ cập nhật lại cổng trong Kho camera.</div>
       </div>
       <div class="field pf-row">
         <label for="net-adv-rtsp">Cổng RTSP</label>
         <input id="net-adv-rtsp" type="number" min="1" max="65535" value="${orig.rtspPort}">
       </div>
       <div class="field pf-row">
-        <label for="net-adv-http">Cổng HTTP / ISAPI</label>
+        <label for="net-adv-http">${dahua ? 'Cổng HTTP / Web' : 'Cổng HTTP / ISAPI'}</label>
         <input id="net-adv-http" type="number" min="1" max="65535" value="${orig.httpPort}">
       </div>
-      <div class="field pf-row">
-        <label for="net-adv-sdk">Cổng SDK (Port 8000)</label>
-        <input id="net-adv-sdk" type="number" min="1" max="65535" value="${orig.sdkPort}">
-      </div>
+      ${primaryPortField}
       <div class="field pf-row">
         <label for="net-adv-mtu">MTU (500–9676)</label>
-        <input id="net-adv-mtu" type="number" min="500" max="9676" value="${orig.mtu}">
+        <input id="net-adv-mtu" data-testid="net-adv-mtu" type="number" min="500" max="9676" value="${orig.mtu}">
       </div>
       <div class="pf-row">
         <label class="pf-toggle-row" for="net-adv-upnp">
@@ -358,15 +446,11 @@ function renderNetworkAdvancedBody(cam, adv) {
           <span class="pf-toggle-label">Bật UPnP (tự phát hiện mạng)</span>
         </label>
       </div>
-      <div class="pf-row">
-        <label class="pf-toggle-row" for="net-adv-nat">
-          <input type="checkbox" id="net-adv-nat" ${orig.natEnabled ? 'checked' : ''}>
-          <span class="pf-toggle-label">Bật ánh xạ cổng NAT</span>
-        </label>
-      </div>
+      ${natToggleHtml}
+      ${mappingsHtml}
     </div>
     <div class="ivms-card-foot">
-      <button class="btn btn-primary btn-sm" type="button" id="net-adv-save-btn">Lưu cổng &amp; UPnP/NAT</button>
+      <button class="btn btn-primary btn-sm" type="button" id="net-adv-save-btn" data-testid="net-adv-save-btn">Lưu cổng &amp; UPnP/MTU</button>
       <button class="btn btn-ghost btn-sm" type="button" id="net-adv-refresh-btn">Đọc lại</button>
       <span class="msg" id="net-adv-msg" style="margin:0"></span>
     </div>
@@ -378,14 +462,16 @@ function renderNetworkAdvancedBody(cam, adv) {
     const btn = ev.currentTarget;
     const rtspPort = parseInt($('net-adv-rtsp')?.value, 10);
     const httpPort = parseInt($('net-adv-http')?.value, 10);
-    const sdkPort = parseInt($('net-adv-sdk')?.value, 10);
+    const primaryPort = dahua
+      ? parseInt($('net-adv-dvrip')?.value, 10)
+      : parseInt($('net-adv-sdk')?.value, 10);
     const mtu = parseInt($('net-adv-mtu')?.value, 10);
     const upnpEnabled = !!$('net-adv-upnp')?.checked;
-    const natEnabled = !!$('net-adv-nat')?.checked;
+    const natEnabled = showNat ? !!$('net-adv-nat')?.checked : orig.natEnabled;
 
     const validPort = p => Number.isFinite(p) && p >= 1 && p <= 65535;
-    if (!validPort(rtspPort) || !validPort(httpPort) || !validPort(sdkPort)) {
-      setInlineMsg('net-adv-msg', 'Cổng RTSP / HTTP / SDK phải nằm trong khoảng 1–65535.', 'err');
+    if (!validPort(rtspPort) || !validPort(httpPort) || !validPort(primaryPort)) {
+      setInlineMsg('net-adv-msg', `Cổng RTSP / HTTP / ${dahua ? 'DVRIP' : 'SDK'} phải nằm trong khoảng 1–65535.`, 'err');
       return;
     }
     if (!Number.isFinite(mtu) || mtu < 500 || mtu > 9676) {
@@ -398,10 +484,21 @@ function renderNetworkAdvancedBody(cam, adv) {
     let portChanged = false;
     if (rtspPort !== orig.rtspPort) { payload.rtspPort = rtspPort; changed++; portChanged = true; }
     if (httpPort !== orig.httpPort) { payload.httpPort = httpPort; changed++; portChanged = true; }
-    if (sdkPort !== orig.sdkPort) { payload.sdkPort = sdkPort; changed++; portChanged = true; }
+    if (dahua) {
+      if (primaryPort !== orig.dvripPort) {
+        payload.dvripPort = primaryPort;
+        payload.sdkPort = primaryPort;
+        changed++;
+        portChanged = true;
+      }
+    } else if (primaryPort !== orig.sdkPort) {
+      payload.sdkPort = primaryPort;
+      changed++;
+      portChanged = true;
+    }
     if (mtu !== orig.mtu) { payload.mtu = mtu; changed++; }
     if (upnpEnabled !== orig.upnpEnabled) { payload.upnpEnabled = upnpEnabled; changed++; }
-    if (natEnabled !== orig.natEnabled) { payload.natEnabled = natEnabled; changed++; }
+    if (showNat && natEnabled !== orig.natEnabled) { payload.natEnabled = natEnabled; changed++; }
 
     if (!changed) {
       setInlineMsg('net-adv-msg', 'Không có thay đổi nào để lưu.');
@@ -410,8 +507,8 @@ function renderNetworkAdvancedBody(cam, adv) {
 
     if (portChanged) {
       const ok = await showConfirm(
-        'Đổi cổng dịch vụ camera',
-        `Xác nhận thay đổi cổng dịch vụ cho "${cam.name || cam.host}"? Đổi cổng sẽ cần khởi động lại camera để áp dụng (và cập nhật lại cổng trong Kho camera nếu đổi cổng SDK).`,
+        'Đổi cổng dịch vụ thiết bị',
+        `Xác nhận thay đổi cổng dịch vụ cho "${cam.name || cam.host}"? Đổi cổng sẽ cần khởi động lại thiết bị để áp dụng (và cập nhật lại cổng trong Kho camera nếu đổi cổng ${dahua ? 'DVRIP' : 'SDK'}).`,
         { danger: true, okLabel: 'Lưu đổi cổng' },
       );
       if (!ok) return;
@@ -424,7 +521,7 @@ function renderNetworkAdvancedBody(cam, adv) {
       if (!isActiveCam(cam)) return;
       const needReboot = !!(res && res.rebootRecommended) || portChanged;
       const doneMsg = needReboot
-        ? 'Đã lưu cổng/MTU. Đổi cổng cần khởi động lại camera (tab Bảo trì) để có hiệu lực.'
+        ? 'Đã lưu cổng/MTU. Đổi cổng cần khởi động lại thiết bị (tab Bảo trì) để có hiệu lực.'
         : 'Đã lưu cấu hình MTU & UPnP/NAT.';
       showToast(doneMsg, 'ok');
       if (res && res.networkAdvanced) {
@@ -446,14 +543,179 @@ function renderNetworkAdvancedBody(cam, adv) {
 async function loadNetworkAdvanced(cam) {
   const box = $('net-advanced');
   if (!box || !isActiveCam(cam)) return;
-  box.innerHTML = '<p class="muted">Đang đọc cổng dịch vụ, MTU &amp; UPnP/NAT...</p>';
+  const dahua = isDahuaCam(cam);
+  if (!dahua) {
+    box.innerHTML = '<p class="muted">Đang đọc cổng dịch vụ, MTU &amp; UPnP/NAT...</p>';
+  }
   try {
     const adv = await api.get('api/network-advanced', { id: cam.id, timeoutSeconds: store.timeoutSec() });
     if (!isActiveCam(cam) || !$('net-advanced')) return;
     renderNetworkAdvancedBody(cam, adv || {});
   } catch (e) {
     if (!isActiveCam(cam) || !$('net-advanced')) return;
-    box.innerHTML = `<p class="muted">Cấu hình cổng/MTU/UPnP-NAT không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
+    if (dahua) {
+      box.innerHTML = '';
+    } else {
+      box.innerHTML = `<p class="muted">Cấu hình cổng/MTU/UPnP-NAT không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
+    }
+  }
+}
+
+/* ==========================================================================
+ * Dahua / KBVision / Imou: Network Services Security (/api/security)
+ * Uses distinct #net-sec-* IDs so there is zero DOM ID collision with maint.js.
+ * ========================================================================== */
+
+function renderDahuaNetSecurityBody(cam, sec) {
+  const box = $('net-security');
+  if (!box || !isActiveCam(cam)) return;
+  if (sec && sec.supported === false) {
+    box.innerHTML = '';
+    return;
+  }
+
+  const deviceName = sec.deviceName ?? sec.machineName ?? '';
+  const loginLock = !!(sec.loginLockEnabled ?? sec.lockLoginEnable);
+  const onvif = !!(sec.onvifEnabled ?? sec.onvifEnable);
+  const cgi = !!(sec.cgiEnabled ?? sec.cgiEnable);
+  const ssh = !!(sec.sshEnabled ?? sec.sshEnable);
+  const telnet = !!(sec.telnetEnabled ?? sec.telnetEnable);
+  const accessFilter = !!(sec.accessFilterEnabled ?? sec.accessFilterEnable);
+  const limited = !!sec.authorityLimited;
+  const denied = Array.isArray(sec.deniedTables) ? sec.deniedTables : [];
+
+  const authBadge = limited
+    ? '<span class="badge warn" data-testid="net-sec-authority-limited">🔒 Giới hạn quyền (Authority Limited)</span>'
+    : '<span class="pf-group-badge">DVRIP Security</span>';
+
+  const limitedBanner = limited
+    ? `<div class="pf-row pf-row-wide ivms-warn-banner" data-testid="net-sec-authority-banner">
+        <span aria-hidden="true">🔒</span>
+        <div><b>Tài khoản hiện tại bị giới hạn quyền quản trị:</b> Một số bảng cấu hình không thể đọc/ghi${denied.length ? ` (${escapeHtml(denied.join(', '))})` : ''}. Hãy dùng tài khoản <code>admin</code> để thay đổi đầy đủ.</div>
+      </div>`
+    : '';
+
+  box.innerHTML = `<section class="pf-group" data-testid="net-security-card">
+    <header class="pf-group-head">
+      <h4 class="pf-group-title">Bảo mật Dịch vụ Mạng (ONVIF / CGI / SSH / Telnet / AccessFilter)</h4>
+      ${authBadge}
+    </header>
+    <div class="pf-group-body">
+      ${limitedBanner}
+      <div class="field pf-row pf-row-wide">
+        <label for="net-sec-device-name">Tên thiết bị (Device Name)</label>
+        <input id="net-sec-device-name" type="text" maxlength="64" value="${escapeHtml(deviceName)}" placeholder="vd: NVR Tầng 1">
+      </div>
+      <div class="pf-row">
+        <label class="pf-toggle-row" for="net-sec-onvif">
+          <input type="checkbox" id="net-sec-onvif" data-testid="net-sec-onvif" ${onvif ? 'checked' : ''}>
+          <span class="pf-toggle-label">Bật dịch vụ ONVIF</span>
+        </label>
+      </div>
+      <div class="pf-row">
+        <label class="pf-toggle-row" for="net-sec-cgi">
+          <input type="checkbox" id="net-sec-cgi" data-testid="net-sec-cgi" ${cgi ? 'checked' : ''}>
+          <span class="pf-toggle-label">Bật HTTP CGI API</span>
+        </label>
+      </div>
+      <div class="pf-row">
+        <label class="pf-toggle-row" for="net-sec-ssh">
+          <input type="checkbox" id="net-sec-ssh" data-testid="net-sec-ssh" ${ssh ? 'checked' : ''}>
+          <span class="pf-toggle-label">Mở dịch vụ SSH</span>
+        </label>
+      </div>
+      <div class="pf-row">
+        <label class="pf-toggle-row" for="net-sec-telnet">
+          <input type="checkbox" id="net-sec-telnet" data-testid="net-sec-telnet" ${telnet ? 'checked' : ''}>
+          <span class="pf-toggle-label">Mở dịch vụ Telnet</span>
+        </label>
+      </div>
+      <div class="pf-row">
+        <label class="pf-toggle-row" for="net-sec-access-filter">
+          <input type="checkbox" id="net-sec-access-filter" data-testid="net-sec-access-filter" ${accessFilter ? 'checked' : ''}>
+          <span class="pf-toggle-label">Bộ lọc truy cập IP (Access Filter)</span>
+        </label>
+      </div>
+      <div class="pf-row">
+        <label class="pf-toggle-row" for="net-sec-login-lock">
+          <input type="checkbox" id="net-sec-login-lock" data-testid="net-sec-login-lock" ${loginLock ? 'checked' : ''}>
+          <span class="pf-toggle-label">Khóa đăng nhập sai (Login Lock)</span>
+        </label>
+      </div>
+      <div class="pf-row pf-row-wide ivms-warn-banner" id="net-sec-warn-banner" hidden></div>
+    </div>
+    <div class="ivms-card-foot">
+      <button class="btn btn-primary btn-sm" type="button" id="net-sec-save-btn" data-testid="net-sec-save-btn">Lưu bảo mật dịch vụ</button>
+      <button class="btn btn-ghost btn-sm" type="button" id="net-sec-refresh-btn">Đọc lại</button>
+      <span class="msg" id="net-sec-msg" style="margin:0"></span>
+    </div>
+  </section>`;
+
+  const syncWarn = () => {
+    const banner = $('net-sec-warn-banner');
+    if (!banner) return;
+    const notes = [];
+    if ($('net-sec-ssh')?.checked || $('net-sec-telnet')?.checked) {
+      notes.push('Nên TẮT SSH/Telnet khi không chẩn đoán kỹ thuật để giảm bề mặt tấn công mạng.');
+    }
+    if (notes.length) {
+      banner.hidden = false;
+      banner.innerHTML = `<span aria-hidden="true">⚠️</span><div>${notes.map(n => `<div>${escapeHtml(n)}</div>`).join('')}</div>`;
+    } else {
+      banner.hidden = true;
+      banner.innerHTML = '';
+    }
+  };
+  $('net-sec-ssh')?.addEventListener('change', syncWarn);
+  $('net-sec-telnet')?.addEventListener('change', syncWarn);
+  syncWarn();
+
+  $('net-sec-refresh-btn')?.addEventListener('click', () => loadDahuaNetSecurity(cam));
+
+  $('net-sec-save-btn')?.addEventListener('click', async ev => {
+    const btn = ev.currentTarget;
+    setBusy(btn, true, 'Đang lưu...');
+    setInlineMsg('net-sec-msg', '');
+    try {
+      const res = await api.post('api/security', {
+        id: cam.id,
+        deviceName: ($('net-sec-device-name')?.value || '').trim(),
+        loginLockEnabled: !!$('net-sec-login-lock')?.checked,
+        onvifEnabled: !!$('net-sec-onvif')?.checked,
+        cgiEnabled: !!$('net-sec-cgi')?.checked,
+        sshEnabled: !!$('net-sec-ssh')?.checked,
+        telnetEnabled: !!$('net-sec-telnet')?.checked,
+        accessFilterEnabled: !!$('net-sec-access-filter')?.checked,
+        timeoutSeconds: store.timeoutSec(),
+      });
+      if (!isActiveCam(cam)) return;
+      showToast('Đã lưu cấu hình bảo mật dịch vụ.', 'ok');
+      if (res && res.security) {
+        renderDahuaNetSecurityBody(cam, res.security);
+        setInlineMsg('net-sec-msg', 'Đã lưu và xác nhận từ thiết bị.', 'ok');
+      } else {
+        await loadDahuaNetSecurity(cam);
+      }
+    } catch (e) {
+      if (!isActiveCam(cam)) return;
+      setInlineMsg('net-sec-msg', 'Lỗi lưu bảo mật: ' + e.message, 'err');
+      showToast('Lỗi lưu bảo mật: ' + e.message, 'err');
+    } finally {
+      if (btn && btn.isConnected) setBusy(btn, false);
+    }
+  });
+}
+
+async function loadDahuaNetSecurity(cam) {
+  const box = $('net-security');
+  if (!box || !isActiveCam(cam)) return;
+  try {
+    const sec = await api.get('api/security', { id: cam.id, timeoutSeconds: store.timeoutSec() });
+    if (!isActiveCam(cam) || !$('net-security')) return;
+    renderDahuaNetSecurityBody(cam, sec || {});
+  } catch (_) {
+    if (!isActiveCam(cam) || !$('net-security')) return;
+    box.innerHTML = '';
   }
 }
 
@@ -472,7 +734,8 @@ function renderBody(net, wifi) {
   const defaultIface = (net.defaultInterface && net.interfaces[net.defaultInterface]) ? net.defaultInterface : ifaceNames[0];
   const iface = net.interfaces[defaultIface];
   const dns = Array.isArray(iface.DnsServers) ? iface.DnsServers : [];
-  const isHik = !!(device && device.vendor === 'hikvision');
+  const isHik = isHikCam(device);
+  const isDahua = isDahuaCam(device);
 
   let html = ifaceNames.length > 1
     ? `<div class="field field-sm"><label for="net-iface">Interface</label><select id="net-iface">${ifaceNames.map(n => `<option value="${escapeHtml(n)}" ${n === defaultIface ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select></div>`
@@ -527,9 +790,12 @@ function renderBody(net, wifi) {
       </div>`;
   }
 
-  if (isHik) {
+  if (isHik || isDahua) {
     html += '<div id="net-ezviz-cloud" class="section-gap"></div>';
     html += '<div id="net-advanced" class="section-gap"></div>';
+  }
+  if (isDahua) {
+    html += '<div id="net-security" class="section-gap"></div>';
   }
 
   body.innerHTML = html;
@@ -580,10 +846,16 @@ export async function load(cam) {
     try { wifi = await api.get('api/wifi', params); } catch (_) { /* no Wi-Fi radio */ }
     if (!isActiveCam(cam)) return;
     renderBody(net, wifi);
-    if (cam.vendor === 'hikvision') {
+    if (isHikCam(cam)) {
       await Promise.allSettled([
         loadEzvizCloud(cam),
         loadNetworkAdvanced(cam),
+      ]);
+    } else if (isDahuaCam(cam)) {
+      await Promise.allSettled([
+        loadEzvizCloud(cam),
+        loadNetworkAdvanced(cam),
+        loadDahuaNetSecurity(cam),
       ]);
     }
   } catch (e) {

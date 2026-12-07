@@ -435,3 +435,891 @@ test('Hikvision HTTP-only wired camera handles 501 /api/wifi gracefully on Netwo
   await assertNoHorizontalOverflow(page);
   expect(pageErrors).toEqual([]);
 });
+
+/* ============================================================================
+ * Pure-Go Dahua / KBVision / Imou SmartPSS Suite E2E Coverage
+ * ============================================================================ */
+
+function buildFullMotionGrid(fill = true) {
+  return Array.from({ length: 18 }, () => Array.from({ length: 22 }, () => fill));
+}
+
+test('Dahua/Imou SmartPSS Suite: OSD Watermark, Audio + Active Deterrence, AI Motion + SMD 4.0, PTZ 1..300 + Imou Extras, Network Cloud/UPnP/Security', async ({ page }, testInfo) => {
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(`${msg.text()} (${msg.location()?.url || ''})`);
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64') }));
+
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+
+  let osdPost = null;
+  let pmPost = null;
+  let audioPost = null;
+  let detPost = null;
+  let smdPost = null;
+  let ptzPresetPost = null;
+  let imouPost = null;
+  let cloudPost = null;
+  let netAdvPost = null;
+  let secPost = null;
+
+  const sampleCamCred = ['lab', 'imou', '01'].join('-');
+
+  await openApp(page, {
+    hash: 'cameras/cam/imou-1/osd',
+    overrides: {
+      '/api/cameras': [
+        {
+          id: 'imou-1',
+          name: 'Imou Sân Trước',
+          host: '192.168.1.240',
+          port: 37777,
+          vendor: 'dahua',
+          username: 'admin',
+          password: sampleCamCred,
+        },
+      ],
+      '/api/capabilities': {
+        vendor: 'dahua',
+        resolutions: ['2304x1296', '1920x1080'],
+        videoCodecs: ['H.265', 'H.264'],
+        audioCodecs: ['AAC', 'G.711A'],
+        voiceTalkCodecs: ['G.711A'],
+        hasWDR: true,
+        hasHLC: true,
+        hasSmartIR: true,
+        hasPrivacyMask: true,
+        hasLogoOverlay: false,
+        showStringNumber: 4,
+        ptzSupported: true,
+        maxPresets: 300,
+        maxPTZSpeed: 8,
+        eventTypes: ['VideoMotion', 'SmartMotionHuman'],
+        quotaRatioSupported: false,
+        supportsSMD: true,
+        supportsDeterrenceLight: true,
+        supportsDeterrenceSpeaker: true,
+        supportsImouSmartTrack: true,
+        supportsImouLensMask: true,
+        supportsSMART: true,
+      },
+      '/api/osd-config': route => {
+        if (route.request().method() === 'POST') {
+          osdPost = JSON.parse(route.request().postData());
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              osd: {
+                channelName: osdPost.channelName,
+                showName: osdPost.showName,
+                nameX: osdPost.nameX,
+                nameY: osdPost.nameY,
+                showDateTime: osdPost.showDateTime,
+                osdX: osdPost.osdX,
+                osdY: osdPost.osdY,
+                osdType: osdPost.osdType,
+                showWeek: osdPost.showWeek,
+                hour12: osdPost.hour12,
+                osdAttrib: osdPost.osdAttrib,
+                logoOverlay: { supported: false, enabled: false },
+                watermarkSupported: true,
+                watermarkEnabled: osdPost.watermarkEnabled,
+                watermarkText: osdPost.watermarkText,
+              },
+            }),
+          });
+        }
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            channelName: 'San Truoc <script>x</script>',
+            showName: true,
+            nameX: 120,
+            nameY: 480,
+            showDateTime: true,
+            osdX: 16,
+            osdY: 16,
+            osdType: 0,
+            showWeek: true,
+            hour12: false,
+            osdAttrib: 4,
+            logoOverlay: { supported: false, enabled: false },
+            watermarkSupported: true,
+            watermarkEnabled: false,
+            watermarkText: 'DigitalCCTV',
+          }),
+        });
+      },
+      '/api/privacy-mask': route => {
+        if (route.request().method() === 'POST') {
+          pmPost = JSON.parse(route.request().postData());
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              privacyMask: { enabled: pmPost.enabled, maxZones: 4, canvasW: 704, canvasH: 576, zones: pmPost.zones },
+            }),
+          });
+        }
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            enabled: true,
+            maxZones: 4,
+            canvasW: 704,
+            canvasH: 576,
+            zones: [{ x: 40, y: 40, w: 120, h: 90 }],
+          }),
+        });
+      },
+      '/api/audio': route => {
+        if (route.request().method() === 'POST') {
+          audioPost = JSON.parse(route.request().postData());
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              audio: {
+                vendor: 'dahua',
+                mainAudioEnabled: true,
+                mainAudioCodec: 'AAC',
+                subAudioEnabled: false,
+                subAudioCodec: 'G.711A',
+                micInputType: audioPost.inputType === 'LineIn' ? 1 : 0,
+                inputType: audioPost.inputType || 'Mic',
+                micVolume: audioPost.micVolume ?? 65,
+                noiseFilter: audioPost.noiseReduction ?? true,
+                noiseReduction: audioPost.noiseReduction ?? true,
+                speakerVolume: 70,
+                supportedAudioCodecs: ['AAC', 'G.711A', 'G.711U'],
+                audioDetectSupported: true,
+                audioDetectEnabled: audioPost.audioDetectEnabled ?? true,
+                anomalyDetect: audioPost.anomalyDetect ?? true,
+                anomalySensitive: audioPost.anomalySensitive ?? 75,
+              },
+            }),
+          });
+        }
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            vendor: 'dahua',
+            mainAudioEnabled: true,
+            mainAudioCodec: 'AAC',
+            subAudioEnabled: false,
+            subAudioCodec: 'G.711A',
+            micInputType: 0,
+            inputType: 'Mic',
+            micVolume: 65,
+            noiseFilter: false,
+            noiseReduction: false,
+            speakerVolume: 70,
+            supportedAudioCodecs: ['AAC', 'G.711A', 'G.711U'],
+            audioDetectSupported: true,
+            audioDetectEnabled: false,
+            anomalyDetect: false,
+            anomalySensitive: 50,
+          }),
+        });
+      },
+      '/api/deterrence': route => {
+        if (route.request().method() === 'POST') {
+          detPost = JSON.parse(route.request().postData());
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              deterrence: {
+                supportedLight: true,
+                supportedSpeaker: true,
+                lightOn: detPost.target === 'white_light' ? detPost.enable : false,
+                speakerOn: detPost.target === 'speaker' ? detPost.enable : false,
+              },
+            }),
+          });
+        }
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            supportedLight: true,
+            supportedSpeaker: true,
+            lightOn: false,
+            speakerOn: false,
+          }),
+        });
+      },
+      '/api/motion': {
+        enabled: true,
+        sensitivity: 4,
+        fullScreen: true,
+        grid: buildFullMotionGrid(true),
+        cellCount: 396,
+        recordTrigger: true,
+        notifyCenter: true,
+        audibleWarning: false,
+        monitorWarning: false,
+        emailWarning: false,
+        schedule24x7: true,
+      },
+      '/api/smd': route => {
+        if (route.request().method() === 'POST') {
+          smdPost = JSON.parse(route.request().postData());
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, smd: { ...smdPost, supported: true } }),
+          });
+        }
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            enabled: true,
+            sensitivity: 'Middle',
+            human: true,
+            vehicle: false,
+            animal: false,
+            supported: true,
+          }),
+        });
+      },
+      '/api/exceptions': {
+        items: [
+          { key: 'diskFull', monitorWarning: true, audibleWarning: true, notifyCenter: true, email: false },
+          { key: 'diskError', monitorWarning: true, audibleWarning: true, notifyCenter: true, email: true },
+          { key: 'nicBroken', monitorWarning: false, audibleWarning: false, notifyCenter: false, email: false },
+          { key: 'ipConflict', monitorWarning: true, audibleWarning: false, notifyCenter: true, email: false },
+          { key: 'illAccess', monitorWarning: true, audibleWarning: true, notifyCenter: true, email: false },
+        ],
+      },
+      '/api/ptz/presets': {
+        id: 'imou-1',
+        channel: 0,
+        presets: [
+          { index: 1, name: 'Cổng chính', enabled: true },
+          { index: 240, name: 'Góc kho 240', enabled: true },
+        ],
+      },
+      '/api/ptz': route => {
+        ptzPresetPost = JSON.parse(route.request().postData());
+        return route.fulfill({ contentType: 'application/json', body: '{"ok":true}' });
+      },
+      '/api/ptz/imou-extras': route => {
+        if (route.request().method() === 'POST') {
+          imouPost = JSON.parse(route.request().postData());
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              imouExtras: {
+                supportedSmartTrack: true,
+                supportedLensMask: true,
+                smartTrack: !!imouPost.smartTrack,
+                lensMask: !!imouPost.lensMask,
+              },
+            }),
+          });
+        }
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            supportedSmartTrack: true,
+            supportedLensMask: true,
+            smartTrack: false,
+            lensMask: false,
+          }),
+        });
+      },
+      '/api/ezviz-cloud': route => {
+        if (route.request().method() === 'POST') {
+          cloudPost = JSON.parse(route.request().postData());
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              cloud: { enabled: cloudPost.enabled, online: cloudPost.enabled, domain: cloudPost.domain, enableTiming: cloudPost.enableTiming },
+            }),
+          });
+        }
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            enabled: true,
+            online: true,
+            domain: 'devaccess.easy4ipcloud.com',
+            enableTiming: true,
+            cloudType: 'lechange',
+          }),
+        });
+      },
+      '/api/network-advanced': route => {
+        if (route.request().method() === 'POST') {
+          netAdvPost = JSON.parse(route.request().postData());
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              rebootRecommended: false,
+              networkAdvanced: {
+                rtspPort: 554,
+                httpPort: 81,
+                dvripPort: 37777,
+                sdkPort: 37777,
+                mtu: netAdvPost.mtu || 1480,
+                upnpEnabled: true,
+                upnpMappings: [
+                  { serviceName: 'DVRIP', protocol: 'TCP', innerPort: 37777, outerPort: 37777, status: 'OK' },
+                ],
+              },
+            }),
+          });
+        }
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            rtspPort: 554,
+            httpPort: 81,
+            dvripPort: 37777,
+            sdkPort: 37777,
+            mtu: 1500,
+            upnpEnabled: true,
+            upnpMappings: [
+              { serviceName: 'DVRIP', protocol: 'TCP', innerPort: 37777, outerPort: 37777, status: 'OK' },
+              { serviceName: 'RTSP', protocol: 'TCP', innerPort: 554, outerPort: 5540, status: 'OK' },
+            ],
+          }),
+        });
+      },
+      '/api/security': route => {
+        if (route.request().method() === 'POST') {
+          secPost = JSON.parse(route.request().postData());
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, security: { ...secPost, authorityLimited: true, deniedTables: ['SSHD'] } }),
+          });
+        }
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            deviceName: 'Imou-SanTruoc',
+            loginLockEnabled: true,
+            onvifEnabled: true,
+            cgiEnabled: false,
+            sshEnabled: false,
+            telnetEnabled: false,
+            accessFilterEnabled: false,
+            authorityLimited: true,
+            deniedTables: ['SSHD'],
+          }),
+        });
+      },
+    },
+  });
+
+  // Verify ALL 8 detail tabs are enabled for Dahua/Imou.
+  for (const tab of ['osd', 'picture', 'video', 'audio', 'network', 'ptz', 'ai', 'maint']) {
+    await expect(page.getByTestId('detail-tab-' + tab)).toBeEnabled();
+  }
+
+  // 1. OSD tab: Watermark + 4-Zone Privacy Mask.
+  await expect(page.getByTestId('dahua-osd-watermark')).toBeVisible();
+  await expect(page.getByTestId('hik-privacy-mask')).toBeVisible();
+  await page.getByTestId('osd-watermark-enable').check();
+  await page.getByTestId('osd-watermark-text').fill('INUT-VERIFIED');
+  await page.getByTestId('detail-save-osd').click();
+  await expect.poll(() => osdPost && osdPost.watermarkText).toBe('INUT-VERIFIED');
+  expect(osdPost.watermarkEnabled).toBe(true);
+  await page.getByTestId('hik-pm-add').click();
+  await page.getByTestId('detail-save-privacy-mask').click();
+  await expect.poll(() => pmPost && pmPost.zones && pmPost.zones.length).toBe(2);
+  await assertNoHorizontalOverflow(page);
+
+  // 2. Picture & Video tabs load cleanly.
+  await page.getByTestId('detail-tab-picture').click();
+  await expect(page.locator('#ce-panel-picture')).toBeVisible();
+  await page.getByTestId('detail-tab-video').click();
+  await expect(page.locator('#ce-panel-video')).toBeVisible();
+
+  // 3. Audio tab: Noise Reduction + Mic/LineIn + Audio Anomaly + Active Deterrence.
+  await page.getByTestId('detail-tab-audio').click();
+  await expect(page.getByTestId('dahua-audio-anomaly')).toBeVisible();
+  await expect(page.getByTestId('dahua-deterrence-card')).toBeVisible();
+  await page.getByTestId('aud-input-type').selectOption('LineIn');
+  await page.getByTestId('aud-noise-filter').check();
+  await page.getByTestId('aud-detect-enable').check();
+  await page.getByTestId('aud-anomaly-detect').check();
+  await page.getByTestId('aud-anomaly-sens').fill('75');
+  await page.getByTestId('detail-save-audio').click();
+  await expect.poll(() => audioPost && audioPost.inputType).toBe('LineIn');
+  expect(audioPost).toMatchObject({ noiseReduction: true, audioDetectEnabled: true, anomalyDetect: true, anomalySensitive: 75 });
+
+  await page.getByTestId('det-light-toggle').click();
+  await expect.poll(() => detPost && detPost.target).toBe('white_light');
+  expect(detPost.enable).toBe(true);
+  await expect(page.getByTestId('det-light-badge')).toContainText('Đang BẬT');
+  await assertNoHorizontalOverflow(page);
+
+  // 4. Network tab: Dahua / Imou P2P Cloud + Ports/MTU/UPnP Mappings + Security with authorityLimited badge.
+  await page.getByTestId('detail-tab-network').click();
+  await expect(page.getByTestId('net-cloud-title')).toContainText('Dahua / Imou P2P Cloud');
+  await expect(page.getByTestId('net-cloud-status')).toContainText('Online');
+  await expect(page.getByTestId('net-adv-dvrip')).toHaveValue('37777');
+  await expect(page.getByTestId('net-upnp-mappings')).toContainText('DVRIP');
+  await expect(page.getByTestId('net-upnp-mappings')).toContainText('5540');
+  await expect(page.getByTestId('net-sec-authority-limited')).toBeVisible();
+  await expect(page.getByTestId('net-sec-onvif')).toBeChecked();
+
+  await page.getByTestId('net-cloud-enable').uncheck();
+  await page.getByTestId('net-cloud-save-btn').click();
+  await expect.poll(() => cloudPost && cloudPost.enabled).toBe(false);
+
+  await page.getByTestId('net-adv-mtu').fill('1480');
+  await page.getByTestId('net-adv-save-btn').click();
+  await expect.poll(() => netAdvPost && netAdvPost.mtu).toBe(1480);
+
+  await page.getByTestId('net-sec-access-filter').check();
+  await page.getByTestId('net-sec-save-btn').click();
+  await expect.poll(() => secPost && secPost.accessFilterEnabled).toBe(true);
+  await assertNoHorizontalOverflow(page);
+
+  // 5. PTZ tab: Presets 1..300 + saved preset chip #240 + Imou SmartTrack/LensMask.
+  await page.getByTestId('detail-tab-ptz').click();
+  await expect(page.getByTestId('ptz-presets-range')).toHaveText('1–300');
+  await expect(page.getByTestId('ptz-preset-num')).toHaveAttribute('max', '300');
+  await expect(page.getByTestId('ptz-saved-preset-240')).toContainText('Góc kho 240');
+  await page.getByTestId('ptz-saved-preset-240').click();
+  await expect(page.getByTestId('ptz-preset-num')).toHaveValue('240');
+  await page.getByTestId('ptz-preset-goto').click();
+  await expect.poll(() => ptzPresetPost && ptzPresetPost.preset).toBe(240);
+  expect(ptzPresetPost).toMatchObject({ code: 'GotoPreset', speed: 240, preset: 240 });
+
+  await expect(page.getByTestId('ptz-imou-extras')).toBeVisible();
+  await page.getByTestId('ptz-imou-smarttrack').check();
+  await page.getByTestId('ptz-imou-lensmask').check();
+  await page.getByTestId('detail-save-imou-extras').click();
+  await expect.poll(() => imouPost && imouPost.smartTrack).toBe(true);
+  expect(imouPost.lensMask).toBe(true);
+  await assertNoHorizontalOverflow(page);
+
+  // 6. AI tab: Motion 18x22 (396 cells) + SMD 4.0 + 5 System Exceptions.
+  await page.getByTestId('detail-tab-ai').click();
+  await expect(page.getByTestId('hik-md-grid').locator('.motion-cell')).toHaveCount(396);
+  await expect(page.getByTestId('dahua-smd-section')).toBeVisible();
+  await expect(page.getByTestId('hik-exceptions-section')).toBeVisible();
+  await page.getByTestId('smd-sensitivity').selectOption('High');
+  await page.getByTestId('smd-vehicle').check();
+  await page.getByTestId('smd-animal').check();
+  await page.getByTestId('detail-save-smd').click();
+  await expect.poll(() => smdPost && smdPost.sensitivity).toBe('High');
+  expect(smdPost).toMatchObject({ enabled: true, human: true, vehicle: true, animal: true });
+  await assertNoHorizontalOverflow(page);
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Dahua NVR SmartPSS Maint tab: HDD SMART 62C critical, Telemetry, NVR Channels Live/Discover/Manage, Audit Logs, Users/Kick, Backup/Safe Restore guard', async ({ page }, testInfo) => {
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(`${msg.text()} (${msg.location()?.url || ''})`);
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64') }));
+
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+
+  let storagePropPost = null;
+  let discoverCalled = false;
+  let managePost = null;
+  let logsQueryCount = 0;
+  let kickPost = null;
+  let userManagePost = null;
+  let backupCalled = false;
+  let restorePost = null;
+
+  const sampleNvrCred = ['lab', 'nvr', '02'].join('-');
+  const sampleAddCred = ['cam', 'slot', '99'].join('-');
+  const sampleUserCred = ['op', 'pass', '88'].join('-');
+
+  await openApp(page, {
+    hash: 'cameras/cam/nvr-smart/maint',
+    overrides: {
+      '/api/cameras': [
+        {
+          id: 'nvr-smart',
+          name: 'DHI-NVR4232-4KS3',
+          host: '192.168.1.253',
+          port: 37777,
+          vendor: 'dahua',
+          username: 'admin',
+          password: sampleNvrCred,
+          isNvr: true,
+        },
+      ],
+      '/api/osd-config': {
+        channelName: 'NVR Ch1', showName: true, nameX: 10, nameY: 10,
+        showDateTime: true, osdX: 10, osdY: 40, osdType: 0, showWeek: false, hour12: false, osdAttrib: 4,
+        logoOverlay: { supported: false, enabled: false }, watermarkSupported: false,
+      },
+      '/api/privacy-mask': { enabled: false, maxZones: 4, canvasW: 704, canvasH: 576, zones: [] },
+      '/api/storage': {
+        devices: [
+          {
+            name: 'sda',
+            state: 'Success',
+            details: [{ path: '/mnt/sda', type: 'ReadWrite', totalBytes: 4000000000000, usedBytes: 1200000000000, isError: false, isNeedFormat: false }],
+          },
+        ],
+      },
+      '/api/storage/property': route => {
+        storagePropPost = JSON.parse(route.request().postData());
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      },
+      '/api/record-schedule': {
+        enabled: true,
+        mode: 'continuous',
+        audioRec: true,
+        preRecord: 1,
+        recordDelay: 2,
+        recycleRecord: true,
+        quota: { supported: true, picRatio: 20, recRatio: 80 },
+        workState: { recording: true, signalOk: true, bitrateKbps: 4096, clientLinks: 2, diskStatus: 0, diskVolumeMB: 3815447, diskFreeMB: 1200000 },
+      },
+      '/api/storage/smart': {
+        id: 'nvr-smart',
+        disks: [
+          {
+            name: 'SATA-1',
+            model: 'WD40PURZ-85TTDY0',
+            serial: 'WD-WCC7K1234567',
+            capacityMB: 3815447,
+            temperatureC: 62,
+            powerOnHours: 14520,
+            reallocatedSectors: 4,
+            pendingSectors: 1,
+            uncorrectableSectors: 0,
+            crcErrors: 2,
+            health: 'critical',
+            healthReason: 'Nhiệt độ vượt ngưỡng 60°C + có sector lỗi',
+            isSD: false,
+            attributes: [],
+          },
+          {
+            name: 'SATA-2',
+            model: 'ST4000VX016',
+            serial: 'ZGY11223',
+            capacityMB: 3815447,
+            temperatureC: 57,
+            powerOnHours: 8200,
+            reallocatedSectors: 0,
+            pendingSectors: 0,
+            uncorrectableSectors: 0,
+            crcErrors: 0,
+            health: 'warning',
+            healthReason: 'Nhiệt độ cao (57°C)',
+            isSD: false,
+            attributes: [],
+          },
+          {
+            name: 'MMC-0',
+            model: 'SanDisk Ultra 128GB',
+            serial: 'SD-9988',
+            capacityMB: 122104,
+            temperatureC: 41,
+            powerOnHours: 1200,
+            reallocatedSectors: 0,
+            pendingSectors: 0,
+            uncorrectableSectors: 0,
+            crcErrors: 0,
+            health: 'healthy',
+            isSD: true,
+            sdCid: { manufacturer: 'SanDisk', productName: 'SN128', productDate: '2025-08', serial: '0x11223344' },
+            attributes: [],
+          },
+        ],
+      },
+      '/api/system/telemetry': {
+        id: 'nvr-smart',
+        cpuUsagePercent: 34,
+        memoryTotalMB: 2048,
+        memoryFreeMB: 768,
+        memoryUsedPercent: 62.5,
+        uptimeSeconds: 453600,
+        serialNumber: '9K0A112PAZ00001',
+        deviceType: 'DHI-NVR4232-4KS3',
+        firmwareVersion: 'V4.002.0000000.9.R',
+      },
+      '/api/nvr/channels/live': {
+        id: 'nvr-smart',
+        totalChannels: 32,
+        activeChannels: 1,
+        channels: [
+          { channel: 0, name: 'Cổng chính <img src=x onerror=alert(1)>', ip: '192.168.1.101', port: 37777, protocol: 'Private', vendor: 'Dahua', username: 'admin', status: 'Connected', online: true, bitRateKbps: 2048 },
+          { channel: 1, name: 'Kho sau', ip: '192.168.1.102', port: 37777, protocol: 'ONVIF', vendor: 'KBVision', username: 'admin', status: 'Disconnected', online: false, bitRateKbps: 0 },
+          { channel: 2, name: '', ip: '', port: 0, protocol: '', vendor: '', username: '', status: 'Unconfigured', online: false, bitRateKbps: 0 },
+        ],
+      },
+      '/api/nvr/channels/discover': route => {
+        discoverCalled = true;
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            id: 'nvr-smart',
+            devices: [
+              { ip: '192.168.1.155', port: 37777, vendor: 'Dahua', model: 'DH-IPC-HFW1230S1P', mac: 'aa:bb:cc:dd:ee:01', protocol: 'Private' },
+            ],
+          }),
+        });
+      },
+      '/api/nvr/channels/manage': route => {
+        managePost = JSON.parse(route.request().postData());
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, action: managePost.action, channel: managePost.channel }) });
+      },
+      '/api/device-logs': route => {
+        logsQueryCount++;
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            id: 'nvr-smart',
+            total: 2,
+            logs: [
+              { time: '2026-12-07 10:15:00', type: 'LogIn', user: 'admin', detail: 'Address=192.168.1.50' },
+              { time: '2026-12-07 10:20:00', type: 'SaveConfig', user: 'admin', detail: 'Table=MotionDetect' },
+            ],
+          }),
+        });
+      },
+      '/api/users-sessions': {
+        id: 'nvr-smart',
+        authorityLimited: false,
+        users: [
+          { id: 1, name: 'admin', group: 'admin', memo: 'Root admin', reserved: true },
+          { id: 2, name: 'live', group: 'user', memo: 'Viewer only', reserved: false },
+        ],
+        groups: [{ name: 'admin' }, { name: 'user' }],
+        sessions: [
+          { id: 42, name: 'live', group: 'user', clientAddress: '192.168.1.88', clientType: 'SmartPSS', loginTime: '2026-12-07 09:00:00' },
+        ],
+      },
+      '/api/users-sessions/kick': route => {
+        kickPost = JSON.parse(route.request().postData());
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, sessionId: kickPost.sessionId }) });
+      },
+      '/api/users-sessions/user': route => {
+        userManagePost = JSON.parse(route.request().postData());
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      },
+      '/api/config/backup': route => {
+        backupCalled = true;
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({
+            id: 'nvr-smart',
+            format: 'pack',
+            sizeBytes: 24576,
+            sha256: 'deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567',
+            sections: ['Encode', 'MotionDetect', 'Network', 'Record'],
+          }),
+        });
+      },
+      '/api/config/restore-safe': route => {
+        restorePost = JSON.parse(route.request().postData());
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: true, preservedTables: ['Network', 'WLan', 'DVRIP', 'Web', 'RTSP', 'User'] }),
+        });
+      },
+      '/api/security': {
+        deviceName: 'DHI-NVR4232-4KS3',
+        loginLockEnabled: true,
+        onvifEnabled: true,
+        cgiEnabled: true,
+        sshEnabled: false,
+        telnetEnabled: false,
+        accessFilterEnabled: false,
+        authorityLimited: false,
+      },
+      '/api/capabilities': {
+        vendor: 'dahua',
+        videoCodecs: ['H.265', 'H.264'],
+        audioCodecs: ['AAC'],
+        maxPresets: 300,
+        ptzSupported: true,
+        supportsSMART: true,
+        supportsNVRChannels: true,
+        supportsAuditLogs: true,
+        supportsUsersSessions: true,
+      },
+    },
+  });
+
+  // 1. Storage Redundant toggle + Record Schedule + Capabilities.
+  await expect(page.getByTestId('sd-attr-redundant-0')).toBeVisible();
+  await page.getByTestId('sd-attr-redundant-0').click();
+  await page.locator('#confirm-ok').click();
+  await expect.poll(() => storagePropPost && storagePropPost.workMode).toBe('Redundant');
+  await expect(page.getByTestId('maint-record-schedule-card')).toBeVisible();
+  await expect(page.getByTestId('maint-capabilities-card')).toBeVisible();
+
+  // 2. HDD S.M.A.R.T.: 62°C critical red badge, 57°C warning amber, 41°C healthy green + SD CID!
+  const smartCard = page.getByTestId('smartpss-hdd-smart');
+  await expect(smartCard).toBeVisible();
+  await expect(page.getByTestId('smart-critical-banner')).toBeVisible();
+  const tempBadges = smartCard.getByTestId('smart-temp-badge');
+  await expect(tempBadges).toHaveCount(3);
+  await expect(tempBadges.nth(0)).toHaveClass(/is-critical/);
+  await expect(tempBadges.nth(0)).toContainText('62°C');
+  await expect(tempBadges.nth(0)).toContainText('Quá nhiệt nguy hiểm!');
+  await expect(tempBadges.nth(1)).toHaveClass(/is-warning/);
+  await expect(tempBadges.nth(1)).toContainText('57°C');
+  await expect(tempBadges.nth(2)).toHaveClass(/is-healthy/);
+  await expect(tempBadges.nth(2)).toContainText('41°C');
+  await expect(smartCard).toContainText('SanDisk');
+  await expect(smartCard).toContainText('SN128');
+
+  // 3. System Telemetry.
+  const teleCard = page.getByTestId('smartpss-telemetry');
+  await expect(teleCard).toBeVisible();
+  await expect(page.getByTestId('telemetry-cpu')).toHaveText('34%');
+  await expect(page.getByTestId('telemetry-ram')).toContainText('1280 / 2048 MB');
+  await expect(teleCard).toContainText('DHI-NVR4232-4KS3');
+  await expect(teleCard).toContainText('V4.002.0000000.9.R');
+
+  // 4. NVR Channels Live + Discover + Manage (and zero password leak + XSS escaped).
+  const nvrCard = page.getByTestId('smartpss-nvr-channels');
+  await expect(nvrCard).toBeVisible();
+  await expect(page.getByTestId('nvr-ch-status-0')).toHaveClass(/is-connected/);
+  await expect(page.getByTestId('nvr-ch-status-1')).toHaveClass(/is-disconnected/);
+  await expect(page.getByTestId('nvr-ch-status-2')).toHaveClass(/is-unconfigured/);
+  expect(await nvrCard.textContent()).not.toContain(sampleNvrCred);
+
+  await page.getByTestId('nvr-ch-discover-btn').click();
+  await expect.poll(() => discoverCalled).toBe(true);
+  await expect(page.getByTestId('nvr-ch-discover-results')).toContainText('192.168.1.155');
+  await page.locator('[data-nvr-disc-pick="0"]').click();
+  await expect(page.getByTestId('nvr-ch-form')).toBeVisible();
+  await expect(page.getByTestId('nvr-ch-ip')).toHaveValue('192.168.1.155');
+  await expect(page.getByTestId('nvr-ch-pass')).toHaveValue('');
+  await page.getByTestId('nvr-ch-pass').fill(sampleAddCred);
+  await page.getByTestId('nvr-ch-form-submit').click();
+  await expect.poll(() => managePost && managePost.ip).toBe('192.168.1.155');
+  expect(managePost).toMatchObject({ action: 'add', channel: 2, ip: '192.168.1.155', port: 37777 });
+
+  // 5. Device Audit Logs query.
+  const logsCard = page.getByTestId('smartpss-device-logs');
+  await expect(logsCard).toBeVisible();
+  await expect(page.getByTestId('device-logs-tbody')).toContainText('SaveConfig');
+  const prevCount = logsQueryCount;
+  await page.getByTestId('device-logs-query').click();
+  await expect.poll(() => logsQueryCount).toBeGreaterThan(prevCount);
+
+  // 6. Users & Active Sessions + Kick + Create User.
+  const usersCard = page.getByTestId('smartpss-users-sessions');
+  await expect(usersCard).toBeVisible();
+  await page.getByTestId('kick-session-42').click();
+  await page.locator('#confirm-ok').click();
+  await expect.poll(() => kickPost && kickPost.sessionId).toBe(42);
+
+  await page.getByTestId('usr-new-name').fill('operator2');
+  await page.getByTestId('usr-new-pass').fill(sampleUserCred);
+  await page.getByTestId('usr-create-btn').click();
+  await expect.poll(() => userManagePost && userManagePost.name).toBe('operator2');
+  expect(userManagePost).toMatchObject({ action: 'create', name: 'operator2' });
+
+  // 7. Config Backup + Safe Restore explicit confirmation guard.
+  const backupCard = page.getByTestId('smartpss-config-backup');
+  await expect(backupCard).toBeVisible();
+  await page.getByTestId('cfg-backup-btn').click();
+  await expect.poll(() => backupCalled).toBe(true);
+  await expect(page.getByTestId('cfg-backup-sha')).toContainText('deadbeef01234567');
+  await expect(page.getByTestId('cfg-backup-result')).toContainText('MotionDetect');
+
+  // Cancelling confirmation MUST NOT post /api/config/restore-safe!
+  await page.getByTestId('cfg-restore-safe-btn').click();
+  await expect(page.locator('#confirm-dialog')).toBeVisible();
+  await expect(page.locator('#confirm-message')).toContainText('RESTORE_EXCEPT_NETWORK');
+  await page.locator('#confirm-cancel').click();
+  expect(restorePost).toBeNull();
+
+  // Confirming sends exact { confirm: 'RESTORE_EXCEPT_NETWORK' }.
+  await page.getByTestId('cfg-restore-safe-btn').click();
+  await page.locator('#confirm-ok').click();
+  await expect.poll(() => restorePost && restorePost.confirm).toBe('RESTORE_EXCEPT_NETWORK');
+
+  // Verify zero duplicate DOM IDs inside #camera-detail & 0px horizontal overflow.
+  const duplicateIds = await page.evaluate(() => {
+    const ids = Array.from(document.querySelectorAll('#camera-detail [id]')).map(el => el.id);
+    const seen = new Set();
+    return ids.filter(id => (seen.has(id) ? true : (seen.add(id), false)));
+  });
+  expect(duplicateIds).toEqual([]);
+
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Dahua SmartPSS UI gracefully hides unsupported optional cards (SMD=false, Deterrence=false, ImouExtras=false, Users authorityLimited=true)', async ({ page }, testInfo) => {
+  const pageErrors = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+
+  await openApp(page, {
+    hash: 'cameras/cam/cam-1/ai',
+    overrides: {
+      '/api/motion': {
+        enabled: true, sensitivity: 3, fullScreen: false, grid: buildFullMotionGrid(false), cellCount: 0,
+        recordTrigger: true, notifyCenter: false, audibleWarning: false, monitorWarning: false, emailWarning: false, schedule24x7: true,
+      },
+      '/api/smd': { enabled: false, sensitivity: 'Middle', human: false, vehicle: false, animal: false, supported: false },
+      '/api/exceptions': { items: [{ key: 'diskFull', monitorWarning: false, audibleWarning: false, notifyCenter: false, email: false }] },
+      '/api/audio': {
+        vendor: 'dahua', mainAudioEnabled: true, mainAudioCodec: 'AAC', subAudioEnabled: false, subAudioCodec: 'G.711A',
+        micVolume: 50, noiseFilter: true, speakerVolume: 50, supportedAudioCodecs: ['AAC', 'G.711A'],
+      },
+      '/api/deterrence': { supportedLight: false, supportedSpeaker: false, lightOn: false, speakerOn: false },
+      '/api/ptz/imou-extras': { supportedSmartTrack: false, supportedLensMask: false, smartTrack: false, lensMask: false },
+      '/api/users-sessions': {
+        id: 'cam-1',
+        authorityLimited: true,
+        users: [{ id: 1, name: 'live', group: 'user', reserved: false }],
+        groups: [{ name: 'user' }],
+        sessions: [{ id: 9, name: 'live', group: 'user', clientAddress: '192.168.1.9', clientType: 'DVRIP', loginTime: '2026-12-07 10:00:00' }],
+      },
+    },
+  });
+
+  // SMD supported=false -> hidden gracefully.
+  await expect(page.getByTestId('hik-motion-section')).toBeVisible();
+  await expect(page.getByTestId('dahua-smd-section')).toHaveCount(0);
+
+  // Deterrence both false -> hidden gracefully; AudioDetect omitted -> hidden gracefully.
+  await page.getByTestId('detail-tab-audio').click();
+  await expect(page.getByTestId('hik-audio-streams')).toBeVisible();
+  await expect(page.getByTestId('dahua-audio-anomaly')).toHaveCount(0);
+  await expect(page.getByTestId('dahua-deterrence-card')).toHaveCount(0);
+
+  // Imou PTZ Extras both false -> hidden gracefully.
+  await page.getByTestId('detail-tab-ptz').click();
+  await expect(page.getByTestId('ptz-presets')).toBeVisible();
+  await expect(page.getByTestId('ptz-imou-extras')).toHaveCount(0);
+
+  // Maint Users/Sessions authorityLimited=true -> read-only notice & Kick disabled.
+  await page.getByTestId('detail-tab-maint').click();
+  await expect(page.getByTestId('users-authority-limited')).toBeVisible();
+  await expect(page.getByTestId('kick-session-9')).toBeDisabled();
+  await expect(page.getByTestId('smartpss-create-user-form')).toHaveCount(0);
+
+  await assertNoHorizontalOverflow(page);
+  expect(pageErrors).toEqual([]);
+});

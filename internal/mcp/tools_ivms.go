@@ -513,8 +513,12 @@ func registerIVMSTools(r *Registry, cfg *config.Config, inv *config.Inventory) {
 			err := fmt.Errorf("code must be GotoPreset, SetPreset, or ClearPreset (got %q)", code)
 			return NewErrorResult(err.Error()), err
 		}
-		if req.Preset < 1 || req.Preset > 32 {
-			err := fmt.Errorf("preset must be between 1 and 32 (got %d)", req.Preset)
+		maxPreset := 32
+		if dev, found := inv.Get(strings.TrimSpace(req.ID)); found && dev.Vendor == config.VendorDahua {
+			maxPreset = 300
+		}
+		if req.Preset < 1 || req.Preset > maxPreset {
+			err := fmt.Errorf("preset must be between 1 and %d (got %d)", maxPreset, req.Preset)
 			return NewErrorResult(err.Error()), err
 		}
 		if req.Channel < 0 {

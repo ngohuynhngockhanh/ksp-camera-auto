@@ -590,15 +590,17 @@
     transition: width 160ms ease;
   }
 
-  /* Quick Storage R/W vs R/O Toggle */
+  /* Quick Storage R/W vs R/O vs Redundant Toggle */
   .sd-attr-bar {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 4px;
     padding: 3px;
     border-radius: var(--radius);
     border: 1px solid var(--border);
     background: var(--surface-2);
+    max-width: 100%;
   }
 
   .sd-attr-btn {
@@ -633,6 +635,12 @@
     background: var(--warning-bg);
     border-color: var(--warning);
     color: var(--warning);
+  }
+
+  .sd-attr-btn[data-sd-attr="1"].is-active {
+    background: var(--glass-bg-accent);
+    border-color: var(--info);
+    color: var(--info);
   }
 
   /* EZVIZ Cloud Status Badge */
@@ -873,6 +881,251 @@
     padding: 5px 7px;
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+  }
+
+  /* ========================================================================
+     Dahua / KBVision / Imou SmartPSS Suite Controls (Dark Cockpit & Light)
+     ======================================================================== */
+
+  .chip-btn.is-active {
+    background: var(--glass-bg-accent);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  /* Active Deterrence rows (audio.js) */
+  .smartpss-det-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .smartpss-det-row.is-unsupported {
+    opacity: 0.62;
+  }
+  .smartpss-det-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  /* HDD S.M.A.R.T. thermal & sector health badges (maint.js) */
+  .smart-alert-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    font-size: 0.82rem;
+    line-height: 1.45;
+  }
+  .smart-alert-banner.is-critical {
+    border: 1px solid rgba(248, 113, 113, 0.45);
+    border-left: 3px solid var(--danger);
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
+  .smart-alert-banner.is-warning {
+    border: 1px solid rgba(251, 191, 36, 0.4);
+    border-left: 3px solid var(--warning);
+    background: var(--warning-bg);
+    color: var(--warning);
+  }
+
+  .smart-temp-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 9px;
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-2);
+  }
+  .smart-temp-badge.is-healthy {
+    background: var(--success-bg);
+    color: var(--success);
+    border-color: rgba(52, 211, 153, 0.38);
+  }
+  .smart-temp-badge.is-warning {
+    background: var(--warning-bg);
+    color: var(--warning);
+    border-color: rgba(251, 191, 36, 0.42);
+  }
+  .smart-temp-badge.is-critical {
+    background: var(--danger-bg);
+    color: var(--danger);
+    border-color: rgba(248, 113, 113, 0.48);
+  }
+
+  .smart-sector-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .smart-sector-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.71rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .smart-sector-pill.is-warn {
+    background: var(--warning-bg);
+    border-color: rgba(251, 191, 36, 0.4);
+    color: var(--warning);
+    font-weight: 700;
+  }
+  .smart-sector-pill.is-crit {
+    background: var(--danger-bg);
+    border-color: rgba(248, 113, 113, 0.45);
+    color: var(--danger);
+    font-weight: 700;
+  }
+
+  /* System Telemetry KPI cards & progress bars */
+  .smartpss-telemetry-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+    gap: 10px;
+    width: 100%;
+  }
+  .smartpss-metric-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    min-width: 0;
+  }
+  .smartpss-metric-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.82rem;
+    min-width: 0;
+  }
+  .smartpss-metric-head strong {
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .smartpss-bar {
+    height: 7px;
+    width: 100%;
+    border-radius: var(--radius-pill);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .smartpss-bar-fill {
+    height: 100%;
+    border-radius: var(--radius-pill);
+    transition: width 180ms ease;
+  }
+  .smartpss-bar-fill.is-healthy { background: var(--success); }
+  .smartpss-bar-fill.is-warning { background: var(--warning); }
+  .smartpss-bar-fill.is-critical { background: var(--danger); }
+
+  /* NVR Channel live status badges */
+  .nvr-ch-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    font-size: 0.74rem;
+    font-weight: 700;
+    white-space: nowrap;
+    border: 1px solid var(--border);
+  }
+  .nvr-ch-status.is-connected {
+    background: var(--success-bg);
+    color: var(--success);
+    border-color: rgba(52, 211, 153, 0.38);
+  }
+  .nvr-ch-status.is-disconnected {
+    background: var(--danger-bg);
+    color: var(--danger);
+    border-color: rgba(248, 113, 113, 0.45);
+  }
+  .nvr-ch-status.is-unconfigured {
+    background: var(--surface-2);
+    color: var(--muted);
+    border-color: var(--border);
+  }
+
+  /* Inline forms (NVR Channel Add/Edit, Create User, Config Backup result) */
+  .smartpss-inline-form {
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    max-width: 100%;
+    overflow: visible;
+  }
+
+  /* Device Audit Logs toolbar & scrollable table */
+  .smartpss-log-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px 10px;
+  }
+  .smartpss-log-toolbar .field {
+    flex: 1 1 170px;
+    min-width: 0;
+    margin-bottom: 0;
+  }
+  .smartpss-log-scroll {
+    max-height: 280px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .smartpss-log-detail {
+    max-width: 340px;
+    word-break: break-word;
+    font-size: 0.78rem;
+  }
+
+  /* Config Backup Metadata summary */
+  .smartpss-backup-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    font-size: 0.82rem;
+    margin-bottom: 6px;
+  }
+  .smartpss-backup-sha {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+  }
+  .smartpss-backup-sha code {
+    word-break: break-all;
+    font-size: 0.74rem;
   }
 
   /* Mobile / narrow tablet: column stack with compact sticky collapsible preview & pill tabs */

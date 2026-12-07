@@ -17,28 +17,30 @@ import (
 )
 
 type nvrHealthReport struct {
-	ID                 string              `json:"id"`
-	Status             nvrhealth.Status    `json:"status"`
-	Reasons            []nvrhealth.Reason  `json:"reasons"`
-	Reachable          bool                `json:"reachable"`
-	WatchdogEnabled    bool                `json:"watchdogEnabled"`
-	SyncTimeFromHost   bool                `json:"syncTimeFromHost"`
-	HostTime           string              `json:"hostTime"`
-	HostTimeTrusted    bool                `json:"hostTimeTrusted"`
-	NVRTime            string              `json:"nvrTime,omitempty"`
-	ClockDriftSeconds  int64               `json:"clockDriftSeconds"`
-	UptimeMinutes      int64               `json:"uptimeMinutes,omitempty"`
-	BootTime           string              `json:"bootTime,omitempty"`
-	CoverageIncomplete bool                `json:"coverageIncomplete,omitempty"`
-	StorageHealthy     bool                `json:"storageHealthy"`
-	StorageTotalBytes  int64               `json:"storageTotalBytes"`
-	StorageUsedBytes   int64               `json:"storageUsedBytes"`
-	StorageGrowing     bool                `json:"storageGrowing"`
-	Channels           []nvrhealth.Channel `json:"channels"`
-	LastCheck          string              `json:"lastCheck"`
-	LastRepair         string              `json:"lastRepair,omitempty"`
-	NextCheck          string              `json:"nextCheck,omitempty"`
-	LastError          string              `json:"lastError,omitempty"`
+	ID                 string                 `json:"id"`
+	Status             nvrhealth.Status       `json:"status"`
+	Reasons            []nvrhealth.Reason     `json:"reasons"`
+	Reachable          bool                   `json:"reachable"`
+	WatchdogEnabled    bool                   `json:"watchdogEnabled"`
+	SyncTimeFromHost   bool                   `json:"syncTimeFromHost"`
+	HostTime           string                 `json:"hostTime"`
+	HostTimeTrusted    bool                   `json:"hostTimeTrusted"`
+	NVRTime            string                 `json:"nvrTime,omitempty"`
+	ClockDriftSeconds  int64                  `json:"clockDriftSeconds"`
+	UptimeMinutes      int64                  `json:"uptimeMinutes,omitempty"`
+	BootTime           string                 `json:"bootTime,omitempty"`
+	CoverageIncomplete bool                   `json:"coverageIncomplete,omitempty"`
+	StorageHealthy     bool                   `json:"storageHealthy"`
+	StorageTotalBytes  int64                  `json:"storageTotalBytes"`
+	StorageUsedBytes   int64                  `json:"storageUsedBytes"`
+	StorageGrowing     bool                   `json:"storageGrowing"`
+	DiskHealth         []camera.HDDHealthInfo `json:"diskHealth,omitempty"`
+	DiskAlerts         []string               `json:"diskAlerts,omitempty"`
+	Channels           []nvrhealth.Channel    `json:"channels"`
+	LastCheck          string                 `json:"lastCheck"`
+	LastRepair         string                 `json:"lastRepair,omitempty"`
+	NextCheck          string                 `json:"nextCheck,omitempty"`
+	LastError          string                 `json:"lastError,omitempty"`
 }
 
 type nvrRuntime struct {
@@ -276,6 +278,13 @@ func (w *nvrWatchdog) inspect(d config.Device, previousUsed int64) nvrHealthRepo
 		r.StorageHealthy, r.StorageTotalBytes, r.StorageUsedBytes = nvrhealth.StorageHealth(storage)
 		r.StorageGrowing = previousUsed > 0 && r.StorageUsedBytes > previousUsed
 	}
+	var diskWarn, diskCrit bool
+	if hd, ok := cam.(camera.HDDHealthDevice); ok {
+		if disks, hErr := hd.GetHDDHealth(ctx); hErr == nil && len(disks) > 0 {
+			r.DiskHealth = disks
+			r.DiskAlerts, diskWarn, diskCrit = evaluateDiskHealthAlerts(disks)
+		}
+	}
 	uptime, upErr := health.GetUptime(ctx)
 	if upErr == nil {
 		r.UptimeMinutes = int64(uptime.Minutes())
@@ -345,7 +354,88 @@ func (w *nvrWatchdog) inspect(d config.Device, previousUsed int64) nvrHealthRepo
 	}
 	snap := nvrhealth.Snapshot{Reachable: true, StorageHealthy: r.StorageHealthy, StorageGrowing: r.StorageGrowing, ClockDriftSeconds: r.ClockDriftSeconds, HostTimeTrusted: trusted, Channels: r.Channels}
 	r.Status, r.Reasons = nvrhealth.Classify(snap, now)
+	applyDiskHealthToReport(&r, diskWarn, diskCrit)
 	return r
+}
+
+// evaluateDiskHealthAlerts inspects HDD/SD S.M.A.R.T. health counters and flags
+// thermal thresholds (>=55°C Warning, >=60°C Critical) and bad-sector/CRC
+// anomalies for operator alerts on NVR Health.
+func evaluateDiskHealthAlerts(disks []camera.HDDHealthInfo) (alerts []string, hasWarning bool, hasCritical bool) {
+	for _, d := range disks {
+		name := d.Name
+		if name == "" {
+			name = "disk"
+		}
+		diskAlerted := false
+		if d.TemperatureC >= 60 {
+			alerts = append(alerts, fmt.Sprintf("Ổ %s quá nhiệt nguy hiểm (%d°C >= 60°C)", name, d.TemperatureC))
+			hasCritical = true
+			diskAlerted = true
+		} else if d.TemperatureC >= 55 {
+			alerts = append(alerts, fmt.Sprintf("Ổ %s cảnh báo nóng (%d°C >= 55°C)", name, d.TemperatureC))
+			hasWarning = true
+			diskAlerted = true
+		}
+		if d.ReallocatedSectors > 0 || d.PendingSectors > 0 || d.UncorrectableSectors > 0 {
+			alerts = append(alerts, fmt.Sprintf("Ổ %s phát hiện sector lỗi (reallocated=%d, pending=%d, uncorrectable=%d)", name, d.ReallocatedSectors, d.PendingSectors, d.UncorrectableSectors))
+			if d.UncorrectableSectors > 0 || d.ReallocatedSectors > 0 || strings.EqualFold(d.Health, "critical") {
+				hasCritical = true
+			} else {
+				hasWarning = true
+			}
+			diskAlerted = true
+		}
+		if d.CRCErrors > 0 {
+			alerts = append(alerts, fmt.Sprintf("Ổ %s có %d lỗi truyền cáp SATA (UDMA CRC)", name, d.CRCErrors))
+			hasWarning = true
+			diskAlerted = true
+		}
+		if !diskAlerted {
+			switch strings.ToLower(strings.TrimSpace(d.Health)) {
+			case "critical":
+				msg := d.HealthReason
+				if msg == "" {
+					msg = fmt.Sprintf("Ổ %s ở trạng thái S.M.A.R.T. nguy hiểm", name)
+				}
+				alerts = append(alerts, msg)
+				hasCritical = true
+			case "warning":
+				msg := d.HealthReason
+				if msg == "" {
+					msg = fmt.Sprintf("Ổ %s có cảnh báo S.M.A.R.T.", name)
+				}
+				alerts = append(alerts, msg)
+				hasWarning = true
+			}
+		}
+	}
+	return alerts, hasWarning, hasCritical
+}
+
+func applyDiskHealthToReport(r *nvrHealthReport, diskWarn, diskCrit bool) {
+	if r == nil || len(r.DiskAlerts) == 0 {
+		return
+	}
+	if diskCrit {
+		r.Reasons = append(r.Reasons, nvrhealth.Reason{
+			Code:    "disk_smart_critical",
+			Message: strings.Join(r.DiskAlerts, "; "),
+		})
+		if r.Status == nvrhealth.StatusHealthy || r.Status == nvrhealth.StatusWarning {
+			r.Status = nvrhealth.StatusCritical
+		}
+		return
+	}
+	if diskWarn {
+		r.Reasons = append(r.Reasons, nvrhealth.Reason{
+			Code:    "disk_smart_warning",
+			Message: strings.Join(r.DiskAlerts, "; "),
+		})
+		if r.Status == nvrhealth.StatusHealthy {
+			r.Status = nvrhealth.StatusWarning
+		}
+	}
 }
 
 func parseDeviceTimes(rec dahua.Recording) (time.Time, time.Time) {

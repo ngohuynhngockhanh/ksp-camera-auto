@@ -20,6 +20,7 @@ func (s *Server) registerIVMSABRoutes(mux *http.ServeMux) {
 	}
 	mux.Handle("/api/record-schedule", api(s.handleRecordSchedule))
 	mux.Handle("/api/storage/property", api(s.handleStorageProperty))
+	mux.Handle("/api/storage/mode", api(s.handleStorageProperty))
 	mux.Handle("/api/audio", api(s.handleHikAudioFallback))
 	mux.Handle("/api/osd-config", api(s.handleOSDConfig))
 	mux.Handle("/api/privacy-mask", api(s.handlePrivacyMask))
@@ -27,11 +28,13 @@ func (s *Server) registerIVMSABRoutes(mux *http.ServeMux) {
 }
 
 // writeIVMSCameraErr maps camera capability/validation/transport errors onto
-// consistent HTTP status codes (400 invalid param, 501 unsupported, 502 gateway).
+// consistent HTTP status codes (400 invalid param, 403 authority denied, 501 unsupported, 502 gateway).
 func writeIVMSCameraErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, camera.ErrInvalidParam):
 		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, camera.ErrAuthorityDenied):
+		writeErr(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, camera.ErrUnsupported):
 		writeErr(w, http.StatusNotImplemented, err.Error())
 	default:
@@ -117,12 +120,15 @@ type storagePropertyReq struct {
 	ID             string `json:"id"`
 	HDNo           int    `json:"hdNo"`
 	Attr           int    `json:"attr"`
+	Name           string `json:"name,omitempty"`
+	WorkMode       string `json:"workMode,omitempty"`
 	Recycle        *bool  `json:"recycle,omitempty"`
 	TimeoutSeconds int    `json:"timeoutSeconds"`
 }
 
-// handleStorageProperty handles POST /api/storage/property to update an SD card
-// or HDD bay's R/W attribute (0=ReadWrite, 1=Redundancy, 2=ReadOnly) and optional
+// handleStorageProperty handles POST /api/storage/property (and alias
+// /api/storage/mode) to update an SD card or HDD bay's R/W attribute
+// (0=ReadWrite, 1=Redundancy, 2=ReadOnly or named disk + workMode) and optional
 // overwrite/recycle flag.
 func (s *Server) handleStorageProperty(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -140,6 +146,28 @@ func (s *Server) handleStorageProperty(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cancel()
 	defer cam.Close()
+
+	if req.Name != "" && req.WorkMode != "" {
+		wm, ok := cam.(camera.StorageWorkModeManager)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, notDahuaErr)
+			return
+		}
+		if err := wm.SetStorageWorkMode(ctx, req.Name, req.WorkMode); err != nil {
+			writeIVMSCameraErr(w, err)
+			return
+		}
+		if req.Recycle != nil {
+			if rm, ok := cam.(camera.RecordScheduleManager); ok {
+				if _, err := rm.SetRecordSchedule(ctx, 0, camera.RecordScheduleUpdate{RecycleRecord: req.Recycle}); err != nil {
+					writeIVMSCameraErr(w, err)
+					return
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": req.Name, "workMode": req.WorkMode})
+		return
+	}
 
 	rm, ok := cam.(camera.RecordScheduleManager)
 	if !ok {

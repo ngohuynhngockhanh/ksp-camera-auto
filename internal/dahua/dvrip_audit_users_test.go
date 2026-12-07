@@ -1,11 +1,15 @@
 package dahua
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -594,4 +598,82 @@ func TestExportConfigBackup_FileReferenceFormat(t *testing.T) {
 	if meta.Format != "file" || meta.FileName != "pack_20261207.bin" || meta.SHA256 == "" {
 		t.Fatalf("unexpected file backup metadata: %+v", meta)
 	}
+}
+
+func TestExportConfigBackup_MultiFrameBinaryAttachment(t *testing.T) {
+	// Verbatim live wire behavior from Dahua DHI-NVR4232-4KS3 (4.20):
+	// configManager.exportPackConfig returns a \xf6 response where
+	// header[16:20] = JSON envelope length and header[20:24] = binary packed
+	// config attachment length fragmented across multiple 32KB continuation frames.
+	opaqueBlob := bytes.Repeat([]byte("MWPZWJGS_OPAQUE_PACK_"+nvrsysTestFixtureCred+"_"), 2000)
+	jsonEnv := []byte(`{"id":1,"params":{"length":` + strings.TrimSpace(string(mustJSONInt(len(opaqueBlob)))) + `},"result":true,"session":1179452332}` + "\n")
+	combined := append(append([]byte(nil), jsonEnv...), opaqueBlob...)
+
+	cliConn, srvConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = cliConn.Close()
+		_ = srvConn.Close()
+	})
+
+	go func() {
+		defer srvConn.Close()
+		// Read the single \xf6 request frame from client.
+		reqHdr := make([]byte, headerLen)
+		if _, err := io.ReadFull(srvConn, reqHdr); err != nil {
+			return
+		}
+		reqLen := binary.LittleEndian.Uint32(reqHdr[4:8])
+		if reqLen > 0 {
+			reqBody := make([]byte, reqLen)
+			if _, err := io.ReadFull(srvConn, reqBody); err != nil {
+				return
+			}
+		}
+
+		// Stream response back across 32736-byte chunks with header[16:20]=jlen and header[20:24]=blen.
+		const chunkSize = 32736
+		for off := 0; off < len(combined); off += chunkSize {
+			end := off + chunkSize
+			if end > len(combined) {
+				end = len(combined)
+			}
+			part := combined[off:end]
+			h := make([]byte, headerLen)
+			binary.BigEndian.PutUint32(h[0:4], 0xf6000000)
+			binary.LittleEndian.PutUint32(h[4:8], uint32(len(part)))
+			binary.LittleEndian.PutUint32(h[8:12], 1)
+			binary.LittleEndian.PutUint32(h[16:20], uint32(len(jsonEnv)))
+			binary.LittleEndian.PutUint32(h[20:24], uint32(len(opaqueBlob)))
+			binary.LittleEndian.PutUint32(h[24:28], 1179452332)
+			if _, err := srvConn.Write(append(h, part...)); err != nil {
+				return
+			}
+		}
+	}()
+
+	cli := &Client{conn: cliConn, sessionID: 1179452332, timeout: 5 * time.Second}
+	meta, err := cli.ExportConfigBackup(context.Background())
+	if err != nil {
+		t.Fatalf("ExportConfigBackup multi-frame binary attachment: %v", err)
+	}
+	wantSum := sha256.Sum256(opaqueBlob)
+	if meta.Format != "pack" || meta.SizeBytes != len(opaqueBlob) || meta.SHA256 != hex.EncodeToString(wantSum[:]) {
+		t.Fatalf("unexpected metadata: %+v (want size=%d sha=%s)", meta, len(opaqueBlob), hex.EncodeToString(wantSum[:]))
+	}
+	if !bytes.Equal(meta.OpaquePayload, opaqueBlob) {
+		t.Fatalf("OpaquePayload mismatch: got %d bytes, want %d bytes", len(meta.OpaquePayload), len(opaqueBlob))
+	}
+	// JSON serialization must NEVER leak opaque payload bytes or secrets.
+	metaJSON, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatalf("marshal meta: %v", err)
+	}
+	if strings.Contains(string(metaJSON), "MWPZWJGS") || strings.Contains(string(metaJSON), nvrsysTestFixtureCred) {
+		t.Fatalf("security violation: binary backup payload leaked in JSON: %s", metaJSON)
+	}
+}
+
+func mustJSONInt(n int) []byte {
+	b, _ := json.Marshal(n)
+	return b
 }

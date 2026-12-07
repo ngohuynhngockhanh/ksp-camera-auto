@@ -572,10 +572,16 @@ func (d *dahuaCamera) SetAutoReboot(ctx context.Context, ar dahua.AutoReboot) er
 }
 
 func (d *dahuaCamera) GetTimeConfig(ctx context.Context) (dahua.TimeConfig, error) {
+	if d.client != nil {
+		return d.client.GetTimeConfig(d.proxyCtx(ctx))
+	}
 	return dahua.GetTimeConfig(d.proxyCtx(ctx), d.device.Host, d.device.Username, d.device.Password)
 }
 
 func (d *dahuaCamera) SetTimeConfig(ctx context.Context, cfg dahua.TimeConfig) error {
+	if d.client != nil {
+		return d.client.SetTimeConfig(d.proxyCtx(ctx), cfg)
+	}
 	return dahua.SetTimeConfig(d.proxyCtx(ctx), d.device.Host, d.device.Username, d.device.Password, cfg)
 }
 
@@ -612,10 +618,16 @@ func (d *dahuaCamera) SetPicture(ctx context.Context, channel int, colorChanges,
 	return d.client.SetPicture(channel, colorChanges, optionsChanges)
 }
 
-// GetPictureCaps reads the channel's video-input capability flags via HTTP
-// CGI (a separate connection from the DVRIP session, same as Snapshot).
+// GetPictureCaps reads the channel's video-input capability flags over the
+// active DVRIP session first (Zero-:80), falling back to dynamic Web.Port CGI
+// only when DVRIP does not expose devVideoInput.getCapsEx/getCaps.
 func (d *dahuaCamera) GetPictureCaps(ctx context.Context, channel int) (map[string]any, error) {
-	return dahua.GetVideoInputCaps(d.proxyCtx(ctx), d.device.Host, d.device.Username, d.device.Password, channel, d.timeout)
+	if d.client != nil {
+		if caps, err := d.client.GetVideoInputCaps(channel); err == nil {
+			return caps, nil
+		}
+	}
+	return dahua.GetVideoInputCapsWithOptions(d.proxyCtx(ctx), d.device.Host, d.device.Port, d.device.Username, d.device.Password, channel, d.dialOpts)
 }
 
 // GetNetworkConfig reads the device's static IP / DHCP config for every
@@ -680,6 +692,9 @@ func (d *dahuaCamera) PTZMove(ctx context.Context, channel int, code string, spe
 	err := d.client.PTZControl(channel, code, speed, start)
 	if err == nil {
 		return nil
+	}
+	if strings.Contains(err.Error(), "invalid PTZ preset") || strings.Contains(err.Error(), "unknown PTZ code") {
+		return fmt.Errorf("%v: %w", err, ErrInvalidParam)
 	}
 	// DVRIP errored — try CGI as a last resort (dead on cams with no :80).
 	cgiErr := dahua.PTZMove(d.proxyCtx(ctx), d.device.Host, d.device.Username, d.device.Password, channel, code, speed, start, d.timeout)

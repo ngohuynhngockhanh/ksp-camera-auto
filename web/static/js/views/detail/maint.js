@@ -1,13 +1,24 @@
 /**
  * Camera Detail — Bảo trì tab (#ce-panel-maint):
- * Reboot (also exported for Camera List quick actions), Storage health/format
- * (+ Hikvision/EZVIZ R/W vs R/O property toggle), Recording Schedule & Live
- * WorkState, NVR recording health & check-now, Device Time / NTP / ZONEANDDST,
- * Auto-Reboot schedule, Hikvision/EZVIZ Security & Capabilities, and Review link.
+ * - Reboot (also exported for Camera List quick actions)
+ * - Storage health/format + R/W, R/O & Redundant mode toggles (Hikvision + Dahua)
+ * - Recording Schedule, Quota & Live WorkState (Hikvision + Dahua)
+ * - NVR recording health & check-now
+ * - Device Time / NTP / ZONEANDDST
+ * - Auto-Reboot schedule
+ * - Security & Device Capabilities (Hikvision + Dahua)
+ * - 6 Dahua/KBVision/Imou SmartPSS Operations Cards:
+ *   1. HDD / SD S.M.A.R.T. Health (/api/storage/smart)
+ *   2. System Telemetry CPU / RAM / Uptime (/api/system/telemetry)
+ *   3. NVR Channels Live, LAN Discover & Manage (/api/nvr/channels/{live,discover,manage})
+ *   4. Device Audit Logs (/api/device-logs)
+ *   5. Users & Active Sessions + Kick (/api/users-sessions{,/kick,/user})
+ *   6. Safe Config Backup & Restore Except Network (/api/config/{backup,restore-safe})
+ * - Review link
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
-import { escapeHtml, setBusy, showConfirm } from '../../core/dom.js';
+import { copyText, escapeHtml, setBusy, showConfirm } from '../../core/dom.js';
 import { showToast } from '../../components/toast.js';
 import { checkNvrHealth, nvrStatusLabel } from '../nvr.js';
 
@@ -67,8 +78,20 @@ const DST_BIAS_OPTIONS = [
   [120, '120 phút'],
 ];
 
+const NVR_PROTOCOLS = ['Private', 'ONVIF', 'RTSP'];
+
 let ctx = null;
 let deviceTimeRefreshTimer = null;
+
+function isHikCam(c) {
+  const v = (c?.vendor || '').toLowerCase();
+  return v === 'hikvision' || v === 'ezviz';
+}
+
+function isDahuaCam(c) {
+  const v = (c?.vendor || '').toLowerCase();
+  return v === 'dahua' || v === 'kbvision' || v === 'imou';
+}
 
 function clearTimeTimer() {
   clearTimeout(deviceTimeRefreshTimer);
@@ -84,10 +107,11 @@ function activeChannel() {
 }
 
 function formatBytes(n) {
-  if (!n || n < 0) return '0';
-  const gb = n / (1024 * 1024 * 1024);
-  if (gb >= 1) return gb.toFixed(1) + ' GB';
-  return (n / (1024 * 1024)).toFixed(0) + ' MB';
+  if (!n || n < 0) return '0 B';
+  if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return `${Math.round(n)} B`;
 }
 
 function formatDiskCapacity(n) {
@@ -98,13 +122,33 @@ function formatDiskCapacity(n) {
 function formatMB(mb) {
   const n = Number(mb || 0);
   if (!Number.isFinite(n) || n <= 0) return '0 MB';
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' TB';
   if (n >= 1024) return (n / 1024).toFixed(1) + ' GB';
   return Math.round(n) + ' MB';
+}
+
+function formatUptime(sec) {
+  const s = Number(sec || 0);
+  if (!Number.isFinite(s) || s <= 0) return '—';
+  const days = Math.floor(s / 86400);
+  const hours = Math.floor((s % 86400) / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const parts = [];
+  if (days) parts.push(`${days} ngày`);
+  if (hours) parts.push(`${hours} giờ`);
+  if (mins || !parts.length) parts.push(`${mins} phút`);
+  return parts.join(' ');
 }
 
 function localDateTime(d) {
   const p = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function toApiDateTime(dtLocal) {
+  if (!dtLocal) return '';
+  const cleaned = String(dtLocal).replace('T', ' ').trim();
+  return cleaned.length === 16 ? `${cleaned}:00` : cleaned;
 }
 
 function buildIntOptions(options, currentVal) {
@@ -170,30 +214,44 @@ async function formatStorage(c, name, btn) {
   }
 }
 
-async function setStorageProperty(c, hdNo, attr, btn) {
+async function setStorageProperty(c, hdNo, attr, btn, diskName = '') {
   if (!c) return;
   if (attr === 2) {
     const ok = await showConfirm(
       'Đặt chế độ Chỉ đọc (R/O)',
-      'Chuyển thẻ nhớ sang chế độ Chỉ đọc (R/O)? Camera sẽ tạm ngừng ghi video mới lên thẻ cho đến khi bật lại Đọc/Ghi (R/W).',
+      'Chuyển ổ lưu trữ sang chế độ Chỉ đọc (R/O)? Thiết bị sẽ tạm ngừng ghi video mới lên ổ này cho đến khi bật lại Đọc/Ghi (R/W).',
       { danger: true, okLabel: 'Đặt Chỉ đọc (R/O)' },
+    );
+    if (!ok) return;
+  } else if (attr === 1) {
+    const ok = await showConfirm(
+      'Đặt chế độ Dự phòng (Redundant)',
+      'Chuyển ổ đĩa sang chế độ Dự phòng (Redundant) để sao lưu kép với ổ chính?',
+      { okLabel: 'Đặt Dự phòng' },
     );
     if (!ok) return;
   }
   const bar = btn?.closest('.sd-attr-bar');
   const barBtns = bar ? Array.from(bar.querySelectorAll('button')) : [];
   barBtns.forEach(b => { b.disabled = true; });
+  const workMode = attr === 0 ? 'ReadWrite' : (attr === 1 ? 'Redundant' : 'ReadOnly');
+  const payload = {
+    id: c.id,
+    hdNo,
+    attr,
+    timeoutSeconds: store.timeoutSec(),
+  };
+  if (isDahuaCam(c) && diskName) {
+    payload.name = diskName;
+    payload.workMode = workMode;
+  }
   try {
-    await api.post('api/storage/property', {
-      id: c.id,
-      hdNo,
-      attr,
-      timeoutSeconds: store.timeoutSec(),
-    });
-    showToast(attr === 0 ? 'Đã đặt chế độ Đọc/Ghi (R/W).' : 'Đã đặt chế độ Chỉ đọc (R/O).', 'ok');
+    await api.post('api/storage/property', payload);
+    const label = attr === 0 ? 'Đọc/Ghi (R/W)' : (attr === 1 ? 'Dự phòng (Redundant)' : 'Chỉ đọc (R/O)');
+    showToast(`Đã đặt chế độ ${label}.`, 'ok');
     await renderStorage(c);
   } catch (e) {
-    showToast('Lỗi đổi thuộc tính thẻ nhớ: ' + e.message, 'err');
+    showToast('Lỗi đổi thuộc tính ổ lưu trữ: ' + e.message, 'err');
     barBtns.forEach(b => { if (b.isConnected) b.disabled = false; });
   }
 }
@@ -207,10 +265,13 @@ async function renderStorage(c) {
     if (!isActiveCam(c) || !$('maint-storage')) return;
     const devs = (s && s.devices) || [];
     if (!devs.length) {
-      box.innerHTML = '<p class="muted">Không phát hiện thẻ nhớ (chưa gắn thẻ).</p>';
+      box.innerHTML = '<p class="muted">Không phát hiện thẻ nhớ / ổ cứng (chưa gắn).</p>';
       return;
     }
-    const isHik = c.vendor === 'hikvision';
+    const isHik = isHikCam(c);
+    const isDahua = isDahuaCam(c);
+    const supportsAttr = isHik || isDahua;
+
     box.innerHTML = devs.map((d, idx) => {
       const details = d.details || [];
       const total = details.reduce((sum, x) => sum + Number(x.totalBytes || 0), 0);
@@ -218,19 +279,26 @@ async function renderStorage(c) {
       const err = details.some(x => x.isError || x.isNeedFormat) || String(d.state || '').toLowerCase() !== 'success';
       const writable = details.length > 0 && details.every(x => x.type === 'ReadWrite');
       const readonly = details.length > 0 && details.every(x => x.type === 'ReadOnly');
+      const redundant = details.length > 0 && details.every(x => x.type === 'Redundant' || x.type === 'Redundancy');
       let health;
       if (!err && writable) {
         health = '<span style="color:var(--success)">HEALTHY · đọc/ghi tốt</span>';
-      } else if (isHik && !err && readonly) {
+      } else if (supportsAttr && !err && readonly) {
         health = '<span style="color:var(--warning)">CHỈ ĐỌC (R/O) · tạm ngưng ghi mới</span>';
+      } else if (isDahua && !err && redundant) {
+        health = '<span style="color:var(--info)">DỰ PHÒNG (Redundant) · sao lưu kép</span>';
       } else {
         health = '<span style="color:var(--danger)">CẦN KIỂM TRA / FORMAT</span>';
       }
       const hdNo = parseHdNo(d.name, idx);
-      const propToggle = isHik
+      const redundantBtn = isDahua
+        ? `<button class="sd-attr-btn ${redundant ? 'is-active' : ''}" type="button" data-sd-hdno="${hdNo}" data-sd-name="${escapeHtml(d.name || '')}" data-sd-attr="1" data-testid="sd-attr-redundant-${hdNo}" aria-pressed="${redundant ? 'true' : 'false'}" title="Ghi sao lưu dự phòng (Redundant)">Dự phòng (Redundant)</button>`
+        : '';
+      const propToggle = supportsAttr
         ? `<div class="sd-attr-bar" role="group" aria-label="Thuộc tính lưu trữ ${escapeHtml(d.name)}">
-            <button class="sd-attr-btn ${writable ? 'is-active' : ''}" type="button" data-sd-hdno="${hdNo}" data-sd-attr="0" aria-pressed="${writable ? 'true' : 'false'}" title="Cho phép ghi và đọc">Đọc/Ghi (R/W)</button>
-            <button class="sd-attr-btn ${readonly ? 'is-active' : ''}" type="button" data-sd-hdno="${hdNo}" data-sd-attr="2" aria-pressed="${readonly ? 'true' : 'false'}" title="Bảo vệ dữ liệu, không ghi đè">Chỉ đọc (R/O)</button>
+            <button class="sd-attr-btn ${writable ? 'is-active' : ''}" type="button" data-sd-hdno="${hdNo}" data-sd-name="${escapeHtml(d.name || '')}" data-sd-attr="0" data-testid="sd-attr-rw-${hdNo}" aria-pressed="${writable ? 'true' : 'false'}" title="Cho phép ghi và đọc">Đọc/Ghi (R/W)</button>
+            <button class="sd-attr-btn ${readonly ? 'is-active' : ''}" type="button" data-sd-hdno="${hdNo}" data-sd-name="${escapeHtml(d.name || '')}" data-sd-attr="2" data-testid="sd-attr-ro-${hdNo}" aria-pressed="${readonly ? 'true' : 'false'}" title="Bảo vệ dữ liệu, không ghi đè">Chỉ đọc (R/O)</button>
+            ${redundantBtn}
           </div>`
         : '';
       const formatRow = `<div class="row">
@@ -250,6 +318,7 @@ async function renderStorage(c) {
         parseInt(b.dataset.sdHdno, 10) || 0,
         parseInt(b.dataset.sdAttr, 10) || 0,
         b,
+        b.dataset.sdName || '',
       )));
   } catch (e) {
     if (!isActiveCam(c)) return;
@@ -258,12 +327,16 @@ async function renderStorage(c) {
 }
 
 /* ==========================================================================
- * Hikvision / EZVIZ: Recording Schedule & Live WorkState (/api/record-schedule)
+ * Recording Schedule & Live WorkState (/api/record-schedule)
  * ========================================================================== */
 
 function renderRecordScheduleBody(c, data) {
   const el = $('maint-record-schedule');
   if (!el || !isActiveCam(c)) return;
+  if (data && data.supported === false) {
+    el.innerHTML = '';
+    return;
+  }
 
   const ws = (data && data.workState) || null;
   const quota = (data && data.quota) || null;
@@ -279,15 +352,15 @@ function renderRecordScheduleBody(c, data) {
     if (ws.signalOk === false) {
       pills.push('<span class="badge warn">Mất tín hiệu</span>');
     }
-    if (ws.bitrateKbps != null) {
+    if (ws.bitrateKbps != null && Number(ws.bitrateKbps) > 0) {
       pills.push(`<span class="rec-metric-pill">Bitrate: ${escapeHtml(String(ws.bitrateKbps))} kbps</span>`);
     }
-    if (ws.clientLinks != null) {
+    if (ws.clientLinks != null && Number(ws.clientLinks) > 0) {
       pills.push(`<span class="rec-metric-pill">Kết nối: ${escapeHtml(String(ws.clientLinks))}</span>`);
     }
     if (Number(ws.diskVolumeMB) > 0) {
       const diskLabel = DISK_STATUS_LABELS[ws.diskStatus] || `Trạng thái ${ws.diskStatus}`;
-      pills.push(`<span class="rec-metric-pill">SD trống: ${escapeHtml(formatMB(ws.diskFreeMB))} / ${escapeHtml(formatMB(ws.diskVolumeMB))} (${escapeHtml(diskLabel)})</span>`);
+      pills.push(`<span class="rec-metric-pill">Bộ nhớ trống: ${escapeHtml(formatMB(ws.diskFreeMB))} / ${escapeHtml(formatMB(ws.diskVolumeMB))} (${escapeHtml(diskLabel)})</span>`);
     }
     workStateHtml = `<div class="rec-live-bar">${pills.join('')}</div>`;
   }
@@ -304,7 +377,7 @@ function renderRecordScheduleBody(c, data) {
   const quotaHtml = quotaSupported
     ? `<div class="pf-row pf-row-wide rec-quota-box" data-testid="rec-quota-box">
         <div class="pf-presets-head" style="margin-bottom:0">
-          <span class="pf-presets-title">Tỷ lệ phân bổ thẻ nhớ (Quota)</span>
+          <span class="pf-presets-title">Tỷ lệ phân bổ lưu trữ (Quota)</span>
           <span class="pf-presets-hint" id="rec-quota-summary">Ảnh ${picRatio}% · Video ${recRatio}%</span>
         </div>
         <div class="rec-quota-bar" aria-hidden="true">
@@ -320,7 +393,7 @@ function renderRecordScheduleBody(c, data) {
 
   el.innerHTML = `<section class="pf-group" data-testid="maint-record-schedule-card">
     <header class="pf-group-head">
-      <h4 class="pf-group-title">Lịch ghi hình Thẻ nhớ &amp; Trạng thái ghi trực tiếp</h4>
+      <h4 class="pf-group-title">Lịch ghi hình &amp; Trạng thái ghi trực tiếp</h4>
       ${modeBadge}
     </header>
     ${workStateHtml}
@@ -336,16 +409,16 @@ function renderRecordScheduleBody(c, data) {
             <small>Chỉ ghi khi phát hiện chuyển động</small>
           </button>
           <button type="button" class="rec-mode-btn ${selectedMode === 'off' ? 'is-active' : ''}" data-rec-mode="off" aria-pressed="${selectedMode === 'off' ? 'true' : 'false'}">
-            <strong>Tắt ghi thẻ</strong>
+            <strong>Tắt ghi hình</strong>
             <small>Ngừng ghi hình theo lịch</small>
           </button>
         </div>
-        ${selectedMode === 'custom' ? '<p class="muted" style="margin-top:6px">Camera đang dùng lịch tùy chỉnh theo khung giờ. Bấm 1 trong 3 chế độ trên nếu muốn ghi đè nhanh.</p>' : ''}
+        ${selectedMode === 'custom' ? '<p class="muted" style="margin-top:6px">Thiết bị đang dùng lịch tùy chỉnh theo khung giờ. Bấm 1 trong 3 chế độ trên nếu muốn ghi đè nhanh.</p>' : ''}
       </div>
       <div class="pf-row">
         <label class="pf-toggle-row" for="rec-recycle">
           <input type="checkbox" id="rec-recycle" ${data.recycleRecord ? 'checked' : ''}>
-          <span class="pf-toggle-label">Ghi đè tự động khi đầy thẻ</span>
+          <span class="pf-toggle-label">Ghi đè tự động khi đầy bộ nhớ</span>
         </label>
       </div>
       <div class="pf-row">
@@ -365,7 +438,7 @@ function renderRecordScheduleBody(c, data) {
       ${quotaHtml}
     </div>
     <div class="ivms-card-foot">
-      <button class="btn btn-primary btn-sm" type="button" id="maint-rec-save">Lưu lịch ghi hình</button>
+      <button class="btn btn-primary btn-sm" type="button" id="maint-rec-save" data-testid="maint-rec-save">Lưu lịch ghi hình</button>
       <button class="btn btn-ghost btn-sm" type="button" id="maint-rec-refresh">Đọc lại</button>
       <span class="msg" id="maint-rec-msg" style="margin:0"></span>
     </div>
@@ -433,10 +506,10 @@ function renderRecordScheduleBody(c, data) {
     try {
       const res = await api.post('api/record-schedule', body);
       if (!isActiveCam(c)) return;
-      showToast('Đã lưu lịch ghi hình thẻ nhớ.', 'ok');
+      showToast('Đã lưu lịch ghi hình.', 'ok');
       if (res && res.schedule) {
         renderRecordScheduleBody(c, res.schedule);
-        setInlineMsg('maint-rec-msg', 'Đã lưu và xác nhận từ camera.', 'ok');
+        setInlineMsg('maint-rec-msg', 'Đã lưu và xác nhận từ thiết bị.', 'ok');
       } else {
         await renderRecordSchedule(c);
       }
@@ -463,17 +536,155 @@ async function renderRecordSchedule(c) {
     renderRecordScheduleBody(c, data || {});
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-record-schedule')) return;
-    el.innerHTML = `<p class="muted">Lịch ghi hình thẻ nhớ (cổng 8000) không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
+    if (isDahuaCam(c)) {
+      el.innerHTML = '';
+    } else {
+      el.innerHTML = `<p class="muted">Lịch ghi hình thẻ nhớ (cổng 8000) không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
+    }
   }
 }
 
 /* ==========================================================================
- * Hikvision / EZVIZ: Security & Device Name (/api/security)
+ * Security & Device Name (/api/security — Hikvision + Dahua)
  * ========================================================================== */
 
 function renderSecurityBody(c, sec) {
   const el = $('maint-security');
   if (!el || !isActiveCam(c)) return;
+  if (sec && sec.supported === false) {
+    el.innerHTML = '';
+    return;
+  }
+
+  const dahua = isDahuaCam(c);
+  if (dahua) {
+    const deviceName = sec.deviceName ?? sec.machineName ?? '';
+    const loginLock = !!(sec.loginLockEnabled ?? sec.lockLoginEnable);
+    const onvif = !!(sec.onvifEnabled ?? sec.onvifEnable);
+    const cgi = !!(sec.cgiEnabled ?? sec.cgiEnable);
+    const ssh = !!(sec.sshEnabled ?? sec.sshEnable);
+    const telnet = !!(sec.telnetEnabled ?? sec.telnetEnable);
+    const accessFilter = !!(sec.accessFilterEnabled ?? sec.accessFilterEnable);
+    const limited = !!sec.authorityLimited;
+    const denied = Array.isArray(sec.deniedTables) ? sec.deniedTables : [];
+
+    const badge = limited
+      ? '<span class="badge warn" data-testid="maint-sec-authority-limited">🔒 Giới hạn quyền</span>'
+      : '<span class="pf-group-badge">DVRIP Security</span>';
+
+    const limitedBanner = limited
+      ? `<div class="pf-row pf-row-wide ivms-warn-banner">
+          <span aria-hidden="true">🔒</span>
+          <div><b>Tài khoản bị giới hạn quyền quản trị:</b> Không thể truy cập đủ bảng cấu hình${denied.length ? ` (${escapeHtml(denied.join(', '))})` : ''}.</div>
+        </div>`
+      : '';
+
+    el.innerHTML = `<section class="pf-group" data-testid="maint-security-card">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Bảo mật &amp; Tên thiết bị</h4>
+        ${badge}
+      </header>
+      <div class="pf-group-body">
+        ${limitedBanner}
+        <div class="field pf-row pf-row-wide">
+          <label for="sec-device-name">Tên thiết bị (Device Name)</label>
+          <input id="sec-device-name" type="text" maxlength="64" value="${escapeHtml(deviceName)}" placeholder="vd: Đầu ghi NVR Tầng 1">
+        </div>
+        <div class="pf-row">
+          <label class="pf-toggle-row" for="sec-onvif">
+            <input type="checkbox" id="sec-onvif" ${onvif ? 'checked' : ''}>
+            <span class="pf-toggle-label">Bật dịch vụ ONVIF</span>
+          </label>
+        </div>
+        <div class="pf-row">
+          <label class="pf-toggle-row" for="sec-cgi">
+            <input type="checkbox" id="sec-cgi" ${cgi ? 'checked' : ''}>
+            <span class="pf-toggle-label">Bật HTTP CGI</span>
+          </label>
+        </div>
+        <div class="pf-row">
+          <label class="pf-toggle-row" for="sec-login-lock">
+            <input type="checkbox" id="sec-login-lock" ${loginLock ? 'checked' : ''}>
+            <span class="pf-toggle-label">Khóa đăng nhập sai (Login Lock)</span>
+          </label>
+        </div>
+        <div class="pf-row">
+          <label class="pf-toggle-row" for="sec-access-filter">
+            <input type="checkbox" id="sec-access-filter" ${accessFilter ? 'checked' : ''}>
+            <span class="pf-toggle-label">Bộ lọc truy cập IP (Access Filter)</span>
+          </label>
+        </div>
+        <div class="pf-row">
+          <label class="pf-toggle-row" for="sec-ssh">
+            <input type="checkbox" id="sec-ssh" ${ssh ? 'checked' : ''}>
+            <span class="pf-toggle-label">Mở dịch vụ SSH</span>
+          </label>
+        </div>
+        <div class="pf-row">
+          <label class="pf-toggle-row" for="sec-telnet">
+            <input type="checkbox" id="sec-telnet" ${telnet ? 'checked' : ''}>
+            <span class="pf-toggle-label">Mở dịch vụ Telnet</span>
+          </label>
+        </div>
+        <div class="pf-row pf-row-wide ivms-warn-banner" id="sec-warn-banner" hidden></div>
+      </div>
+      <div class="ivms-card-foot">
+        <button class="btn btn-primary btn-sm" type="button" id="sec-save-btn">Lưu cấu hình bảo mật</button>
+        <button class="btn btn-ghost btn-sm" type="button" id="sec-refresh-btn">Đọc lại</button>
+        <span class="msg" id="sec-msg" style="margin:0"></span>
+      </div>
+    </section>`;
+
+    const updateDahuaWarn = () => {
+      const banner = $('sec-warn-banner');
+      if (!banner) return;
+      if ($('sec-ssh')?.checked || $('sec-telnet')?.checked) {
+        banner.hidden = false;
+        banner.innerHTML = '<span aria-hidden="true">⚠️</span><div>Nên TẮT Telnet/SSH sau khi chẩn đoán để giảm bề mặt tấn công.</div>';
+      } else {
+        banner.hidden = true;
+        banner.innerHTML = '';
+      }
+    };
+    $('sec-ssh')?.addEventListener('change', updateDahuaWarn);
+    $('sec-telnet')?.addEventListener('change', updateDahuaWarn);
+    updateDahuaWarn();
+
+    $('sec-refresh-btn')?.addEventListener('click', () => renderSecurity(c));
+    $('sec-save-btn')?.addEventListener('click', async ev => {
+      const btn = ev.currentTarget;
+      setBusy(btn, true, 'Đang lưu...');
+      setInlineMsg('sec-msg', '');
+      try {
+        const res = await api.post('api/security', {
+          id: c.id,
+          deviceName: ($('sec-device-name')?.value || '').trim(),
+          loginLockEnabled: !!$('sec-login-lock')?.checked,
+          onvifEnabled: !!$('sec-onvif')?.checked,
+          cgiEnabled: !!$('sec-cgi')?.checked,
+          sshEnabled: !!$('sec-ssh')?.checked,
+          telnetEnabled: !!$('sec-telnet')?.checked,
+          accessFilterEnabled: !!$('sec-access-filter')?.checked,
+          timeoutSeconds: store.timeoutSec(),
+        });
+        if (!isActiveCam(c)) return;
+        showToast('Đã lưu cấu hình bảo mật.', 'ok');
+        if (res && res.security) {
+          renderSecurityBody(c, res.security);
+          setInlineMsg('sec-msg', 'Đã lưu và xác nhận từ thiết bị.', 'ok');
+        } else {
+          await renderSecurity(c);
+        }
+      } catch (e) {
+        if (!isActiveCam(c)) return;
+        setInlineMsg('sec-msg', 'Lỗi lưu bảo mật: ' + e.message, 'err');
+        showToast('Lỗi lưu bảo mật: ' + e.message, 'err');
+      } finally {
+        if (btn && btn.isConnected) setBusy(btn, false);
+      }
+    });
+    return;
+  }
 
   const orig = {
     webAuth: Number(sec.webAuth ?? 0),
@@ -639,12 +850,16 @@ async function renderSecurity(c) {
     renderSecurityBody(c, sec || {});
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-security')) return;
-    el.innerHTML = `<p class="muted">Cấu hình bảo mật SDK không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
+    if (isDahuaCam(c)) {
+      el.innerHTML = '';
+    } else {
+      el.innerHTML = `<p class="muted">Cấu hình bảo mật SDK không khả dụng trên thiết bị này (${escapeHtml(e.message)}).</p>`;
+    }
   }
 }
 
 /* ==========================================================================
- * Hikvision / EZVIZ: Device Capabilities Summary (/api/capabilities)
+ * Device Capabilities Summary (/api/capabilities — Hikvision + Dahua)
  * ========================================================================== */
 
 function formatCapResolution(r) {
@@ -682,6 +897,18 @@ async function renderCapabilities(c) {
       flags.push([`OSD ${cap.showStringNumber} dòng`, true]);
     }
 
+    const smartpssFlags = [
+      ['SMD 4.0', !!cap.supportsSMD],
+      ['Đèn chớp răn đe', !!cap.supportsDeterrenceLight],
+      ['Loa hú răn đe', !!cap.supportsDeterrenceSpeaker],
+      ['Imou SmartTrack', !!cap.supportsImouSmartTrack],
+      ['Imou LensMask', !!cap.supportsImouLensMask],
+      ['HDD S.M.A.R.T.', !!cap.supportsSMART],
+      ['Kênh NVR', !!cap.supportsNVRChannels],
+      ['Nhật ký Audit', !!cap.supportsAuditLogs],
+      ['Users & Sessions', !!cap.supportsUsersSessions],
+    ].filter(([, ok]) => ok);
+
     const chipRow = (label, items, cls = '') => {
       if (!items.length) return '';
       return `<div class="cap-group">
@@ -693,6 +920,13 @@ async function renderCapabilities(c) {
     const summaryBadges = [];
     if (videoCodecs.length) summaryBadges.push(videoCodecs.join(' / '));
     if (Number(cap.maxPresets) > 0) summaryBadges.push(`${cap.maxPresets} PTZ presets`);
+
+    const smartpssGroup = smartpssFlags.length
+      ? `<div class="cap-group">
+          <span class="cap-group-label">Tính năng SmartPSS DVRIP</span>
+          <div class="cap-chip-list">${smartpssFlags.map(([name]) => `<span class="cap-chip cap-chip-ok">✓ ${escapeHtml(name)}</span>`).join('')}</div>
+        </div>`
+      : '';
 
     el.innerHTML = `<details class="pf-section cap-details" data-testid="maint-capabilities-card">
       <summary>
@@ -706,6 +940,7 @@ async function renderCapabilities(c) {
             `<span class="cap-chip ${ok ? 'cap-chip-ok' : 'cap-chip-muted'}">${ok ? '✓' : '✕'} ${escapeHtml(name)}</span>`
           ).join('')}</div>
         </div>
+        ${smartpssGroup}
         ${chipRow('Codec Video', videoCodecs, 'cap-chip-accent')}
         ${chipRow('Codec Âm thanh', audioCodecs)}
         ${chipRow('Codec Đàm thoại 2 chiều', talkCodecs)}
@@ -715,8 +950,1007 @@ async function renderCapabilities(c) {
     </details>`;
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-capabilities')) return;
-    el.innerHTML = `<p class="muted">Không đọc được bảng khả năng thiết bị (Capabilities): ${escapeHtml(e.message)}.</p>`;
+    if (isDahuaCam(c)) {
+      el.innerHTML = '';
+    } else {
+      el.innerHTML = `<p class="muted">Không đọc được bảng khả năng thiết bị (Capabilities): ${escapeHtml(e.message)}.</p>`;
+    }
   }
+}
+
+/* ==========================================================================
+ * Dahua SmartPSS Card 1: HDD & SD S.M.A.R.T. Health (/api/storage/smart)
+ * ========================================================================== */
+
+function renderSmartTempBadge(tempC) {
+  const t = Number(tempC);
+  if (!Number.isFinite(t) || t <= 0) {
+    return '<span class="smart-temp-badge is-unknown" data-testid="smart-temp-badge">—</span>';
+  }
+  if (t >= 60) {
+    return `<span class="smart-temp-badge is-critical" data-testid="smart-temp-badge">${t}°C · Quá nhiệt nguy hiểm!</span>`;
+  }
+  if (t >= 55) {
+    return `<span class="smart-temp-badge is-warning" data-testid="smart-temp-badge">${t}°C · Cảnh báo nóng</span>`;
+  }
+  return `<span class="smart-temp-badge is-healthy" data-testid="smart-temp-badge">${t}°C · Bình thường</span>`;
+}
+
+function renderSmartSectorBadges(d) {
+  const items = [
+    ['Realloc', Number(d.reallocatedSectors || 0)],
+    ['Pending', Number(d.pendingSectors || 0)],
+    ['Uncorr', Number(d.uncorrectableSectors || 0)],
+    ['CRC', Number(d.crcErrors || 0)],
+  ];
+  return `<div class="smart-sector-pills">${items.map(([label, val]) => {
+    const cls = val > 0 ? (label === 'CRC' ? 'is-warn' : 'is-crit') : '';
+    return `<span class="smart-sector-pill ${cls}">${label}: ${val}</span>`;
+  }).join('')}</div>`;
+}
+
+function renderSdCidHtml(cid) {
+  if (!cid || typeof cid !== 'object') return '';
+  const parts = [
+    cid.manufacturer ? `Hãng: ${cid.manufacturer}` : '',
+    cid.productName ? `Mã: ${cid.productName}` : '',
+    cid.productDate ? `SX: ${cid.productDate}` : '',
+    cid.serial ? `CID-SN: ${cid.serial}` : '',
+  ].filter(Boolean);
+  if (!parts.length) return '';
+  return `<div class="muted mono" style="font-size:0.72rem;margin-top:3px">SD CID: ${escapeHtml(parts.join(' · '))}</div>`;
+}
+
+async function renderSmartpssSmart(c) {
+  const el = $('maint-smartpss-smart');
+  if (!el || !isActiveCam(c)) return;
+  try {
+    const res = await api.get('api/storage/smart', { id: c.id, timeoutSeconds: store.timeoutSec() });
+    if (!isActiveCam(c) || !$('maint-smartpss-smart')) return;
+    const disks = Array.isArray(res?.disks) ? res.disks : [];
+    if (!disks.length) {
+      el.innerHTML = '';
+      return;
+    }
+
+    const hasCritical = disks.some(d => Number(d.temperatureC) >= 60 || String(d.health || d.healthStatus || '').toLowerCase() === 'critical');
+    const hasWarn = !hasCritical && disks.some(d => Number(d.temperatureC) >= 55 || String(d.health || d.healthStatus || '').toLowerCase() === 'warning');
+
+    const topBanner = hasCritical
+      ? '<div class="smart-alert-banner is-critical" data-testid="smart-critical-banner"><span aria-hidden="true">🔥</span><div><b>CẢNH BÁO NGUY HIỂM:</b> Có ổ cứng/thẻ nhớ đang quá nhiệt (≥60°C) hoặc có lỗi S.M.A.R.T. nghiêm trọng! Hãy kiểm tra quạt tản nhiệt và sao lưu dữ liệu ngay.</div></div>'
+      : (hasWarn
+        ? '<div class="smart-alert-banner is-warning"><span aria-hidden="true">⚠️</span><div><b>Cảnh báo ổ lưu trữ:</b> Nhiệt độ ổ đĩa ở mức nóng (55–59°C) hoặc xuất hiện cảnh báo S.M.A.R.T.</div></div>'
+        : '');
+
+    const rows = disks.map(d => {
+      const cap = Number(d.capacityMB) > 0
+        ? formatMB(d.capacityMB)
+        : (Number(d.capacityBytes) > 0 ? formatDiskCapacity(d.capacityBytes) : '—');
+      const sn = d.serial || d.serialNo || '';
+      const poh = Number(d.powerOnHours || 0);
+      const pohText = poh > 0 ? `${poh.toLocaleString('vi-VN')} giờ` : '—';
+      const health = String(d.health || d.healthStatus || 'healthy').toLowerCase();
+      const healthBadge = health === 'critical'
+        ? '<span class="badge err">Nguy hiểm</span>'
+        : (health === 'warning' ? '<span class="badge warn">Cảnh báo</span>' : '<span class="badge ok">Tốt</span>');
+      const reason = d.healthReason || (Array.isArray(d.warnings) && d.warnings.length ? d.warnings.join('; ') : '');
+      const cid = d.isSD ? (d.sdCid || d.cidInfo) : null;
+      return `<tr>
+        <td><b>${escapeHtml(d.name || 'HDD')}</b>${d.isSD ? ' <span class="badge info">SD</span>' : ''}</td>
+        <td>
+          <div>${escapeHtml(d.model || '—')}</div>
+          ${sn ? `<div class="muted mono" style="font-size:0.74rem">SN: ${escapeHtml(sn)}</div>` : ''}
+          ${renderSdCidHtml(cid)}
+        </td>
+        <td class="mono">${escapeHtml(cap)}</td>
+        <td>${renderSmartTempBadge(d.temperatureC)}</td>
+        <td class="mono">${escapeHtml(pohText)}</td>
+        <td>${renderSmartSectorBadges(d)}</td>
+        <td>
+          ${healthBadge}
+          ${reason ? `<div class="muted" style="font-size:0.74rem;margin-top:2px">${escapeHtml(reason)}</div>` : ''}
+        </td>
+      </tr>`;
+    }).join('');
+
+    el.innerHTML = `<section class="pf-group" data-testid="smartpss-hdd-smart">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Sức khỏe Ổ cứng &amp; Thẻ nhớ (HDD S.M.A.R.T.)</h4>
+        <div class="row" style="gap:6px;margin:0">
+          <span class="pf-group-badge">${disks.length} ổ</span>
+          <button type="button" class="btn btn-ghost btn-xs" id="smartpss-smart-refresh">Làm mới</button>
+        </div>
+      </header>
+      <div class="pf-group-body">
+        ${topBanner ? `<div class="pf-row pf-row-wide">${topBanner}</div>` : ''}
+        <div class="pf-row pf-row-wide">
+          <div class="table-wrap">
+            <table class="mini-table smart-table">
+              <thead>
+                <tr>
+                  <th>Ổ đĩa</th>
+                  <th>Model / Serial</th>
+                  <th>Dung lượng</th>
+                  <th>Nhiệt độ °C</th>
+                  <th>Giờ chạy</th>
+                  <th>Sector S.M.A.R.T.</th>
+                  <th>Tình trạng</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>`;
+
+    $('smartpss-smart-refresh')?.addEventListener('click', () => renderSmartpssSmart(c));
+  } catch (_) {
+    if (!isActiveCam(c) || !$('maint-smartpss-smart')) return;
+    el.innerHTML = '';
+  }
+}
+
+/* ==========================================================================
+ * Dahua SmartPSS Card 2: System Telemetry (/api/system/telemetry)
+ * ========================================================================== */
+
+async function renderSmartpssTelemetry(c) {
+  const el = $('maint-smartpss-telemetry');
+  if (!el || !isActiveCam(c)) return;
+  try {
+    const t = await api.get('api/system/telemetry', { id: c.id, timeoutSeconds: store.timeoutSec() });
+    if (!isActiveCam(c) || !$('maint-smartpss-telemetry') || !t || typeof t !== 'object') return;
+
+    const cpu = Math.max(0, Math.min(100, Number(t.cpuUsagePercent ?? 0)));
+    const memTotal = Math.max(0, Number(t.memoryTotalMB ?? 0));
+    const memFree = Math.max(0, Number(t.memoryFreeMB ?? 0));
+    const memUsed = memTotal > 0 ? Math.max(0, memTotal - memFree) : Math.max(0, Number(t.memoryUsedMB ?? 0));
+    const memPct = Number.isFinite(Number(t.memoryUsedPercent))
+      ? Math.max(0, Math.min(100, Math.round(Number(t.memoryUsedPercent))))
+      : (memTotal > 0 ? Math.round((memUsed / memTotal) * 100) : 0);
+
+    const barCls = pct => (pct >= 90 ? 'is-critical' : (pct >= 75 ? 'is-warning' : 'is-healthy'));
+
+    const pills = [
+      t.deviceType ? `Model: ${t.deviceType}` : '',
+      t.firmwareVersion ? `FW: ${t.firmwareVersion}` : '',
+      t.serialNumber ? `SN: ${t.serialNumber}` : '',
+    ].filter(Boolean);
+
+    el.innerHTML = `<section class="pf-group" data-testid="smartpss-telemetry">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Tài nguyên Hệ thống (System Telemetry)</h4>
+        <button type="button" class="btn btn-ghost btn-xs" id="smartpss-telemetry-refresh">Làm mới</button>
+      </header>
+      <div class="pf-group-body">
+        <div class="pf-row pf-row-wide smartpss-telemetry-grid">
+          <div class="smartpss-metric-card">
+            <div class="smartpss-metric-head">
+              <span class="muted">CPU</span>
+              <strong class="mono" data-testid="telemetry-cpu">${cpu}%</strong>
+            </div>
+            <div class="smartpss-bar" aria-hidden="true">
+              <div class="smartpss-bar-fill ${barCls(cpu)}" style="width:${cpu}%"></div>
+            </div>
+          </div>
+          <div class="smartpss-metric-card">
+            <div class="smartpss-metric-head">
+              <span class="muted">RAM</span>
+              <strong class="mono" data-testid="telemetry-ram">${memTotal > 0 ? `${Math.round(memUsed)} / ${Math.round(memTotal)} MB (${memPct}%)` : '—'}</strong>
+            </div>
+            <div class="smartpss-bar" aria-hidden="true">
+              <div class="smartpss-bar-fill ${barCls(memPct)}" style="width:${memPct}%"></div>
+            </div>
+          </div>
+          <div class="smartpss-metric-card">
+            <div class="smartpss-metric-head">
+              <span class="muted">Thời gian hoạt động (Uptime)</span>
+              <strong class="mono" data-testid="telemetry-uptime">${escapeHtml(formatUptime(t.uptimeSeconds))}</strong>
+            </div>
+            <div class="muted" style="font-size:0.74rem">Tài nguyên thời gian thực qua DVRIP</div>
+          </div>
+        </div>
+        ${pills.length ? `<div class="pf-row pf-row-wide cap-chip-list">${pills.map(p => `<span class="rec-metric-pill">${escapeHtml(p)}</span>`).join('')}</div>` : ''}
+      </div>
+    </section>`;
+
+    $('smartpss-telemetry-refresh')?.addEventListener('click', () => renderSmartpssTelemetry(c));
+  } catch (_) {
+    if (!isActiveCam(c) || !$('maint-smartpss-telemetry')) return;
+    el.innerHTML = '';
+  }
+}
+
+/* ==========================================================================
+ * Dahua SmartPSS Card 3: NVR Channels Live, Discover & Manage
+ * ========================================================================== */
+
+function normalizeChannelStatus(ch) {
+  const raw = String(ch.status || ch.connectionState || '').trim().toLowerCase();
+  if (raw === 'connected' || raw === 'online' || (ch.online === true && raw !== 'disconnected')) {
+    return { label: 'Connected', cls: 'is-connected', dot: '●' };
+  }
+  if (raw === 'disconnected' || raw === 'offline') {
+    return { label: 'Disconnected', cls: 'is-disconnected', dot: '●' };
+  }
+  return { label: 'Unconfigured', cls: 'is-unconfigured', dot: '○' };
+}
+
+async function renderSmartpssNvrChannels(c) {
+  const el = $('maint-smartpss-nvr-channels');
+  if (!el || !isActiveCam(c)) return;
+  try {
+    const res = await api.get('api/nvr/channels/live', { id: c.id, timeoutSeconds: store.timeoutSec() });
+    if (!isActiveCam(c) || !$('maint-smartpss-nvr-channels')) return;
+    const channels = Array.isArray(res?.channels) ? res.channels : [];
+    const total = Number(res?.totalChannels ?? channels.length);
+    const active = Number(res?.activeChannels ?? channels.filter(ch => normalizeChannelStatus(ch).label === 'Connected').length);
+    if (!channels.length && total === 0) {
+      el.innerHTML = '';
+      return;
+    }
+
+    const zeroBased = channels.some(ch => Number(ch.channel) === 0);
+    const displayChNum = chNum => (zeroBased ? Number(chNum) + 1 : Number(chNum));
+
+    const rows = channels.map((ch, i) => {
+      const st = normalizeChannelStatus(ch);
+      const ip = ch.ip || ch.address || '';
+      const port = ch.port ? `:${ch.port}` : '';
+      const proto = ch.protocol || ch.protocolType || '—';
+      const br = Number(ch.bitRateKbps) > 0 ? `${ch.bitRateKbps} kbps` : '—';
+      const userHint = ch.username || ch.userName ? `<span class="muted"> · ${escapeHtml(ch.username || ch.userName)}</span>` : '';
+      return `<tr data-nvr-ch-idx="${i}">
+        <td class="mono"><b>K${escapeHtml(String(displayChNum(ch.channel)))}</b></td>
+        <td><span class="nvr-ch-status ${st.cls}" data-testid="nvr-ch-status-${escapeHtml(String(ch.channel))}">${st.dot} ${st.label}</span></td>
+        <td>
+          <div>${escapeHtml(ch.name || '—')}</div>
+          ${ch.vendor ? `<div class="muted" style="font-size:0.74rem">${escapeHtml(ch.vendor)}${userHint}</div>` : ''}
+        </td>
+        <td class="mono">${ip ? escapeHtml(ip + port) : '<span class="muted">—</span>'}</td>
+        <td>${escapeHtml(proto)}</td>
+        <td class="mono">${escapeHtml(br)}</td>
+        <td>
+          <div class="row" style="gap:4px;margin:0;flex-wrap:nowrap">
+            <button type="button" class="btn btn-xs btn-secondary" data-nvr-ch-edit="${i}">Sửa</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-nvr-ch-del="${i}" ${!ip && st.label === 'Unconfigured' ? 'disabled' : ''}>Xóa</button>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+
+    const protoOpts = NVR_PROTOCOLS.map(p => `<option value="${p}">${p}</option>`).join('');
+
+    el.innerHTML = `<section class="pf-group" data-testid="smartpss-nvr-channels">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Kênh NVR Trực tiếp &amp; Quản lý (NVR Channels)</h4>
+        <span class="pf-group-badge" data-testid="nvr-ch-summary">${active}/${total} kênh online</span>
+      </header>
+      <div class="pf-group-body">
+        <div class="pf-row pf-row-wide row" style="gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-secondary btn-sm" id="nvr-ch-discover-btn" data-testid="nvr-ch-discover-btn">🔍 Quét camera LAN từ NVR</button>
+          <button type="button" class="btn btn-primary btn-sm" id="nvr-ch-add-toggle" data-testid="nvr-ch-add-toggle">+ Thêm kênh NVR</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="nvr-ch-refresh-btn">Làm mới</button>
+        </div>
+
+        <div id="nvr-ch-discover-results" class="pf-row pf-row-wide" data-testid="nvr-ch-discover-results" hidden></div>
+
+        <div id="nvr-ch-form-wrap" class="pf-row pf-row-wide smartpss-inline-form" data-testid="nvr-ch-form" hidden>
+          <div class="ai-section-head">
+            <strong id="nvr-ch-form-title">Thêm kênh NVR mới</strong>
+            <button type="button" class="btn btn-xs btn-ghost" id="nvr-ch-form-close">Đóng ✕</button>
+          </div>
+          <input type="hidden" id="nvr-ch-action" value="add">
+          <div class="form-grid">
+            <div class="field field-sm">
+              <label for="nvr-ch-num">Kênh (channel index)</label>
+              <input id="nvr-ch-num" data-testid="nvr-ch-num" type="number" min="0" max="128" value="${channels.length}">
+            </div>
+            <div class="field field-sm">
+              <label for="nvr-ch-name">Tên kênh</label>
+              <input id="nvr-ch-name" data-testid="nvr-ch-name" type="text" maxlength="64" placeholder="vd: Cổng phụ">
+            </div>
+            <div class="field field-sm">
+              <label for="nvr-ch-ip">Địa chỉ IP Camera</label>
+              <input id="nvr-ch-ip" data-testid="nvr-ch-ip" type="text" placeholder="192.168.1.50">
+            </div>
+            <div class="field field-sm">
+              <label for="nvr-ch-port">Cổng</label>
+              <input id="nvr-ch-port" data-testid="nvr-ch-port" type="number" min="1" max="65535" value="37777">
+            </div>
+            <div class="field field-sm">
+              <label for="nvr-ch-proto">Giao thức</label>
+              <select id="nvr-ch-proto" data-testid="nvr-ch-proto">${protoOpts}</select>
+            </div>
+            <div class="field field-sm">
+              <label for="nvr-ch-user">Tài khoản camera</label>
+              <input id="nvr-ch-user" data-testid="nvr-ch-user" type="text" value="admin" autocomplete="off">
+            </div>
+            <div class="field field-sm">
+              <label for="nvr-ch-pass">Mật khẩu camera (chỉ ghi)</label>
+              <input id="nvr-ch-pass" data-testid="nvr-ch-pass" type="password" autocomplete="new-password" placeholder="Nhập mật khẩu camera">
+            </div>
+          </div>
+          <div class="row" style="margin-top:8px;gap:8px;align-items:center">
+            <button type="button" class="btn btn-primary btn-sm" id="nvr-ch-form-submit" data-testid="nvr-ch-form-submit">Lưu kênh NVR</button>
+            <span class="msg" id="nvr-ch-form-msg" style="margin:0"></span>
+          </div>
+        </div>
+
+        <div class="pf-row pf-row-wide">
+          <div class="table-wrap">
+            <table class="mini-table">
+              <thead>
+                <tr>
+                  <th>Kênh</th>
+                  <th>Trạng thái</th>
+                  <th>Tên / Hãng</th>
+                  <th>IP : Cổng</th>
+                  <th>Giao thức</th>
+                  <th>Bitrate</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>${rows || '<tr><td colspan="7" class="empty-hint">Chưa có kênh NVR nào.</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+        <div class="pf-row pf-row-wide"><span class="msg" id="nvr-ch-msg" style="margin:0"></span></div>
+      </div>
+    </section>`;
+
+    const openForm = (mode, preset = {}) => {
+      const wrap = $('nvr-ch-form-wrap');
+      if (!wrap) return;
+      wrap.hidden = false;
+      $('nvr-ch-action').value = mode;
+      $('nvr-ch-form-title').textContent = mode === 'update'
+        ? `Cập nhật kênh K${displayChNum(preset.channel ?? 0)}`
+        : 'Thêm kênh NVR mới';
+      $('nvr-ch-num').value = String(preset.channel ?? channels.length);
+      $('nvr-ch-name').value = preset.name || '';
+      $('nvr-ch-ip').value = preset.ip || '';
+      $('nvr-ch-port').value = String(preset.port || 37777);
+      const protoSel = $('nvr-ch-proto');
+      if (protoSel && preset.protocol) {
+        if (!Array.from(protoSel.options).some(o => o.value === preset.protocol)) {
+          const opt = document.createElement('option');
+          opt.value = preset.protocol;
+          opt.textContent = preset.protocol;
+          protoSel.appendChild(opt);
+        }
+        protoSel.value = preset.protocol;
+      }
+      $('nvr-ch-user').value = preset.username || 'admin';
+      // Security invariant: NEVER pre-populate any password!
+      $('nvr-ch-pass').value = '';
+      setInlineMsg('nvr-ch-form-msg', '');
+    };
+
+    $('nvr-ch-refresh-btn')?.addEventListener('click', () => renderSmartpssNvrChannels(c));
+    $('nvr-ch-add-toggle')?.addEventListener('click', () => {
+      const freeSlot = channels.find(ch => normalizeChannelStatus(ch).label === 'Unconfigured');
+      openForm('add', { channel: freeSlot ? freeSlot.channel : channels.length });
+    });
+    $('nvr-ch-form-close')?.addEventListener('click', () => {
+      const wrap = $('nvr-ch-form-wrap');
+      if (wrap) wrap.hidden = true;
+      if ($('nvr-ch-pass')) $('nvr-ch-pass').value = '';
+    });
+
+    el.querySelectorAll('[data-nvr-ch-edit]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const ch = channels[parseInt(btn.dataset.nvrChEdit, 10)];
+        if (!ch) return;
+        openForm('update', {
+          channel: ch.channel,
+          name: ch.name || '',
+          ip: ch.ip || ch.address || '',
+          port: ch.port || 37777,
+          protocol: ch.protocol || ch.protocolType || 'Private',
+          username: ch.username || ch.userName || 'admin',
+        });
+      });
+    });
+
+    el.querySelectorAll('[data-nvr-ch-del]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const ch = channels[parseInt(btn.dataset.nvrChDel, 10)];
+        if (!ch) return;
+        const ok = await showConfirm(
+          'Xóa kênh NVR',
+          `Xóa camera "${ch.name || ch.ip || ('K' + displayChNum(ch.channel))}" khỏi kênh K${displayChNum(ch.channel)} của đầu ghi "${c.name || c.host}"?`,
+          { danger: true, okLabel: 'Xóa kênh' },
+        );
+        if (!ok) return;
+        setBusy(btn, true, 'Đang xóa...');
+        try {
+          await api.post('api/nvr/channels/manage', {
+            id: c.id,
+            action: 'delete',
+            channel: ch.channel,
+            timeoutSeconds: store.timeoutSec(),
+          });
+          if (!isActiveCam(c)) return;
+          showToast(`Đã xóa kênh K${displayChNum(ch.channel)}.`, 'ok');
+          await renderSmartpssNvrChannels(c);
+        } catch (e) {
+          if (!isActiveCam(c)) return;
+          setInlineMsg('nvr-ch-msg', 'Lỗi xóa kênh NVR: ' + e.message, 'err');
+          showToast('Lỗi xóa kênh NVR: ' + e.message, 'err');
+        } finally {
+          if (btn && btn.isConnected) setBusy(btn, false);
+        }
+      });
+    });
+
+    $('nvr-ch-form-submit')?.addEventListener('click', async ev => {
+      const btn = ev.currentTarget;
+      const action = $('nvr-ch-action')?.value === 'update' ? 'update' : 'add';
+      const channel = parseInt($('nvr-ch-num')?.value, 10);
+      const ip = ($('nvr-ch-ip')?.value || '').trim();
+      const port = parseInt($('nvr-ch-port')?.value, 10) || 37777;
+      if (!Number.isFinite(channel) || channel < 0) {
+        setInlineMsg('nvr-ch-form-msg', 'Số kênh không hợp lệ.', 'err');
+        return;
+      }
+      if (!ip) {
+        setInlineMsg('nvr-ch-form-msg', 'Cần nhập địa chỉ IP camera.', 'err');
+        return;
+      }
+      const payload = {
+        id: c.id,
+        action,
+        channel,
+        name: ($('nvr-ch-name')?.value || '').trim(),
+        ip,
+        port,
+        protocol: $('nvr-ch-proto')?.value || 'Private',
+        username: ($('nvr-ch-user')?.value || '').trim(),
+        timeoutSeconds: store.timeoutSec(),
+      };
+      const pass = $('nvr-ch-pass')?.value || '';
+      if (pass) payload.password = pass;
+
+      setBusy(btn, true, 'Đang lưu...');
+      setInlineMsg('nvr-ch-form-msg', '');
+      try {
+        await api.post('api/nvr/channels/manage', payload);
+        if (!isActiveCam(c)) return;
+        if ($('nvr-ch-pass')) $('nvr-ch-pass').value = '';
+        showToast(action === 'update' ? `Đã cập nhật kênh ${channel}.` : `Đã thêm kênh ${channel}.`, 'ok');
+        await renderSmartpssNvrChannels(c);
+      } catch (e) {
+        if (!isActiveCam(c)) return;
+        setInlineMsg('nvr-ch-form-msg', 'Lỗi lưu kênh: ' + e.message, 'err');
+        showToast('Lỗi lưu kênh NVR: ' + e.message, 'err');
+      } finally {
+        if (btn && btn.isConnected) setBusy(btn, false);
+      }
+    });
+
+    $('nvr-ch-discover-btn')?.addEventListener('click', async ev => {
+      const btn = ev.currentTarget;
+      const box = $('nvr-ch-discover-results');
+      if (!box) return;
+      setBusy(btn, true, 'Đang quét LAN...');
+      box.hidden = false;
+      box.innerHTML = '<p class="muted">Đang quét camera trên mạng LAN từ đầu ghi NVR...</p>';
+      try {
+        const dRes = await api.post('api/nvr/channels/discover', {
+          id: c.id,
+          timeoutSeconds: Math.max(30, store.timeoutSec()),
+        });
+        if (!isActiveCam(c)) return;
+        const devs = Array.isArray(dRes?.devices) ? dRes.devices : [];
+        if (!devs.length) {
+          box.innerHTML = '<p class="muted">Không tìm thấy camera nào trong mạng LAN của đầu ghi.</p>';
+          return;
+        }
+        const dRows = devs.map((d, i) => {
+          const dip = d.ip || d.address || '';
+          const dport = d.port || 37777;
+          return `<tr>
+            <td class="mono">${escapeHtml(dip)}</td>
+            <td class="mono">${escapeHtml(String(dport))}</td>
+            <td>${escapeHtml(d.vendor || '—')}</td>
+            <td>${escapeHtml(d.model || d.deviceType || '—')}</td>
+            <td class="mono">${escapeHtml(d.mac || '—')}</td>
+            <td>${escapeHtml(d.protocol || d.protocolType || 'Private')}</td>
+            <td><button type="button" class="btn btn-xs btn-primary" data-nvr-disc-pick="${i}">+ Chọn thêm</button></td>
+          </tr>`;
+        }).join('');
+        box.innerHTML = `<div class="smartpss-inline-form">
+          <div class="ai-section-head">
+            <strong>Camera phát hiện từ NVR (${devs.length})</strong>
+            <button type="button" class="btn btn-xs btn-ghost" id="nvr-disc-close">Ẩn ✕</button>
+          </div>
+          <div class="table-wrap">
+            <table class="mini-table">
+              <thead><tr><th>IP</th><th>Cổng</th><th>Hãng</th><th>Model</th><th>MAC</th><th>Giao thức</th><th></th></tr></thead>
+              <tbody>${dRows}</tbody>
+            </table>
+          </div>
+        </div>`;
+        $('nvr-disc-close')?.addEventListener('click', () => { box.hidden = true; });
+        box.querySelectorAll('[data-nvr-disc-pick]').forEach(pickBtn => {
+          pickBtn.addEventListener('click', () => {
+            const picked = devs[parseInt(pickBtn.dataset.nvrDiscPick, 10)];
+            if (!picked) return;
+            const freeSlot = channels.find(ch => normalizeChannelStatus(ch).label === 'Unconfigured');
+            openForm('add', {
+              channel: freeSlot ? freeSlot.channel : channels.length,
+              name: picked.model || picked.deviceType || '',
+              ip: picked.ip || picked.address || '',
+              port: picked.port || 37777,
+              protocol: picked.protocol || picked.protocolType || 'Private',
+              username: 'admin',
+            });
+          });
+        });
+      } catch (e) {
+        if (!isActiveCam(c)) return;
+        box.innerHTML = `<p class="msg err">Lỗi quét camera từ NVR: ${escapeHtml(e.message)}</p>`;
+      } finally {
+        if (btn && btn.isConnected) setBusy(btn, false);
+      }
+    });
+  } catch (_) {
+    if (!isActiveCam(c) || !$('maint-smartpss-nvr-channels')) return;
+    el.innerHTML = '';
+  }
+}
+
+/* ==========================================================================
+ * Dahua SmartPSS Card 4: Device Audit Logs (/api/device-logs)
+ * ========================================================================== */
+
+function formatLogDetail(entry) {
+  if (entry.detailText) return String(entry.detailText);
+  if (typeof entry.detail === 'string') return entry.detail;
+  if (entry.detail && typeof entry.detail === 'object') {
+    const pairs = Object.entries(entry.detail)
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`);
+    return pairs.join(', ');
+  }
+  return '—';
+}
+
+function renderDeviceLogRows(logs) {
+  const tbody = $('dlog-tbody');
+  const countBadge = $('dlog-count-badge');
+  if (countBadge) countBadge.textContent = `${logs.length} bản ghi`;
+  if (!tbody) return;
+  if (!logs.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty-hint">Không có bản ghi nhật ký nào trong khoảng thời gian này.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = logs.map(l => `<tr>
+    <td class="mono" style="white-space:nowrap">${escapeHtml(l.time || '—')}</td>
+    <td><span class="badge">${escapeHtml(l.type || '—')}</span></td>
+    <td class="mono">${escapeHtml(l.user || '—')}</td>
+    <td class="smartpss-log-detail">${escapeHtml(formatLogDetail(l))}</td>
+  </tr>`).join('');
+}
+
+async function renderSmartpssLogs(c) {
+  const el = $('maint-smartpss-logs');
+  if (!el || !isActiveCam(c)) return;
+
+  const now = new Date();
+  const dayAgo = new Date(now.getTime() - 24 * 3600 * 1000);
+  const startInit = localDateTime(dayAgo);
+  const endInit = localDateTime(now);
+
+  try {
+    const res = await api.get('api/device-logs', {
+      id: c.id,
+      start: toApiDateTime(startInit),
+      end: toApiDateTime(endInit),
+      limit: 100,
+      timeoutSeconds: store.timeoutSec(),
+    });
+    if (!isActiveCam(c) || !$('maint-smartpss-logs')) return;
+    const logs = Array.isArray(res?.logs) ? res.logs : [];
+
+    el.innerHTML = `<section class="pf-group" data-testid="smartpss-device-logs">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Nhật ký Hệ thống (Device Audit Logs)</h4>
+        <span class="pf-group-badge" id="dlog-count-badge">${logs.length} bản ghi</span>
+      </header>
+      <div class="pf-group-body">
+        <div class="pf-row pf-row-wide smartpss-log-toolbar">
+          <div class="field field-sm">
+            <label for="dlog-start">Từ lúc</label>
+            <input id="dlog-start" data-testid="dlog-start" type="datetime-local" step="1" value="${escapeHtml(startInit)}">
+          </div>
+          <div class="field field-sm">
+            <label for="dlog-end">Đến lúc</label>
+            <input id="dlog-end" data-testid="dlog-end" type="datetime-local" step="1" value="${escapeHtml(endInit)}">
+          </div>
+          <div class="field field-sm" style="max-width:110px">
+            <label for="dlog-limit">Giới hạn</label>
+            <select id="dlog-limit">
+              <option value="50">50</option>
+              <option value="100" selected>100</option>
+              <option value="200">200</option>
+            </select>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="dlog-query-btn" data-testid="device-logs-query">Tra cứu</button>
+        </div>
+        <div class="pf-row pf-row-wide">
+          <span class="msg" id="dlog-msg" style="margin:0 0 6px 0"></span>
+          <div class="table-wrap smartpss-log-scroll">
+            <table class="mini-table">
+              <thead><tr><th>Thời gian</th><th>Loại</th><th>Tài khoản</th><th>Chi tiết</th></tr></thead>
+              <tbody id="dlog-tbody" data-testid="device-logs-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>`;
+
+    renderDeviceLogRows(logs);
+
+    $('dlog-query-btn')?.addEventListener('click', async ev => {
+      const btn = ev.currentTarget;
+      const start = toApiDateTime($('dlog-start')?.value);
+      const end = toApiDateTime($('dlog-end')?.value);
+      const limit = parseInt($('dlog-limit')?.value, 10) || 100;
+      setBusy(btn, true, 'Đang tra cứu...');
+      setInlineMsg('dlog-msg', '');
+      try {
+        const fresh = await api.get('api/device-logs', {
+          id: c.id,
+          start,
+          end,
+          limit,
+          timeoutSeconds: store.timeoutSec(),
+        });
+        if (!isActiveCam(c)) return;
+        const freshLogs = Array.isArray(fresh?.logs) ? fresh.logs : [];
+        renderDeviceLogRows(freshLogs);
+      } catch (e) {
+        if (!isActiveCam(c)) return;
+        setInlineMsg('dlog-msg', 'Lỗi tra cứu nhật ký: ' + e.message, 'err');
+      } finally {
+        if (btn && btn.isConnected) setBusy(btn, false);
+      }
+    });
+  } catch (_) {
+    if (!isActiveCam(c) || !$('maint-smartpss-logs')) return;
+    el.innerHTML = '';
+  }
+}
+
+/* ==========================================================================
+ * Dahua SmartPSS Card 5: Users & Active Sessions (/api/users-sessions)
+ * ========================================================================== */
+
+async function renderSmartpssUsersSessions(c) {
+  const el = $('maint-smartpss-users');
+  if (!el || !isActiveCam(c)) return;
+  try {
+    const res = await api.get('api/users-sessions', { id: c.id, timeoutSeconds: store.timeoutSec() });
+    if (!isActiveCam(c) || !$('maint-smartpss-users') || !res || typeof res !== 'object') return;
+
+    const limited = !!res.authorityLimited;
+    const users = Array.isArray(res.users) ? res.users : [];
+    const groups = Array.isArray(res.groups) ? res.groups : [];
+    const sessions = Array.isArray(res.sessions) ? res.sessions : [];
+
+    const groupNames = groups.map(g => (typeof g === 'string' ? g : g?.name)).filter(Boolean);
+    const selectGroups = groupNames.length ? groupNames : ['user', 'admin'];
+
+    const authNotice = limited
+      ? `<div class="pf-row pf-row-wide ivms-warn-banner" data-testid="users-authority-limited">
+          <span aria-hidden="true">🔒</span>
+          <div><b>Chỉ xem (Authority Limited):</b> Tài khoản hiện tại không đủ quyền quản trị để tạo/xóa tài khoản hoặc ngắt phiên đăng nhập khác.</div>
+        </div>`
+      : '';
+
+    const sessionRows = sessions.length
+      ? sessions.map(s => `<tr>
+          <td class="mono">${escapeHtml(String(s.id ?? '—'))}</td>
+          <td><b>${escapeHtml(s.name || '—')}</b></td>
+          <td>${escapeHtml(s.group || '—')}</td>
+          <td class="mono">${escapeHtml(s.clientAddress || '—')}</td>
+          <td>${escapeHtml(s.clientType || '—')}</td>
+          <td class="mono">${escapeHtml(s.loginTime || '—')}</td>
+          <td>
+            <button type="button" class="btn btn-xs btn-danger" data-kick-session="${escapeHtml(String(s.id))}" data-kick-user="${escapeHtml(s.name || '')}" data-testid="kick-session-${escapeHtml(String(s.id))}" ${limited ? 'disabled' : ''}>Ngắt phiên (Kick)</button>
+          </td>
+        </tr>`).join('')
+      : '<tr><td colspan="7" class="empty-hint">Không có phiên đăng nhập nào đang hoạt động.</td></tr>';
+
+    const userRows = users.length
+      ? users.map(u => `<tr>
+          <td><b>${escapeHtml(u.name || '—')}</b></td>
+          <td><span class="badge">${escapeHtml(u.group || '—')}</span></td>
+          <td class="muted">${escapeHtml(u.memo || '—')}</td>
+          <td>${u.reserved ? '<span class="badge info">Hệ thống</span>' : '<span class="badge">Thường</span>'}</td>
+          <td>
+            <button type="button" class="btn btn-xs btn-ghost" data-del-user="${escapeHtml(u.name || '')}" data-testid="del-user-${escapeHtml(u.name || '')}" ${limited || u.reserved ? 'disabled' : ''}>Xóa</button>
+          </td>
+        </tr>`).join('')
+      : '<tr><td colspan="5" class="empty-hint">Chưa đọc được danh sách tài khoản.</td></tr>';
+
+    const createFormHtml = !limited
+      ? `<div class="pf-row pf-row-wide smartpss-inline-form" data-testid="smartpss-create-user-form">
+          <div style="font-size:0.84rem;font-weight:600;margin-bottom:6px">Thêm tài khoản thiết bị mới</div>
+          <div class="form-grid">
+            <div class="field field-sm">
+              <label for="usr-new-name">Tên tài khoản</label>
+              <input id="usr-new-name" data-testid="usr-new-name" type="text" maxlength="32" autocomplete="off" placeholder="vd: operator1">
+            </div>
+            <div class="field field-sm">
+              <label for="usr-new-pass">Mật khẩu (chỉ ghi)</label>
+              <input id="usr-new-pass" data-testid="usr-new-pass" type="password" autocomplete="new-password" placeholder="Nhập mật khẩu mạnh">
+            </div>
+            <div class="field field-sm">
+              <label for="usr-new-group">Nhóm quyền</label>
+              <select id="usr-new-group" data-testid="usr-new-group">
+                ${selectGroups.map(g => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field field-sm">
+              <label for="usr-new-memo">Ghi chú</label>
+              <input id="usr-new-memo" data-testid="usr-new-memo" type="text" maxlength="64" placeholder="Tùy chọn">
+            </div>
+          </div>
+          <div class="row" style="margin-top:8px;gap:8px;align-items:center">
+            <button type="button" class="btn btn-primary btn-sm" id="usr-create-btn" data-testid="usr-create-btn">+ Tạo tài khoản</button>
+            <span class="msg" id="usr-action-msg" style="margin:0"></span>
+          </div>
+        </div>`
+      : '<div class="pf-row pf-row-wide"><span class="msg" id="usr-action-msg" style="margin:0"></span></div>';
+
+    el.innerHTML = `<section class="pf-group" data-testid="smartpss-users-sessions">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Tài khoản &amp; Phiên đăng nhập (Users &amp; Active Sessions)</h4>
+        <div class="row" style="gap:6px;margin:0">
+          <span class="pf-group-badge">${users.length} tài khoản · ${sessions.length} phiên</span>
+          <button type="button" class="btn btn-ghost btn-xs" id="usr-sessions-refresh">Làm mới</button>
+        </div>
+      </header>
+      <div class="pf-group-body">
+        ${authNotice}
+        <div class="pf-row pf-row-wide">
+          <div style="font-size:0.84rem;font-weight:600;margin-bottom:6px">Phiên đang kết nối (Active Sessions)</div>
+          <div class="table-wrap">
+            <table class="mini-table" data-testid="smartpss-sessions-table">
+              <thead><tr><th>ID</th><th>Tài khoản</th><th>Nhóm</th><th>Client IP</th><th>Ứng dụng</th><th>Đăng nhập lúc</th><th>Thao tác</th></tr></thead>
+              <tbody>${sessionRows}</tbody>
+            </table>
+          </div>
+        </div>
+        <div class="pf-row pf-row-wide">
+          <div style="font-size:0.84rem;font-weight:600;margin-bottom:6px">Danh sách tài khoản thiết bị</div>
+          <div class="table-wrap">
+            <table class="mini-table" data-testid="smartpss-users-table">
+              <thead><tr><th>Tài khoản</th><th>Nhóm</th><th>Ghi chú</th><th>Loại</th><th>Thao tác</th></tr></thead>
+              <tbody>${userRows}</tbody>
+            </table>
+          </div>
+        </div>
+        ${createFormHtml}
+      </div>
+    </section>`;
+
+    $('usr-sessions-refresh')?.addEventListener('click', () => renderSmartpssUsersSessions(c));
+
+    el.querySelectorAll('[data-kick-session]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const sid = parseInt(btn.dataset.kickSession, 10);
+        const uname = btn.dataset.kickUser || `#${sid}`;
+        const ok = await showConfirm(
+          'Ngắt phiên đăng nhập (Kick)',
+          `Buộc ngắt kết nối phiên #${sid} (${uname}) khỏi thiết bị "${c.name || c.host}"?`,
+          { danger: true, okLabel: 'Ngắt phiên' },
+        );
+        if (!ok) return;
+        setBusy(btn, true, 'Đang ngắt...');
+        setInlineMsg('usr-action-msg', '');
+        try {
+          await api.post('api/users-sessions/kick', {
+            id: c.id,
+            sessionId: sid,
+            timeoutSeconds: store.timeoutSec(),
+          });
+          if (!isActiveCam(c)) return;
+          showToast(`Đã ngắt phiên #${sid}.`, 'ok');
+          await renderSmartpssUsersSessions(c);
+        } catch (e) {
+          if (!isActiveCam(c)) return;
+          setInlineMsg('usr-action-msg', 'Lỗi ngắt phiên: ' + e.message, 'err');
+          showToast('Lỗi ngắt phiên: ' + e.message, 'err');
+        } finally {
+          if (btn && btn.isConnected) setBusy(btn, false);
+        }
+      });
+    });
+
+    el.querySelectorAll('[data-del-user]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const name = btn.dataset.delUser;
+        if (!name) return;
+        const ok = await showConfirm(
+          'Xóa tài khoản thiết bị',
+          `Xác nhận xóa tài khoản "${name}" trên thiết bị "${c.name || c.host}"?`,
+          { danger: true, okLabel: 'Xóa tài khoản' },
+        );
+        if (!ok) return;
+        setBusy(btn, true, 'Đang xóa...');
+        setInlineMsg('usr-action-msg', '');
+        try {
+          await api.post('api/users-sessions/user', {
+            id: c.id,
+            action: 'delete',
+            name,
+            timeoutSeconds: store.timeoutSec(),
+          });
+          if (!isActiveCam(c)) return;
+          showToast(`Đã xóa tài khoản "${name}".`, 'ok');
+          await renderSmartpssUsersSessions(c);
+        } catch (e) {
+          if (!isActiveCam(c)) return;
+          setInlineMsg('usr-action-msg', 'Lỗi xóa tài khoản: ' + e.message, 'err');
+          showToast('Lỗi xóa tài khoản: ' + e.message, 'err');
+        } finally {
+          if (btn && btn.isConnected) setBusy(btn, false);
+        }
+      });
+    });
+
+    $('usr-create-btn')?.addEventListener('click', async ev => {
+      const btn = ev.currentTarget;
+      const name = ($('usr-new-name')?.value || '').trim();
+      const password = $('usr-new-pass')?.value || '';
+      const group = $('usr-new-group')?.value || 'user';
+      const memo = ($('usr-new-memo')?.value || '').trim();
+      if (!name || !password) {
+        setInlineMsg('usr-action-msg', 'Cần nhập đầy đủ tên tài khoản và mật khẩu.', 'err');
+        return;
+      }
+      setBusy(btn, true, 'Đang tạo...');
+      setInlineMsg('usr-action-msg', '');
+      try {
+        await api.post('api/users-sessions/user', {
+          id: c.id,
+          action: 'create',
+          name,
+          password,
+          group,
+          memo,
+          timeoutSeconds: store.timeoutSec(),
+        });
+        if (!isActiveCam(c)) return;
+        if ($('usr-new-pass')) $('usr-new-pass').value = '';
+        showToast(`Đã tạo tài khoản "${name}".`, 'ok');
+        await renderSmartpssUsersSessions(c);
+      } catch (e) {
+        if (!isActiveCam(c)) return;
+        setInlineMsg('usr-action-msg', 'Lỗi tạo tài khoản: ' + e.message, 'err');
+        showToast('Lỗi tạo tài khoản: ' + e.message, 'err');
+      } finally {
+        if (btn && btn.isConnected) setBusy(btn, false);
+      }
+    });
+  } catch (_) {
+    if (!isActiveCam(c) || !$('maint-smartpss-users')) return;
+    el.innerHTML = '';
+  }
+}
+
+/* ==========================================================================
+ * Dahua SmartPSS Card 6: Safe Config Backup & Restore Except Network
+ * ========================================================================== */
+
+function renderSmartpssConfigBackup(c) {
+  const el = $('maint-smartpss-backup');
+  if (!el || !isActiveCam(c)) return;
+
+  el.innerHTML = `<section class="pf-group" data-testid="smartpss-config-backup">
+    <header class="pf-group-head">
+      <h4 class="pf-group-title">Sao lưu &amp; Khôi phục An toàn (Config Backup / Restore)</h4>
+      <span class="pf-group-badge">Safe Ops</span>
+    </header>
+    <div class="pf-group-body">
+      <div class="pf-row pf-row-wide">
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn btn-secondary btn-sm" id="cfg-backup-btn" data-testid="cfg-backup-btn">📦 Sao lưu cấu hình (Backup)</button>
+          <button type="button" class="btn btn-danger btn-sm" id="cfg-restore-safe-btn" data-testid="cfg-restore-safe-btn">♻️ Khôi phục mặc định (Giữ nguyên IP/Mạng)</button>
+        </div>
+        <p class="muted" style="margin-top:6px;font-size:0.78rem">
+          Khôi phục an toàn sẽ <b>giữ nguyên địa chỉ IP, Wi-Fi, cổng dịch vụ (DVRIP/HTTP/RTSP) và tài khoản quản trị</b> để tránh mất kết nối từ xa.
+        </p>
+      </div>
+      <div id="cfg-backup-result" class="pf-row pf-row-wide" data-testid="cfg-backup-result" hidden></div>
+      <div class="pf-row pf-row-wide"><span class="msg" id="cfg-ops-msg" style="margin:0"></span></div>
+    </div>
+  </section>`;
+
+  $('cfg-backup-btn')?.addEventListener('click', async ev => {
+    const btn = ev.currentTarget;
+    const resBox = $('cfg-backup-result');
+    setBusy(btn, true, 'Đang sao lưu...');
+    setInlineMsg('cfg-ops-msg', '');
+    try {
+      const b = await api.post('api/config/backup', {
+        id: c.id,
+        timeoutSeconds: store.timeoutSec(),
+      });
+      if (!isActiveCam(c)) return;
+      const sections = Array.isArray(b?.sections) ? b.sections : [];
+      const sizeBytes = Number(b?.sizeBytes || 0);
+      const sha256 = String(b?.sha256 || '');
+      const fmt = String(b?.format || 'pack');
+      if (resBox) {
+        resBox.hidden = false;
+        resBox.innerHTML = `<div class="smartpss-inline-form">
+          <div class="smartpss-backup-meta">
+            <span><b>Định dạng:</b> <code>${escapeHtml(fmt)}</code></span>
+            <span><b>Kích thước:</b> <span class="mono" data-testid="cfg-backup-size">${escapeHtml(formatBytes(sizeBytes))} (${sizeBytes.toLocaleString('vi-VN')} bytes)</span></span>
+          </div>
+          ${sha256 ? `<div class="smartpss-backup-sha">
+            <b>SHA-256:</b>
+            <code class="mono" data-testid="cfg-backup-sha">${escapeHtml(sha256)}</code>
+            <button type="button" class="btn btn-xs btn-ghost" id="cfg-copy-sha">Sao chép</button>
+          </div>` : ''}
+          ${sections.length ? `<div style="margin-top:6px">
+            <span class="cap-group-label">Các bảng cấu hình đã kiểm tra (${sections.length})</span>
+            <div class="cap-chip-list" style="margin-top:4px">${sections.map(s => `<span class="cap-chip">${escapeHtml(s)}</span>`).join('')}</div>
+          </div>` : ''}
+          <p class="muted" style="margin-top:6px;font-size:0.74rem">Chỉ hiển thị siêu dữ liệu kiểm toàn vẹn (SHA-256 &amp; danh sách mục) — không xuất mật khẩu thiết bị ra trình duyệt.</p>
+        </div>`;
+        $('cfg-copy-sha')?.addEventListener('click', async () => {
+          await copyText(sha256);
+          showToast('Đã sao chép mã SHA-256.', 'ok');
+        });
+      }
+      setInlineMsg('cfg-ops-msg', 'Đã xuất siêu dữ liệu sao lưu cấu hình thành công.', 'ok');
+      showToast('Đã sao lưu siêu dữ liệu cấu hình.', 'ok');
+    } catch (e) {
+      if (!isActiveCam(c)) return;
+      setInlineMsg('cfg-ops-msg', 'Lỗi sao lưu cấu hình: ' + e.message, 'err');
+      showToast('Lỗi sao lưu cấu hình: ' + e.message, 'err');
+    } finally {
+      if (btn && btn.isConnected) setBusy(btn, false);
+    }
+  });
+
+  $('cfg-restore-safe-btn')?.addEventListener('click', async ev => {
+    const btn = ev.currentTarget;
+    const ok = await showConfirm(
+      'Khôi phục mặc định an toàn (Giữ nguyên IP/Mạng)',
+      `Xác nhận khôi phục cài đặt mặc định cho "${c.name || c.host}"?\n\n✓ ĐƯỢC GIỮ NGUYÊN: Địa chỉ IP, Wi-Fi, cổng DVRIP/HTTP/RTSP và tài khoản đăng nhập.\n⚠️ Cài đặt hình ảnh, OSD, lịch ghi hình, chuyển động sẽ đặt về mặc định.\n\nHệ thống sẽ gửi mã xác nhận RESTORE_EXCEPT_NETWORK sau khi bạn bấm đồng ý.`,
+      { danger: true, okLabel: 'Xác nhận khôi phục an toàn' },
+    );
+    if (!ok) return;
+
+    setBusy(btn, true, 'Đang khôi phục...');
+    setInlineMsg('cfg-ops-msg', '');
+    try {
+      const res = await api.post('api/config/restore-safe', {
+        id: c.id,
+        confirm: 'RESTORE_EXCEPT_NETWORK',
+        timeoutSeconds: store.timeoutSec(),
+      });
+      if (!isActiveCam(c)) return;
+      const kept = Array.isArray(res?.preservedTables) ? res.preservedTables : [];
+      const keptText = kept.length ? ` Đã giữ nguyên: ${kept.join(', ')}.` : ' IP/mạng được giữ nguyên.';
+      setInlineMsg('cfg-ops-msg', `Đã gửi lệnh khôi phục an toàn thành công.${keptText}`, 'ok');
+      showToast('Đã khôi phục cấu hình an toàn (giữ nguyên IP/mạng).', 'ok');
+    } catch (e) {
+      if (!isActiveCam(c)) return;
+      setInlineMsg('cfg-ops-msg', 'Lỗi khôi phục an toàn: ' + e.message, 'err');
+      showToast('Lỗi khôi phục an toàn: ' + e.message, 'err');
+    } finally {
+      if (btn && btn.isConnected) setBusy(btn, false);
+    }
+  });
 }
 
 /* ==========================================================================
@@ -789,11 +2023,11 @@ async function renderDeviceTime(c) {
       : driftAbs <= 300 ? `ĐÚNG GIỜ · lệch ${driftAbs} giây`
         : `SAI GIỜ · ${driftSeconds > 0 ? 'nhanh' : 'chậm'} ${Math.floor(driftAbs / 3600)} giờ ${Math.floor((driftAbs % 3600) / 60)} phút`;
     const driftClass = driftAbs != null && driftAbs <= 300 ? 'ok' : 'err';
-    const isHik = c.vendor === 'hikvision';
+    const isHik = isHikCam(c);
     const tzLabel = isHik ? 'Múi giờ (UTC±giờ)' : 'Mã timezone Dahua';
     const tzHint = isHik
       ? 'Việt Nam: múi giờ 7 (UTC+07:00), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.'
-      : 'Việt Nam trên firmware này: mã 12, tên Bangkok (UTC+7). Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.';
+      : 'Việt Nam trên firmware này: mã 12, tên Bangkok (UTC+7), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.';
 
     const hasTzIndex = t.timezoneIndex !== undefined && t.timezoneIndex !== null;
     const hasDst = t.dstEnabled !== undefined && t.dstEnabled !== null;
@@ -901,15 +2135,24 @@ export async function load(cam) {
   const el = $('net-maint');
   if (!cam || !el) return;
   clearTimeTimer();
-  const isHik = cam.vendor === 'hikvision';
+  const isHik = isHikCam(cam);
+  const isDahua = isDahuaCam(cam);
+  const supportsSuite = isHik || isDahua;
   const supportsMaint = ['dahua', 'raysharp', 'xiongmai', 'hikvision'].includes(cam.vendor);
   const supportsAutoReboot = ['dahua', 'raysharp', 'xiongmai'].includes(cam.vendor);
 
   let html = '<div class="row"><button class="btn btn-danger" type="button" id="maint-reboot-btn">Khởi động lại camera</button></div>';
   if (supportsMaint) {
     html += `<div class="card-title section-gap">${cam.isNvr ? 'Ổ cứng đầu ghi (NVR)' : 'Thẻ nhớ / Lưu trữ'}</div><div id="maint-storage"><p class="muted">Đang đọc bộ nhớ...</p></div>`;
-    if (isHik) {
-      html += '<div id="maint-record-schedule" class="section-gap"><p class="muted">Đang đọc lịch ghi hình &amp; trạng thái trực tiếp...</p></div>';
+    if (isDahua) {
+      html += '<div id="maint-smartpss-smart" class="section-gap"></div>';
+      html += '<div id="maint-smartpss-telemetry" class="section-gap"></div>';
+    }
+    if (supportsSuite) {
+      html += `<div id="maint-record-schedule" class="section-gap">${isHik ? '<p class="muted">Đang đọc lịch ghi hình &amp; trạng thái trực tiếp...</p>' : ''}</div>`;
+    }
+    if (isDahua) {
+      html += '<div id="maint-smartpss-nvr-channels" class="section-gap"></div>';
     }
     if (cam.isNvr && cam.vendor === 'dahua') {
       html += '<div class="card-title section-gap">Tình trạng ghi hình</div><div id="maint-record-health"><p class="muted">Đang kiểm tra bản ghi gần nhất...</p></div>';
@@ -918,9 +2161,14 @@ export async function load(cam) {
     if (supportsAutoReboot) {
       html += '<div class="card-title section-gap">Tự khởi động lại</div><div id="maint-autoreboot"><p class="muted">Đang đọc lịch...</p></div>';
     }
-    if (isHik) {
-      html += '<div id="maint-security" class="section-gap"><p class="muted">Đang đọc cấu hình bảo mật...</p></div>';
-      html += '<div id="maint-capabilities" class="section-gap"><p class="muted">Đang đọc khả năng thiết bị...</p></div>';
+    if (supportsSuite) {
+      html += `<div id="maint-security" class="section-gap">${isHik ? '<p class="muted">Đang đọc cấu hình bảo mật...</p>' : ''}</div>`;
+      html += `<div id="maint-capabilities" class="section-gap">${isHik ? '<p class="muted">Đang đọc khả năng thiết bị...</p>' : ''}</div>`;
+    }
+    if (isDahua) {
+      html += '<div id="maint-smartpss-logs" class="section-gap"></div>';
+      html += '<div id="maint-smartpss-users" class="section-gap"></div>';
+      html += '<div id="maint-smartpss-backup" class="section-gap"></div>';
     }
     html += '<div class="card-title section-gap">Xem lại video</div><div id="maint-playback"></div>';
   }
@@ -929,9 +2177,20 @@ export async function load(cam) {
   if (!supportsMaint) return;
 
   const params = { id: cam.id, timeoutSeconds: store.timeoutSec() };
-  const hikTasks = isHik
-    ? [renderRecordSchedule(cam), renderSecurity(cam), renderCapabilities(cam)]
-    : [];
+  const suiteTasks = [];
+  if (supportsSuite) {
+    suiteTasks.push(renderRecordSchedule(cam), renderSecurity(cam), renderCapabilities(cam));
+  }
+  if (isDahua) {
+    renderSmartpssConfigBackup(cam);
+    suiteTasks.push(
+      renderSmartpssSmart(cam),
+      renderSmartpssTelemetry(cam),
+      renderSmartpssNvrChannels(cam),
+      renderSmartpssLogs(cam),
+      renderSmartpssUsersSessions(cam),
+    );
+  }
 
   await renderStorage(cam);
   if (!isActiveCam(cam)) return;
@@ -960,8 +2219,8 @@ export async function load(cam) {
     }
   }
   renderPlayback(cam);
-  if (hikTasks.length) {
-    await Promise.allSettled(hikTasks);
+  if (suiteTasks.length) {
+    await Promise.allSettled(suiteTasks);
   }
 }
 

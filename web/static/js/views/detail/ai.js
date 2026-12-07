@@ -1,11 +1,14 @@
 /**
  * Camera Detail — AI & Sự kiện tab (#ce-panel-ai):
- * - Raysharp / Dahua: Preserves existing Raysharp AI workspace 100% (capabilities
+ * - Raysharp: Preserves existing Raysharp AI workspace 100% (capabilities
  *   table, rule editor, Alarm Linkage, Event Push webhook, live SSE event feed,
  *   and Raysharp Raw RPC console).
  * - Hikvision / EZVIZ (Port 8000): Motion Detection (22×18 interactive drag grid,
  *   sensitivity 0–5, full-screen toggle, 24/7 schedule, 5 alarm linkages via
  *   GET/POST api/motion) + 5-event System Exceptions table (GET/POST api/exceptions).
+ * - Dahua / KBVision / Imou (DVRIP :37777): Motion Detection 18×22 grid (396
+ *   cells) + 5 System Exceptions + Smart Motion Detection (SMD 4.0 — Người / Xe /
+ *   Thú cưng) via GET/POST api/smd (hidden gracefully when unsupported).
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
@@ -29,16 +32,36 @@ const EXCEPTION_LABELS = {
 };
 const EXCEPTION_ORDER = ['diskFull', 'diskError', 'nicBroken', 'ipConflict', 'illAccess'];
 
+const SMD_SENS_OPTIONS = [
+  ['Low', 'Thấp (Low)'],
+  ['Middle', 'Trung bình (Middle)'],
+  ['High', 'Cao (High)'],
+];
+
 let ctx = null;
 let eventStream = null;
 let liveEvents = [];
 let hikMotionState = null;
 let hikExceptionsState = null;
+let dahuaSmdState = null;
 let cleanupMotionDrag = null;
 
+function vendorLower() {
+  return (ctx?.cam?.()?.vendor || '').toLowerCase();
+}
+
 function isHikvision() {
-  const v = (ctx?.cam?.()?.vendor || '').toLowerCase();
+  const v = vendorLower();
   return v === 'hikvision' || v === 'ezviz';
+}
+
+function isDahua() {
+  const v = vendorLower();
+  return v === 'dahua' || v === 'kbvision' || v === 'imou';
+}
+
+function isMotionVendor() {
+  return isHikvision() || isDahua();
 }
 
 function clampInt(v, min, max, fallback = min) {
@@ -78,11 +101,12 @@ export function reset() {
   liveEvents = [];
   hikMotionState = null;
   hikExceptionsState = null;
+  dahuaSmdState = null;
   setMsg('');
   if ($('ce-ai-body')) $('ce-ai-body').innerHTML = '';
 }
 
-/* ---------- Hikvision / EZVIZ Motion Detection & Exception Linkages ---------- */
+/* ---------- Hikvision / EZVIZ & Dahua Motion Detection, SMD 4.0 & Exceptions ---------- */
 
 function normalizeMotionGrid(rawGrid, fullScreen) {
   const hasGrid = Array.isArray(rawGrid) && rawGrid.length > 0;
@@ -188,7 +212,7 @@ function renderHikMotion(tile, data) {
           <div class="ai-linkage-grid">
             <label class="pf-toggle-row" for="hik-md-record">
               <input type="checkbox" id="hik-md-record" data-testid="hik-md-record" ${hikMotionState.recordTrigger ? 'checked' : ''}>
-              <span class="pf-toggle-label">Ghi thẻ nhớ</span>
+              <span class="pf-toggle-label">Ghi thẻ nhớ / ổ cứng</span>
             </label>
             <label class="pf-toggle-row" for="hik-md-notify">
               <input type="checkbox" id="hik-md-notify" data-testid="hik-md-notify" ${hikMotionState.notifyCenter ? 'checked' : ''}>
@@ -356,6 +380,128 @@ async function onSaveHikMotion(tile) {
   }
 }
 
+/* ---------- Dahua Smart Motion Detection (SMD 4.0) ---------- */
+
+function normalizeSmdSensitivity(raw) {
+  const s = String(raw || '').toLowerCase();
+  if (s === 'low') return 'Low';
+  if (s === 'high') return 'High';
+  return 'Middle';
+}
+
+function renderDahuaSmd(tile, data) {
+  const host = $('dahua-smd-host');
+  if (!host) return;
+  if (!data || data.supported === false) {
+    dahuaSmdState = null;
+    host.innerHTML = '';
+    return;
+  }
+
+  dahuaSmdState = {
+    enabled: data.enabled !== undefined ? !!data.enabled : !!data.enable,
+    sensitivity: normalizeSmdSensitivity(data.sensitivity),
+    human: !!data.human,
+    vehicle: !!data.vehicle,
+    animal: !!data.animal,
+  };
+
+  const sensOpts = SMD_SENS_OPTIONS.map(([val, label]) =>
+    `<option value="${escapeHtml(val)}" ${val === dahuaSmdState.sensitivity ? 'selected' : ''}>${escapeHtml(label)}</option>`
+  ).join('');
+
+  host.innerHTML = `
+    <section class="pf-group section-gap" data-testid="dahua-smd-section">
+      <header class="pf-group-head">
+        <h4 class="pf-group-title">Smart Motion Detection (SMD 4.0 — Người / Xe / Thú cưng)</h4>
+        <span class="badge ${dahuaSmdState.enabled ? 'ok' : ''}" id="dahua-smd-badge" data-testid="smd-status-badge">${dahuaSmdState.enabled ? 'Đang BẬT' : 'Đang TẮT'}</span>
+      </header>
+      <div class="pf-group-body">
+        <div class="pf-row">
+          <label class="pf-toggle-row" for="smd-enabled">
+            <input type="checkbox" id="smd-enabled" data-testid="smd-enabled" ${dahuaSmdState.enabled ? 'checked' : ''}>
+            <span class="pf-toggle-label">Bật SMD 4.0 (lọc báo động giả theo đối tượng AI)</span>
+          </label>
+        </div>
+        <div class="field field-sm pf-row" data-smd-dep="1">
+          <label for="smd-sensitivity">Độ nhạy SMD</label>
+          <select id="smd-sensitivity" data-testid="smd-sensitivity">${sensOpts}</select>
+        </div>
+        <div class="pf-row pf-row-wide" data-smd-dep="1">
+          <div style="font-size:0.84rem;font-weight:600;margin-bottom:6px">Đối tượng nhận diện kích hoạt báo động</div>
+          <div class="ai-linkage-grid">
+            <label class="pf-toggle-row" for="smd-human">
+              <input type="checkbox" id="smd-human" data-testid="smd-human" ${dahuaSmdState.human ? 'checked' : ''}>
+              <span class="pf-toggle-label">🚶 Người (Human)</span>
+            </label>
+            <label class="pf-toggle-row" for="smd-vehicle">
+              <input type="checkbox" id="smd-vehicle" data-testid="smd-vehicle" ${dahuaSmdState.vehicle ? 'checked' : ''}>
+              <span class="pf-toggle-label">🚗 Xe cộ (Vehicle)</span>
+            </label>
+            <label class="pf-toggle-row" for="smd-animal">
+              <input type="checkbox" id="smd-animal" data-testid="smd-animal" ${dahuaSmdState.animal ? 'checked' : ''}>
+              <span class="pf-toggle-label">🐾 Thú cưng (Animal)</span>
+            </label>
+          </div>
+        </div>
+        <div class="pf-row pf-row-wide">
+          <div class="msg" id="dahua-smd-msg"></div>
+          <div class="row" style="margin-top:8px">
+            <button type="button" class="btn btn-primary" id="dahua-smd-save" data-testid="detail-save-smd">Lưu cấu hình SMD 4.0</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+
+  const syncDim = () => {
+    const on = !!$('smd-enabled')?.checked;
+    const badge = $('dahua-smd-badge');
+    if (badge) {
+      badge.textContent = on ? 'Đang BẬT' : 'Đang TẮT';
+      badge.className = 'badge' + (on ? ' ok' : '');
+    }
+    host.querySelectorAll('[data-smd-dep]').forEach(el => el.classList.toggle('is-dimmed', !on));
+  };
+  syncDim();
+  $('smd-enabled')?.addEventListener('change', syncDim);
+  $('dahua-smd-save')?.addEventListener('click', () => onSaveDahuaSmd(tile));
+}
+
+async function onSaveDahuaSmd(tile) {
+  if (!ctx || ctx.tile !== tile || !dahuaSmdState) return;
+  const btn = $('dahua-smd-save');
+  const body = {
+    id: tile.camId,
+    channel: tile.channel,
+    enabled: !!$('smd-enabled')?.checked,
+    sensitivity: $('smd-sensitivity')?.value || 'Middle',
+    human: !!$('smd-human')?.checked,
+    vehicle: !!$('smd-vehicle')?.checked,
+    animal: !!$('smd-animal')?.checked,
+    timeoutSeconds: store.timeoutSec(),
+  };
+
+  setBusy(btn, true, 'Đang lưu...');
+  setScopedMsg('dahua-smd-msg', '');
+  try {
+    const res = await api.post('api/smd', body);
+    if (!ctx || ctx.tile !== tile) return;
+    const next = (res && (res.smd || (typeof res.enabled === 'boolean' || typeof res.enable === 'boolean' ? res : null))) || body;
+    renderDahuaSmd(tile, { ...next, supported: true });
+    setScopedMsg('dahua-smd-msg', `Đã lưu SMD 4.0 (${body.enabled ? 'BẬT' : 'TẮT'} · độ nhạy ${body.sensitivity}).`, 'ok');
+    showToast('Đã lưu cấu hình SMD 4.0.', 'ok');
+  } catch (e) {
+    if (!ctx || ctx.tile !== tile) return;
+    setScopedMsg('dahua-smd-msg', 'Lỗi lưu SMD 4.0: ' + e.message, 'err');
+    showToast('Lỗi lưu SMD 4.0: ' + e.message, 'err');
+  } finally {
+    if (btn && btn.isConnected) setBusy(btn, false);
+  }
+}
+
+/* ---------- 5 System Exception Linkages ---------- */
+
 function normalizeExceptionItems(rawItems) {
   const byKey = new Map();
   if (Array.isArray(rawItems)) {
@@ -402,7 +548,7 @@ function renderHikExceptions(tile, data) {
     <section class="pf-group section-gap" data-testid="hik-exceptions-section">
       <header class="pf-group-head">
         <h4 class="pf-group-title">2. Cảnh báo Ngoại lệ hệ thống (Exceptions)</h4>
-        <span class="pf-group-badge">5 sự kiện</span>
+        <span class="pf-group-badge">${hikExceptionsState.length} sự kiện</span>
       </header>
       <div class="pf-group-body">
         <div class="pf-row pf-row-wide">
@@ -481,35 +627,54 @@ async function onSaveHikExceptions(tile) {
   }
 }
 
-async function loadHikEvents(tile) {
+async function loadMotionEvents(tile) {
   const body = $('ce-ai-body');
   if (!tile || !body) return;
   const timeoutSeconds = store.timeoutSec();
+  const dahua = isDahua();
 
-  const [motionRes, excRes] = await Promise.allSettled([
+  const reqs = [
     api.get('api/motion', { id: tile.camId, channel: tile.channel, timeoutSeconds }),
     api.get('api/exceptions', { id: tile.camId, timeoutSeconds }),
-  ]);
+  ];
+  if (dahua) {
+    reqs.push(api.get('api/smd', { id: tile.camId, channel: tile.channel, timeoutSeconds }));
+  }
+
+  const [motionRes, excRes, smdRes] = await Promise.allSettled(reqs);
   if (!ctx || ctx.tile !== tile) return;
 
-  body.innerHTML = '<div id="hik-motion-host"></div><div id="hik-exceptions-host"></div>';
+  body.innerHTML = '<div id="hik-motion-host"></div><div id="dahua-smd-host"></div><div id="hik-exceptions-host"></div>';
 
-  if (motionRes.status === 'fulfilled' && motionRes.value && typeof motionRes.value === 'object') {
+  let renderedCount = 0;
+
+  if (motionRes.status === 'fulfilled' && motionRes.value && typeof motionRes.value === 'object' && motionRes.value.supported !== false) {
     renderHikMotion(tile, motionRes.value);
-  } else {
+    renderedCount++;
+  } else if (!dahua) {
     const reason = motionRes.status === 'rejected' ? motionRes.reason?.message : 'không có dữ liệu';
     $('hik-motion-host').innerHTML = `<p class="msg warn">Không đọc được cấu hình phát hiện chuyển động: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
   }
 
-  if (excRes.status === 'fulfilled' && excRes.value && typeof excRes.value === 'object') {
+  if (dahua && smdRes && smdRes.status === 'fulfilled' && smdRes.value && typeof smdRes.value === 'object' && smdRes.value.supported !== false) {
+    renderDahuaSmd(tile, smdRes.value);
+    renderedCount++;
+  }
+
+  if (excRes.status === 'fulfilled' && excRes.value && typeof excRes.value === 'object' && excRes.value.supported !== false) {
     renderHikExceptions(tile, excRes.value);
-  } else {
+    renderedCount++;
+  } else if (!dahua) {
     const reason = excRes.status === 'rejected' ? excRes.reason?.message : 'không có dữ liệu';
     $('hik-exceptions-host').innerHTML = `<p class="msg warn section-gap">Không đọc được cấu hình cảnh báo ngoại lệ: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
   }
+
+  if (dahua && renderedCount === 0) {
+    $('hik-motion-host').innerHTML = '<p class="muted">Thiết bị / kênh này chưa mở cấu hình Chuyển động, SMD 4.0 hoặc Ngoại lệ qua DVRIP.</p>';
+  }
 }
 
-/* ---------- Raysharp / Dahua AI & Live SSE Workspace (Preserved 100%) ---------- */
+/* ---------- Raysharp AI & Live SSE Workspace (Preserved 100%) ---------- */
 
 function renderEventRows(events) {
   const tbody = $('ce-ai-events-tbody');
@@ -716,11 +881,12 @@ export async function load(tile) {
   close();
   hikMotionState = null;
   hikExceptionsState = null;
+  dahuaSmdState = null;
   body.innerHTML = '<span class="spinner"></span>';
   setMsg('');
   try {
-    if (isHikvision()) {
-      await loadHikEvents(tile);
+    if (isMotionVendor()) {
+      await loadMotionEvents(tile);
       return;
     }
 
