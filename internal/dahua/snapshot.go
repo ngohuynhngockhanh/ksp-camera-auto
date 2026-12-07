@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -42,71 +43,160 @@ func ffmpegConcurrency() int {
 // shorter wins).
 const ffmpegSnapTimeout = 12 * time.Second
 
-// GetSnapshot fetches a single JPEG frame for a channel, trying the RTSP
-// route first (GetSnapshotRTSP) and falling back to the HTTP CGI route
-// (GetSnapshotCGI) if that fails — e.g. ffmpeg isn't installed, or RTSP:554
-// isn't reachable while CGI:80 is. RTSP is tried first because it's the more
-// broadly-supported/enabled surface in practice: CLIENT_SnapPicture-family
-// NetSDK calls turned out to be vehicle-DVR-only (see
-// docs/PROTOCOL-DAHUA.md), and snapshot.cgi has been observed returning a
-// bare "Bad Request" on modern firmware even with correct credentials (see
-// docs/GOTCHAS.md) — whereas RTSP is the same stream path live viewing
-// already depends on, so if that works, snapshot works.
+// GetSnapshot fetches a single JPEG frame for any channel (0-based), trying
+// pure DVRIP (0x11 -> 0xbc) FIRST on every channel, then falling back to HTTP
+// CGI (using dynamically discovered Web.Port) and RTSP via ffmpeg (using
+// dynamically discovered RTSP.Port from GetRTSPPort() instead of hardcoded
+// :554). Authentication and lockout failures return immediately with strictly
+// one login attempt.
 func GetSnapshot(ctx context.Context, host string, port int, user, pass string, channel int, timeout time.Duration) ([]byte, error) {
-	// DVRIP first: a single round trip on the config protocol returns a ready
-	// JPEG with no ffmpeg/decode — the smooth, low-latency path. It needs the
-	// config port + a login. Restricted to channel 0: the snapshot command's
-	// channel byte couldn't be verified on a multi-channel NVR (a single-channel
-	// IPC returns channel 0's frame regardless), so for channel>0 we take the
-	// RTSP path, which selects the channel correctly, rather than risk silently
-	// returning channel 0's image. Every single-channel IPC (channel 0) gets the
-	// fast DVRIP path — which is the whole gallery on these fleets.
-	if channel == 0 {
-		if data, dvripErr := GetSnapshotDVRIP(ctx, host, port, user, pass, channel, timeout); dvripErr == nil {
-			return data, nil
-		} else {
-			if errors.Is(dvripErr, ErrAuthFailed) || errors.Is(dvripErr, ErrAccountLocked) {
-				return nil, dvripErr
-			}
-			return snapshotFallback(ctx, host, user, pass, channel, timeout, dvripErr)
-		}
+	if channel < 0 {
+		channel = 0
 	}
-	return snapshotFallback(ctx, host, user, pass, channel, timeout, nil)
+	data, dvripErr := GetSnapshotDVRIP(ctx, host, port, user, pass, channel, timeout)
+	if dvripErr == nil {
+		return data, nil
+	}
+	if errors.Is(dvripErr, ErrAuthFailed) || errors.Is(dvripErr, ErrAccountLocked) {
+		return nil, dvripErr
+	}
+	return snapshotFallback(ctx, host, port, user, pass, channel, timeout, dvripErr)
 }
 
-// snapshotFallback tries HTTP CGI first (fast, zero-ffmpeg HTTP GET on port 80,
-// especially important for multi-channel NVRs where channel > 0 skips DVRIP),
-// then RTSP (ffmpeg) if CGI fails.
-func snapshotFallback(ctx context.Context, host, user, pass string, channel int, timeout time.Duration, dvripErr error) ([]byte, error) {
-	data, cgiErr := GetSnapshotCGI(ctx, host, user, pass, channel, timeout)
+// snapshotFallback discovers Web.Port and RTSP.Port over DVRIP (when DVRIP was
+// reachable), then tries HTTP CGI followed by RTSP (ffmpeg).
+func snapshotFallback(ctx context.Context, host string, dvripPort int, user, pass string, channel int, timeout time.Duration, dvripErr error) ([]byte, error) {
+	webPort := 80
+	rtspPort := 554
+	if !errors.Is(dvripErr, ErrDialUnreachable) && (ctx == nil || ctx.Err() == nil) {
+		probeTimeout := 2500 * time.Millisecond
+		if timeout > 0 && timeout < probeTimeout {
+			probeTimeout = timeout
+		}
+		wp, rp, pErr := discoverSnapshotPortsWithOptions(ctx, host, dvripPort, user, pass, DialOptions{Timeout: probeTimeout})
+		if errors.Is(pErr, ErrAuthFailed) || errors.Is(pErr, ErrAccountLocked) {
+			return nil, pErr
+		}
+		if wp > 0 {
+			webPort = wp
+		}
+		if rp > 0 {
+			rtspPort = rp
+		}
+	}
+
+	cgiTimeout := timeout
+	if cgiTimeout <= 0 || cgiTimeout > 3*time.Second {
+		cgiTimeout = 3 * time.Second
+	}
+	data, cgiErr := GetSnapshotCGIPort(ctx, host, webPort, user, pass, channel, cgiTimeout)
 	if cgiErr == nil && len(data) >= 2 && data[0] == 0xff && data[1] == 0xd8 {
 		return data, nil
 	}
-	data, rtspErr := GetSnapshotRTSP(ctx, host, user, pass, channel, timeout)
+	data, rtspErr := GetSnapshotRTSPPort(ctx, host, rtspPort, user, pass, channel, timeout)
 	if rtspErr == nil {
 		return data, nil
 	}
 	if dvripErr != nil {
-		return nil, fmt.Errorf("dahua: snapshot %s: dvrip: %v; cgi: %v; rtsp: %v", host, dvripErr, cgiErr, rtspErr)
+		return nil, fmt.Errorf("dahua: snapshot %s ch=%d: dvrip: %v; cgi(port %d): %v; rtsp(port %d): %v", host, channel, dvripErr, webPort, cgiErr, rtspPort, rtspErr)
 	}
-	return nil, fmt.Errorf("dahua: snapshot %s: cgi: %v; rtsp: %v", host, cgiErr, rtspErr)
+	return nil, fmt.Errorf("dahua: snapshot %s ch=%d: cgi(port %d): %v; rtsp(port %d): %v", host, channel, webPort, cgiErr, rtspPort, rtspErr)
 }
 
-// GetSnapshotRTSP grabs one JPEG frame from the camera's RTSP stream
-// (rtsp://user:pass@host:554/cam/realmonitor?channel=<n>&subtype=1) by
-// shelling out to ffmpeg, confirmed against
-// dahua_http_api_for_ipcsd-v1.40.pdf §4.1.1 for the URL shape (channel is
-// 1-based there, unlike this package's usual 0-based convention, so callers'
-// 0-based channel is converted here). subtype=1 (the sub/extra stream) is
-// used deliberately — smaller frames mean less to decode.
-// -skip_frame nokey plus -frames:v 1 stop ffmpeg at the first keyframe
-// instead of decoding a running stream, keeping this a bounded, cheap
-// single-frame grab rather than a continuous transcode (no re-encode of a
-// live feed, no reason to burn CPU beyond the one frame this needs).
-// Requires ffmpeg on PATH; returns an error (not a panic/hang) if it's
-// missing or the stream is unreachable, so GetSnapshot's CGI fallback can
-// take over.
+// discoverSnapshotPortsWithOptions opens one DVRIP session to read Web.Port and
+// RTSP.Port, returning defaults (80, 554) if either table is unavailable.
+func discoverSnapshotPortsWithOptions(ctx context.Context, host string, dvripPort int, user, pass string, opts DialOptions) (webPort, rtspPort int, err error) {
+	webPort, rtspPort = 80, 554
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	bareHost, portToTry, tryDVRIP := shouldTryDVRIPForHost(host, dvripPort)
+	if !tryDVRIP {
+		return webPort, rtspPort, nil
+	}
+	if opts.Timeout <= 0 {
+		opts.Timeout = 2500 * time.Millisecond
+	}
+	cli, _, dialErr := dialDahuaWithKBVisionFallback(ctx, bareHost, portToTry, user, pass, opts)
+	if dialErr != nil {
+		return webPort, rtspPort, dialErr
+	}
+	defer cli.Close()
+	if wp, werr := cli.GetWebPort(); werr == nil && wp > 0 && wp <= 65535 {
+		webPort = wp
+	}
+	if rp, rerr := cli.GetRTSPPort(); rerr == nil && rp > 0 && rp <= 65535 {
+		rtspPort = rp
+	}
+	return webPort, rtspPort, nil
+}
+
+// resolveSnapshotRTSPPort determines the RTSP port for host: if host already
+// contains an explicit port, it is honored directly; otherwise it discovers
+// RTSP.Port via DVRIP GetRTSPPort() (falling back to 554 when unreachable).
+func resolveSnapshotRTSPPort(ctx context.Context, host string, dvripPort int, user, pass string, opts DialOptions) (bareHost string, rtspPort int, err error) {
+	bare, explicitPort, hasPort := splitHostAndOptionalPort(host)
+	if hasPort && explicitPort > 0 {
+		return bare, explicitPort, nil
+	}
+	_, rp, pErr := discoverSnapshotPortsWithOptions(ctx, bare, dvripPort, user, pass, opts)
+	if errors.Is(pErr, ErrAuthFailed) || errors.Is(pErr, ErrAccountLocked) {
+		return bare, 0, pErr
+	}
+	if rp <= 0 || rp > 65535 {
+		rp = 554
+	}
+	return bare, rp, nil
+}
+
+func snapshotRTSPURL(host string, rtspPort int, user, pass string, channel int) string {
+	bare, explicit, hasPort := splitHostAndOptionalPort(host)
+	port := rtspPort
+	if port <= 0 || port > 65535 {
+		if hasPort && explicit > 0 {
+			port = explicit
+		} else {
+			port = 554
+		}
+	}
+	if channel < 0 {
+		channel = 0
+	}
+	u := url.URL{
+		Scheme: "rtsp",
+		User:   url.UserPassword(user, pass),
+		Host:   net.JoinHostPort(bare, strconv.Itoa(port)),
+		Path:   "/cam/realmonitor",
+		RawQuery: url.Values{
+			"channel": {strconv.Itoa(channel + 1)},
+			"subtype": {"1"},
+		}.Encode(),
+	}
+	return u.String()
+}
+
+// GetSnapshotRTSP grabs one JPEG frame from the camera's RTSP stream by
+// shelling out to ffmpeg. It dynamically discovers the device's configured
+// RTSP.Port via DVRIP GetRTSPPort() (falling back to 554 if DVRIP is
+// unreachable or the RTSP table is unavailable) instead of hardcoding :554.
 func GetSnapshotRTSP(ctx context.Context, host, user, pass string, channel int, timeout time.Duration) ([]byte, error) {
+	probeTimeout := 2500 * time.Millisecond
+	if timeout > 0 && timeout < probeTimeout {
+		probeTimeout = timeout
+	}
+	bareHost, rtspPort, err := resolveSnapshotRTSPPort(ctx, host, 0, user, pass, DialOptions{Timeout: probeTimeout})
+	if err != nil {
+		return nil, err
+	}
+	return GetSnapshotRTSPPort(ctx, bareHost, rtspPort, user, pass, channel, timeout)
+}
+
+// GetSnapshotRTSPPort grabs one JPEG frame from the camera's RTSP stream on an
+// explicit RTSP port (defaulting to 554 when rtspPort <= 0).
+func GetSnapshotRTSPPort(ctx context.Context, host string, rtspPort int, user, pass string, channel int, timeout time.Duration) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if timeout <= 0 || timeout > ffmpegSnapTimeout {
 		timeout = ffmpegSnapTimeout
 	}
@@ -125,16 +215,7 @@ func GetSnapshotRTSP(ctx context.Context, host, user, pass string, channel int, 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	u := url.URL{
-		Scheme: "rtsp",
-		User:   url.UserPassword(user, pass),
-		Host:   fmt.Sprintf("%s:554", host),
-		Path:   "/cam/realmonitor",
-		RawQuery: url.Values{
-			"channel": {fmt.Sprintf("%d", channel+1)},
-			"subtype": {"1"},
-		}.Encode(),
-	}
+	rtspURL := snapshotRTSPURL(host, rtspPort, user, pass, channel)
 
 	// Deliberately minimal flags: -nostdin/-threads 1 are safe caps on
 	// input/CPU, but stream-probing limiters (-probesize/-analyzeduration)
@@ -148,7 +229,7 @@ func GetSnapshotRTSP(ctx context.Context, host, user, pass string, channel int, 
 		"-threads", "1",
 		"-rtsp_transport", "tcp",
 		"-skip_frame", "nokey",
-		"-i", u.String(),
+		"-i", rtspURL,
 		"-frames:v", "1",
 		"-q:v", "6",
 		"-f", "image2",
@@ -173,32 +254,34 @@ func GetSnapshotRTSP(ctx context.Context, host, user, pass string, channel int, 
 }
 
 // GetSnapshotCGI fetches a single JPEG frame for a channel via Dahua's HTTP
-// CGI (GET /cgi-bin/snapshot.cgi?channel=<channelNo>), confirmed against
-// docs-sdk/dahua/dahua_http_api_for_ipcsd-v1.40.pdf section 4.1.3. channel is
-// 0-based (the spec: "channel number is default 0 if the request does not
-// carry the param").
-//
-// Unlike this package's usual transport — the DVRIP config protocol on port
-// 37777 — snapshot.cgi is plain HTTP+Digest on port 80, the device's
-// conventional web/CGI port. host must be bare (no port); the inventory's
-// Device.Port is the DVRIP port and is not used here.
-//
-// The endpoint has no stream/sub-stream selector — it always returns
-// whichever encoder the device's snapshot pipeline uses, so the stream
-// parameter callers pass at the camera.Camera interface level is ignored for
-// Dahua.
+// CGI (GET /cgi-bin/snapshot.cgi?channel=<channelNo>), using port 80 when host
+// is bare or honoring an explicit host:port.
 func GetSnapshotCGI(ctx context.Context, host, user, pass string, channel int, timeout time.Duration) ([]byte, error) {
+	return GetSnapshotCGIPort(ctx, host, 0, user, pass, channel, timeout)
+}
+
+// GetSnapshotCGIPort fetches a single JPEG frame via Dahua's HTTP CGI using an
+// explicit HTTP web port (e.g. discovered Web.Port=81; defaults to 80 when <=0
+// and host has no explicit port).
+func GetSnapshotCGIPort(ctx context.Context, host string, webPort int, user, pass string, channel int, timeout time.Duration) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if channel < 0 {
+		channel = 0
+	}
+	hostPort := formatHTTPHostPort(host, webPort)
 	digest := isapi.NewDigestTransport(user, pass, proxy.HTTPTransportWithTimeout(nil, timeout))
 	client := &http.Client{Transport: digest, Timeout: timeout}
 	for _, chParam := range []int{channel + 1, channel} {
-		u := fmt.Sprintf("http://%s:80/cgi-bin/snapshot.cgi?channel=%d", host, chParam)
+		u := fmt.Sprintf("http://%s/cgi-bin/snapshot.cgi?channel=%d", hostPort, chParam)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, fmt.Errorf("dahua: build snapshot request: %w", err)
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("dahua: snapshot %s: %w", host, err)
+			return nil, fmt.Errorf("dahua: snapshot %s: %w", hostPort, err)
 		}
 		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		resp.Body.Close()
@@ -206,10 +289,10 @@ func GetSnapshotCGI(ctx context.Context, host, user, pass string, channel int, t
 			return data, nil
 		}
 		if chParam == channel {
-			return nil, fmt.Errorf("dahua: snapshot %s: HTTP %d: %s", host, resp.StatusCode, snapshotTruncate(data, 200))
+			return nil, fmt.Errorf("dahua: snapshot %s: HTTP %d: %s", hostPort, resp.StatusCode, snapshotTruncate(data, 200))
 		}
 	}
-	return nil, fmt.Errorf("dahua: snapshot %s: failed", host)
+	return nil, fmt.Errorf("dahua: snapshot %s: failed", hostPort)
 }
 
 func snapshotTruncate(b []byte, n int) string {

@@ -3,6 +3,7 @@ package dahua
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/isapi"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
@@ -334,41 +335,163 @@ func videoColorObj(table []any, ch int) (map[string]any, error) {
 	return obj, nil
 }
 
-// GetVideoInputCaps reads a channel's video-input capability flags (GET
-// /cgi-bin/devVideoInput.cgi?action=getCaps&channel=<n>), confirmed against
-// dahua_http_api_for_ipcsd-v1.40.pdf §4.3.1: which of
-// Flip/Mirror/Rotate90/WhiteBalance/NightOptions/SetColor... this specific
-// channel/model actually supports, so the UI can disable controls the device
-// will just ignore rather than let a user "successfully" set something with
-// no effect. Like GetSnapshot/ScanWiFi, this is plain HTTP+Digest on port 80
-// — there is no configManager/DVRIP equivalent for capability flags — so it
-// opens a separate connection from the DVRIP session. host must be bare (no
-// port).
+// GetVideoInputCaps reads a channel's video-input capability flags over pure
+// DVRIP, trying devVideoInput.getCapsEx({"channel":ch}) first and falling back
+// to devVideoInput.getCaps({"channel":ch}). Nested capability sections (such as
+// VideoImageControl.{Flip,Mirror,Rotate90} and VideoInColor) are preserved
+// intact while promoting scalar leaf flags to top-level keys (when absent) so
+// both rich capability callers and picture.js work seamlessly without HTTP :80.
+func (c *Client) GetVideoInputCaps(channel int) (map[string]any, error) {
+	var firstErr error
+	for _, method := range []string{"devVideoInput.getCapsEx", "devVideoInput.getCaps"} {
+		resp, err := c.Call(method, map[string]any{"channel": channel})
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s: %w", method, err)
+			}
+			continue
+		}
+		if !resp.ok() {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s failed: %s", method, respErr(resp))
+			}
+			continue
+		}
+		caps, decErr := decodeVideoInputCapsParams(resp.Params)
+		if decErr != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s: %w", method, decErr)
+			}
+			continue
+		}
+		return normalizeVideoInputCaps(caps), nil
+	}
+	if firstErr != nil {
+		return nil, fmt.Errorf("dahua: GetVideoInputCaps ch=%d: %w", channel, firstErr)
+	}
+	return nil, fmt.Errorf("dahua: GetVideoInputCaps ch=%d: unsupported", channel)
+}
+
+func decodeVideoInputCapsParams(raw json.RawMessage) (map[string]any, error) {
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("empty params")
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, fmt.Errorf("decode caps: %w", err)
+	}
+	for _, key := range []string{"caps", "Caps"} {
+		if sub, ok := m[key].(map[string]any); ok && len(sub) > 0 {
+			return sub, nil
+		}
+	}
+	if len(m) > 0 {
+		return m, nil
+	}
+	return nil, fmt.Errorf("empty caps object")
+}
+
+// normalizeVideoInputCaps preserves the full nested DVRIP capability object and
+// promotes scalar leaf flags from 1-level nested sections (e.g.
+// VideoImageControl.Flip -> Flip) when the top-level key is not already set.
+func normalizeVideoInputCaps(caps map[string]any) map[string]any {
+	out := make(map[string]any, len(caps)+8)
+	for k, v := range caps {
+		out[k] = v
+	}
+	for _, v := range caps {
+		sub, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		for sk, sv := range sub {
+			if _, exists := out[sk]; exists {
+				continue
+			}
+			switch sv.(type) {
+			case bool, float64, int, string:
+				out[sk] = sv
+			}
+		}
+	}
+	return out
+}
+
+// GetVideoInputCaps reads a channel's video-input capability flags, trying pure
+// DVRIP FIRST (devVideoInput.getCapsEx -> devVideoInput.getCaps over :37777 /
+// :8888 fallback) and falling back to HTTP CGI (/cgi-bin/devVideoInput.cgi?action=getCaps)
+// using dynamically discovered Web.Port only when DVRIP is unavailable.
 func GetVideoInputCaps(ctx context.Context, host, user, pass string, channel int, timeout time.Duration) (map[string]any, error) {
-	// Cap best-effort HTTP :80 CGI probe at 2.5s so standalone Imou/Dahua IPCs
-	// whose port 80 is a non-CGI stub (or behind DVRIP-only NAT) never stall
+	return GetVideoInputCapsWithOptions(ctx, host, 0, user, pass, channel, DialOptions{Timeout: timeout})
+}
+
+// GetVideoInputCapsWithPort is like GetVideoInputCaps with an explicit DVRIP port.
+func GetVideoInputCapsWithPort(ctx context.Context, host string, port int, user, pass string, channel int, timeout time.Duration) (map[string]any, error) {
+	return GetVideoInputCapsWithOptions(ctx, host, port, user, pass, channel, DialOptions{Timeout: timeout})
+}
+
+// GetVideoInputCapsWithOptions is like GetVideoInputCapsWithPort with explicit DialOptions.
+func GetVideoInputCapsWithOptions(ctx context.Context, host string, port int, user, pass string, channel int, opts DialOptions) (map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := opts.Timeout
+	bareHost, dvripPort, tryDVRIP := shouldTryDVRIPForHost(host, port)
+	if tryDVRIP {
+		dialOpts := opts
+		if dialOpts.Timeout <= 0 || dialOpts.Timeout > 4*time.Second {
+			dialOpts.Timeout = 4 * time.Second
+		}
+		cli, _, dialErr := dialDahuaWithKBVisionFallback(ctx, bareHost, dvripPort, user, pass, dialOpts)
+		if dialErr != nil {
+			if errors.Is(dialErr, ErrAuthFailed) || errors.Is(dialErr, ErrAccountLocked) {
+				return nil, dialErr
+			}
+			return getVideoInputCapsCGI(ctx, formatHTTPHostPort(bareHost, 80), user, pass, channel, timeout)
+		}
+		defer cli.Close()
+		caps, dvripErr := cli.GetVideoInputCaps(channel)
+		if dvripErr == nil {
+			return caps, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		webPort := resolveWebPort(cli)
+		cgiCaps, cgiErr := getVideoInputCapsCGI(ctx, formatHTTPHostPort(bareHost, webPort), user, pass, channel, timeout)
+		if cgiErr == nil {
+			return cgiCaps, nil
+		}
+		return nil, fmt.Errorf("dahua: getCaps %s: dvrip: %v; cgi(port %d): %w", bareHost, dvripErr, webPort, cgiErr)
+	}
+	return getVideoInputCapsCGI(ctx, host, user, pass, channel, timeout)
+}
+
+func getVideoInputCapsCGI(ctx context.Context, hostPort, user, pass string, channel int, timeout time.Duration) (map[string]any, error) {
+	// Cap best-effort HTTP CGI probe at 2.5s so standalone Imou/Dahua IPCs
+	// whose HTTP port is a non-CGI stub (or behind DVRIP-only NAT) never stall
 	// GET /api/picture for 30s.
 	if timeout <= 0 || timeout > 2500*time.Millisecond {
 		timeout = 2500 * time.Millisecond
 	}
 	digest := isapi.NewDigestTransport(user, pass, proxy.HTTPTransportWithTimeout(nil, timeout))
 	client := &http.Client{Transport: digest, Timeout: timeout}
-	url := fmt.Sprintf("http://%s:80/cgi-bin/devVideoInput.cgi?action=getCaps&channel=%d", host, channel)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	u := fmt.Sprintf("http://%s/cgi-bin/devVideoInput.cgi?action=getCaps&channel=%d", formatHTTPHostPort(hostPort, 0), channel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, fmt.Errorf("dahua: build getCaps request: %w", err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("dahua: getCaps %s: %w", host, err)
+		return nil, fmt.Errorf("dahua: getCaps %s: %w", hostPort, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
-		return nil, fmt.Errorf("dahua: read getCaps %s: %w", host, err)
+		return nil, fmt.Errorf("dahua: read getCaps %s: %w", hostPort, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("dahua: getCaps %s: HTTP %d: %s", host, resp.StatusCode, snapshotTruncate(body, 200))
+		return nil, fmt.Errorf("dahua: getCaps %s: HTTP %d: %s", hostPort, resp.StatusCode, snapshotTruncate(body, 200))
 	}
 	return parseCapsLines(string(body)), nil
 }

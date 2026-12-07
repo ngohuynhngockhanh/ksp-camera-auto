@@ -1,6 +1,16 @@
 package dahua
 
-import "testing"
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+)
 
 func TestVideoColorObj(t *testing.T) {
 	table := []any{
@@ -97,5 +107,111 @@ func TestMergeNestedCoercesNumericStrings(t *testing.T) {
 	}
 	if dst["WhiteBalance"] != "Sunny" {
 		t.Fatalf("expected WhiteBalance string preserved, got %v", dst["WhiteBalance"])
+	}
+}
+
+func TestGetVideoInputCapsPureDVRIP_CapsExThenCaps(t *testing.T) {
+	var failCapsEx atomic.Bool
+	var capsExCalls atomic.Int32
+	var capsCalls atomic.Int32
+
+	srv := startFakeDVRIPRPCServer(t, func(method string, object int64, params map[string]any) (any, any, any) {
+		switch method {
+		case "devVideoInput.getCapsEx":
+			capsExCalls.Add(1)
+			if failCapsEx.Load() {
+				return false, nil, map[string]any{"code": 268632064, "message": "InterfaceNotFound"}
+			}
+			return true, map[string]any{
+				"caps": map[string]any{
+					"VideoInColor": map[string]any{
+						"Brightness": true,
+						"Style":      map[string]any{"SupportList": []any{"Gentle", "Standard", "Flamboyant"}},
+					},
+					"VideoImageControl": map[string]any{
+						"Flip":     true,
+						"Mirror":   true,
+						"Rotate90": false,
+					},
+					"LightingControl": map[string]any{
+						"LightTypeComplex": []any{"InfraredLight", "WhiteLight", "AIMixLight"},
+					},
+				},
+			}, nil
+		case "devVideoInput.getCaps":
+			capsCalls.Add(1)
+			return true, map[string]any{
+				"caps": map[string]any{
+					"Flip":         true,
+					"Mirror":       false,
+					"WhiteBalance": float64(2),
+				},
+			}, nil
+		}
+		return false, nil, map[string]any{"code": 268632064, "message": "InterfaceNotFound"}
+	})
+
+	host, portStr, _ := net.SplitHostPort(srv.addr)
+	port, _ := strconv.Atoi(portStr)
+
+	// 1. Primary path: devVideoInput.getCapsEx succeeds over pure DVRIP (zero HTTP).
+	caps, err := GetVideoInputCapsWithPort(context.Background(), host, port, "admin", testFixtureCred, 0, 3*time.Second)
+	if err != nil {
+		t.Fatalf("GetVideoInputCapsWithPort (getCapsEx): %v", err)
+	}
+	if capsExCalls.Load() != 1 || capsCalls.Load() != 0 {
+		t.Fatalf("expected getCapsEx=1 getCaps=0, got %d/%d", capsExCalls.Load(), capsCalls.Load())
+	}
+	if caps["Flip"] != true || caps["Mirror"] != true || caps["Rotate90"] != false {
+		t.Fatalf("expected promoted VideoImageControl flags, got Flip=%v Mirror=%v Rotate90=%v", caps["Flip"], caps["Mirror"], caps["Rotate90"])
+	}
+	if _, ok := caps["LightingControl"].(map[string]any); !ok {
+		t.Fatalf("expected nested LightingControl preserved, got %#v", caps["LightingControl"])
+	}
+
+	// 2. Fallback inside DVRIP: getCapsEx unsupported -> devVideoInput.getCaps succeeds.
+	failCapsEx.Store(true)
+	caps2, err := GetVideoInputCapsWithPort(context.Background(), host, port, "admin", testFixtureCred, 0, 3*time.Second)
+	if err != nil {
+		t.Fatalf("GetVideoInputCapsWithPort (getCaps fallback): %v", err)
+	}
+	if capsCalls.Load() != 1 {
+		t.Fatalf("expected getCaps=1, got %d", capsCalls.Load())
+	}
+	if caps2["Flip"] != true || caps2["Mirror"] != false || toInt(caps2["WhiteBalance"]) != 2 {
+		t.Fatalf("unexpected getCaps result: %#v", caps2)
+	}
+}
+
+func TestGetVideoInputCapsFallbackUsesDiscoveredWebPort(t *testing.T) {
+	var cgiHits atomic.Int32
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cgiHits.Add(1)
+		if r.URL.Path == "/cgi-bin/devVideoInput.cgi" && r.URL.Query().Get("action") == "getCaps" {
+			_, _ = fmt.Fprint(w, "caps.Flip=true\r\ncaps.Rotate90=false\r\n")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer httpSrv.Close()
+
+	_, webPortStr, _ := net.SplitHostPort(httpSrv.Listener.Addr().String())
+	webPort, _ := strconv.Atoi(webPortStr)
+
+	dvripSrv := startFakeDVRIPRPCServer(t, func(method string, object int64, params map[string]any) (any, any, any) {
+		if method == "configManager.getConfig" && anyString(params["name"]) == "Web" {
+			return true, map[string]any{"table": map[string]any{"Enable": true, "Port": webPort}}, nil
+		}
+		return false, nil, map[string]any{"code": 268632064, "message": "InterfaceNotFound"}
+	})
+	host, dvripPortStr, _ := net.SplitHostPort(dvripSrv.addr)
+	dvripPort, _ := strconv.Atoi(dvripPortStr)
+
+	caps, err := GetVideoInputCapsWithPort(context.Background(), host, dvripPort, "admin", testFixtureCred, 0, 3*time.Second)
+	if err != nil {
+		t.Fatalf("GetVideoInputCapsWithPort CGI fallback via Web.Port=%d: %v", webPort, err)
+	}
+	if cgiHits.Load() != 1 || caps["Flip"] != "true" || caps["Rotate90"] != "false" {
+		t.Fatalf("unexpected CGI fallback result: hits=%d caps=%#v", cgiHits.Load(), caps)
 	}
 }
