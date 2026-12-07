@@ -12,7 +12,7 @@ import { createLivePlayer, supportsWebCodecs } from './live-player.js';
 const TRANSPARENT_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 export const MJPEG_FALLBACK_VENDORS = new Set(['dahua', 'tiandy', 'hikvision']);
 export const LIVE_VENDORS = MJPEG_FALLBACK_VENDORS;
-export const WS_LIVE_VENDORS = new Set(['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt', 'seetong']);
+export const WS_LIVE_VENDORS = new Set(['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt', 'seetong', 'uniview', 'tplink', 'onvif']);
 
 export function supportsLiveMjpeg(vendor) {
   return MJPEG_FALLBACK_VENDORS.has(String(vendor || '').toLowerCase());
@@ -142,7 +142,7 @@ export function createLivePreview(els, source) {
         startMjpegFallback();
         return;
       }
-      // Non-MJPEG vendors (raysharp, xiongmai, tvt, seetong): never hit /api/live;
+      // Non-MJPEG vendors (raysharp, xiongmai, tvt, seetong, uniview, tplink, onvif): never hit /api/live;
       // stop cleanly and display an actionable Vietnamese status message.
       ctrl.stop();
       if (els.status) {

@@ -3,10 +3,10 @@ id: am-thanh-chuyen-dong
 title: "Âm thanh, Răn đe chủ động, Chuyển động & SMD 4.0"
 section: cameras
 order: 45
-keywords: [âm thanh, audio, mic, micro, loa, âm lượng, lọc ồn, lọc nhiễu, AAC, G.711, G.711 PCMU, 8000 Hz, acodec, đàm thoại, tiếng bíp, còi hú, tắt tiếng bíp, im lặng, ezviz, dahua, kbvision, imou, tvt, secuvision, nvms, WhiteLight, AudioAlarmOut, ObjectFilter, tripwire, vượt rào, perimeter, xâm nhập vùng, xe máy, motor, xiongmai, xmeye, icsee, 34567, fVideo.Volume, HumanDetection, Analyze, CarShape, lưới 16x12, seetong, topsee, 8091, răn đe chủ động, deterrence, đèn chớp, loa hú, phát hiện âm thanh bất thường, phát hiện chuyển động, motion, lưới 22x18, lưới 18x22, lưới 4x3, SMD, SMD 4.0, phát hiện người, phát hiện xe, thú cưng, độ nhạy, cảnh báo ngoại lệ, ổ đầy, lỗi thẻ, trùng IP]
+keywords: [âm thanh, audio, mic, micro, loa, âm lượng, lọc ồn, lọc nhiễu, AAC, G.711, G.711 PCMU, 8000 Hz, acodec, đàm thoại, tiếng bíp, còi hú, tắt tiếng bíp, im lặng, ezviz, dahua, kbvision, imou, tvt, secuvision, nvms, WhiteLight, AudioAlarmOut, ObjectFilter, tripwire, vượt rào, perimeter, xâm nhập vùng, xe máy, motor, xiongmai, xmeye, icsee, 34567, fVideo.Volume, HumanDetection, Analyze, CarShape, lưới 16x12, seetong, topsee, 8091, tiandy, raysharp, advantech, uniview, uniarch, umd, tri-guard, tp-link, vigi, tapo, onvif, răn đe chủ động, deterrence, đèn chớp, loa hú, phát hiện âm thanh bất thường, phát hiện chuyển động, motion, lưới 22x18, lưới 18x22, lưới 4x3, SMD, SMD 4.0, phát hiện người, phát hiện xe, thú cưng, độ nhạy, cảnh báo ngoại lệ, ổ đầy, lỗi thẻ, trùng IP]
 ui: "#cameras"
 covers: ["/api/audio", "/api/motion", "/api/exceptions", "/api/smd", "/api/deterrence"]
-related: [hinh-anh-mau-sac, bao-tri-thiet-bi, ten-kenh-osd, kho-camera, tvt-nvms, xiongmai-dvrip]
+related: [hinh-anh-mau-sac, bao-tri-thiet-bi, ten-kenh-osd, kho-camera, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
@@ -18,8 +18,9 @@ Còi hú / Im lặng** của EZVIZ), **Răn đe chủ động (Active Deterrence
 vùng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera và đầu ghi **Hikvision
 / EZVIZ** (cổng `8000`/`8443`), **Dahua / KBVision / Imou** (cổng DVRIP
 `37777`/`8888`, không cần mở HTTP cổng `80`), **TVT / Secuvision** (cổng `80`),
-**Xiongmai / XMEye** (cổng `34567`/`80`) và **Seetong / Topsee** (cổng TCP
-`8091`).
+**Xiongmai / XMEye** (cổng `34567`/`80`), **Seetong / Topsee** (TCP `8091`),
+**Tiandy** (`80`/`8081`), **Raysharp / Advantech** (`80`), **Uniview / Uniarch**
+(`80`), **TP-Link VIGI / Tapo** (`443`/`2020`) và **ONVIF Đa Hãng** (`80`).
 
 ## Cách dùng
 
@@ -53,9 +54,13 @@ vùng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera và đầ
      bật/tắt âm thanh luồng và kéo thanh **Âm lượng Mic (0–100)** / **Âm lượng
      Loa (0–100)**. Các thẻ riêng của Dahua/EZVIZ (lọc ồn, phát hiện âm thanh
      bất thường, răn đe chủ động) tự động ẩn gọn gàng.
+   - **Với Tiandy (`80`/`8081`), Raysharp (`80`), Uniview (`80`), TP-Link
+     (`443`/`2020`) & ONVIF Đa Hãng (`80`)** — chỉnh chuẩn nén (`G.711U` /
+     `G.711A` / `AAC`), âm lượng Mic/Loa và lọc nhiễu theo phần cứng hỗ trợ
+     (ONVIF Đa Hãng chỉnh chuẩn nén/bitrate qua Media2/Media1).
 6. Bấm **Lưu cấu hình âm thanh**.
-7. **Răn đe chủ động (Active Deterrence — Dahua / KBVision / Imou, TVT /
-   Secuvision & Camera IP Xiongmai có đèn/loa)**:
+7. **Răn đe chủ động (Active Deterrence — Dahua / Imou, TVT, IPC Xiongmai,
+   Raysharp, Uniview Tri-Guard & TP-Link VIGI / Tapo có đèn/loa)**:
    - Cuộn xuống thẻ **Răn đe chủ động** ngay trong tab **Âm thanh** (chỉ hiển
      thị trên các thiết bị có phần cứng đèn/loa).
    - Bấm bật/tắt **Đèn chớp cảnh báo (White Light)** hoặc **Loa hú báo động
@@ -66,6 +71,10 @@ vùng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera và đầ
      - Trên **Camera IP hai đèn Xiongmai / XMEye**: điều khiển **Đèn trắng
        (`Camera.WhiteLight`)** và cảnh báo giọng nói (**Loa / Voice**); trên đầu
        ghi NVR thuần không hỗ trợ, thẻ này tự ẩn an toàn.
+     - Trên **Raysharp**, **Uniview Tri-Guard** và **TP-Link VIGI / Tapo**: điều
+       khiển đèn chớp (kể cả đèn đỏ-xanh trên Raysharp) và còi hú trên các model
+       có loa/đèn; thiết bị không có phần cứng răn đe sẽ tự ẩn hoặc hiện thông
+       báo **"Thiết bị không hỗ trợ"**.
 
 ### Thiết lập phát hiện chuyển động, SMD và cảnh báo ngoại lệ
 
@@ -84,8 +93,8 @@ vùng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera và đầ
    - Bật **Lịch 24/7** và chọn các liên kết mong muốn: **Ghi thẻ nhớ / ổ cứng**,
      **Đẩy về trung tâm/App**, **Còi/Tiếng bíp**, **Cảnh báo màn hình**, **Email**.
    - Bấm **Lưu phát hiện chuyển động**.
-3. **Phát hiện thông minh SMD / AI (Dahua / KBVision / Imou, TVT / Secuvision &
-   Xiongmai / XMEye)**:
+3. **Phát hiện thông minh SMD / AI (Dahua / Imou, TVT, Xiongmai, Raysharp,
+   Uniview UMD & TP-Link)**:
    - Cuộn tới thẻ **Smart Motion Detection (SMD)** (tự ẩn trên các thiết bị
      không hỗ trợ).
    - Bật công tắc **Kích hoạt SMD**, chọn **Độ nhạy** (**Thấp / Trung bình /
@@ -100,6 +109,11 @@ vùng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera và đầ
        **Camera IP độc lập** chỉnh bảng phát hiện người (**`HumanDetection`**),
        còn trên **Đầu ghi NVR** tự động phối hợp phân tích khu vực
        (**`Analyze`**) và nhận diện xe (**`CarShape`**).
+     - **Raysharp / Advantech**: hỗ trợ SMD lọc **Người / Phương tiện** (kèm
+       cấu hình AI nâng cao tại [Camera AI Raysharp](#help/raysharp-ai-events)).
+     - **Uniview / Uniarch (UMD)**: lọc **Người / Phương tiện** qua LAPI.
+     - **TP-Link VIGI / Tapo**: lọc **Người / Phương tiện / Thú cưng** (tùy
+       model) khi kết nối HTTPS `443`.
    - Bấm **Lưu SMD**.
 4. Trong khung **Cảnh báo Ngoại lệ**, tick các hành động cảnh báo cho **5 sự
    kiện ngoại lệ** (**Ổ đầy**, **Lỗi ổ cứng / thẻ nhớ**, **Mất kết nối mạng**,
@@ -112,10 +126,14 @@ vùng)** và **5 Cảnh báo ngoại lệ** trực tiếp trên camera và đầ
 
 - Để xem trực tiếp và tải clip MP4 có tiếng ổn định trên điện thoại/trình duyệt,
   nên bật **Âm thanh luồng chính** với chuẩn nén **AAC** (trên Dahua/Hikvision/EZVIZ).
-- Với đầu ghi **TVT / Secuvision** và camera **Seetong / Topsee** (`TR38Y22` /
-  `TR38Y51`), luồng âm thanh mặc định thường là **G.711 (PCMU/PCMA)** nên khi
-  đồng bộ ghi hình Shinobi, hệ thống tự động đặt **`acodec = no`** để tránh ngốn
-  CPU transcode âm thanh trên hộp ghi hình ARM.
+- Với **TVT / Secuvision**, **Seetong / Topsee**, **Tiandy**, **Raysharp** và
+  **Uniview**, luồng âm thanh mặc định thường là **G.711 (PCMU/PCMA)** nên khi
+  đồng bộ ghi hình Shinobi, nên đặt **`acodec = no`** để tránh ngốn CPU
+  transcode âm thanh trên hộp ghi hình ARM.
+- Trên **ONVIF Đa Hãng**, **TP-Link qua dự phòng ONVIF (`:2020`)** hoặc một số
+  camera IP nhỏ **Raysharp** / **Tiandy** không mở API cho SMD, Răn đe hoặc
+  Cảnh báo Ngoại lệ, giao diện tự ẩn hoặc hiện thông báo **"Thiết bị không hỗ
+  trợ"** (`501`) thay vì báo lỗi.
 - Trên **TVT / Secuvision** đăng nhập bằng tài khoản chỉ có quyền **ONVIF/RTSP**
   (không phải Web Admin), các mục chỉ có trên XML như **Răn đe chủ động**,
   **Phát hiện chuyển động**, **SMD / Tripwire / Perimeter** và **Cảnh báo Ngoại

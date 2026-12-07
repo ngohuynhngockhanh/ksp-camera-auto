@@ -1,6 +1,6 @@
 ---
 id: nvr-bridge
-title: "Cầu nối NVR & Quản lý Kênh Đầu ghi Trực tiếp (Dahua, TVT & Xiongmai)"
+title: "Cầu nối NVR & Quản lý Kênh Đầu ghi Trực tiếp (Đa hãng)"
 section: admin
 order: 12
 keywords:
@@ -33,6 +33,13 @@ keywords:
   - ChnStatus
   - WorkState
   - udp 34569
+  - tiandy nvr
+  - inputproxy
+  - raysharp nvr
+  - uniview nvr
+  - vigi nvr
+  - tplink nvr
+  - onvif profile g
 ui: "#nvr"
 covers:
   - /api/v1/bridge/status
@@ -56,6 +63,11 @@ related:
   - bao-tri-thiet-bi
   - tvt-nvms
   - xiongmai-dvrip
+  - tiandy
+  - raysharp
+  - uniview
+  - tplink-vigi-tapo
+  - onvif-da-hang
 ---
 
 ## Mục đích
@@ -66,16 +78,18 @@ Tài liệu này hướng dẫn hai nhóm tính năng cốt lõi cho đầu ghi 
    `redbida-go` đọc danh sách ghi hình, xem tua chậm Slow-Mo `0.05x–8x`, trích
    xuất clip MP4 chuẩn `+faststart` và nhận luồng trực tiếp 24/7 qua giao thức
    gốc mà không cần encode lại bằng CPU.
-2. **Quản lý Kênh Đầu ghi NVR Trực tiếp (Dahua / KBVision, TVT / Secuvision &
-   Xiongmai / XMEye)**: Theo dõi trạng thái trực tuyến từng kênh trên đầu ghi
-   (bao gồm công suất PoE trên đầu ghi TVT PoE), quét camera IP mới từ mạng LAN
-   và **Thêm / Sửa / Xóa kênh camera IP** ngay trong giao diện web kspcam.
+2. **Quản lý Kênh Đầu ghi NVR Trực tiếp (Dahua / KBVision, TVT / Secuvision,
+   Xiongmai / XMEye, Tiandy, Raysharp, Uniview / Uniarch, TP-Link VIGI & ONVIF
+   Đa Hãng)**: Theo dõi trạng thái trực tuyến từng kênh trên đầu ghi (bao gồm
+   nguồn PoE trên đầu ghi TVT / Tiandy PoE), quét camera IP mới từ mạng LAN và
+   **Thêm / Sửa / Xóa kênh camera IP** ngay trong giao diện web kspcam.
 
-## Quản lý Kênh NVR Trực tiếp (Dahua / KBVision, TVT & Xiongmai)
+## Quản lý Kênh NVR Trực tiếp
 
-1. Mở [Kho camera](#cameras), bấm vào đầu ghi **Dahua NVR / KBVision XVR**,
-   **TVT / Secuvision NVR** hoặc **Xiongmai / XMEye NVR** rồi chuyển sang tab
-   **Bảo trì**.
+1. Mở [Kho camera](#cameras), bấm vào đầu ghi cần quản lý (**Dahua / KBVision**,
+   **TVT / Secuvision**, **Xiongmai / XMEye**, **Tiandy**, **Raysharp /
+   Advantech**, **Uniview / Uniarch**, **TP-Link VIGI** hoặc **ONVIF Đa Hãng**)
+   rồi chuyển sang tab **Bảo trì**.
 2. Cuộn xuống thẻ **Kênh NVR Trực tiếp & Quản lý**:
    - Xem tổng số kênh hỗ trợ, số kênh đang hoạt động và bảng chi tiết từng kênh
      gồm: **Số kênh**, **Tên kênh**, **Địa chỉ IP & Cổng**, **Giao thức**
@@ -124,11 +138,25 @@ Tài liệu này hướng dẫn hai nhóm tính năng cốt lõi cho đầu ghi 
   - **Thêm / Sửa / Xóa kênh**: cập nhật trực tiếp khe kênh trong bảng
     `RemoteDeviceV3` mà không làm hỏng các kênh lân cận; khi bấm **Sửa**, để
     trống mật khẩu sẽ bảo toàn mật khẩu camera IP đang lưu trên đầu ghi.
+- **Tiandy (cổng `80` / `8081`)**: đọc/quản lý kênh IP qua `InputProxy` kèm
+  trạng thái nguồn **PoE** (trên đầu ghi có switch PoE), hỗ trợ quét LAN và
+  **Thêm / Sửa / Xóa kênh**.
+- **Raysharp / Advantech / Lorex / Swann (cổng `80`)**: đọc danh sách kênh IP
+  (`IPChannel`), quét camera LAN và **Thêm / Sửa / Xóa kênh** (mật khẩu gửi lên
+  được mã hóa an toàn).
+- **Uniview / Uniarch (LAPI cổng `80`)**: đọc đầy đủ kênh `1..N` trên đầu ghi,
+  quét camera trong LAN (`SearchDevices`) và **Thêm / Sửa / Xóa kênh**.
+- **TP-Link VIGI NVR (HTTPS `443`)**: hiển thị danh sách kênh đầu ghi VIGI và
+  hỗ trợ thêm/quản lý camera IP trực tiếp; khi chuyển sang dự phòng ONVIF
+  (`:2020`), chỉ xem danh sách kênh.
+- **ONVIF Đa Hãng (cổng `80`)**: hiển thị **danh sách kênh trực tiếp chỉ xem**
+  (ONVIF Roster); các thao tác Quét LAN và Thêm/Sửa/Xóa kênh không có trong
+  chuẩn ONVIF nên hiển thị thông báo **"Thiết bị không hỗ trợ"** (`501`).
 
 > **Lưu ý:** vì lý do bảo mật, hệ thống **không bao giờ đọc ngược hay hiển thị
 > mật khẩu camera IP đã lưu trên đầu ghi** ra giao diện web hoặc API trên mọi
-> hãng (Dahua, TVT, Xiongmai). Khi cần cập nhật mật khẩu camera mới cho một
-> kênh, hãy nhập trực tiếp vào ô mật khẩu trong thao tác **Sửa kênh**.
+> hãng. Khi cần cập nhật mật khẩu camera mới cho một kênh, hãy nhập trực tiếp
+> vào ô mật khẩu trong thao tác **Sửa kênh**.
 
 ## Cầu nối NVR / Thẻ nhớ Camera (0% CPU Encode)
 
@@ -137,7 +165,8 @@ nối nội bộ **NVR / Cam-SD Bridge** trên `kspcam (:2028)` cho phép
 `go-shinobi-ksp (:8080)` và `redbida-go (:2023)` đọc danh sách ghi hình, xem tua
 chậm Slow-Mo `0.05x–8x` và cắt/tải clip MP4 chuẩn `+faststart` trực tiếp từ ổ
 cứng đầu ghi NVR (Dahua, Hikvision, **TVT / Secuvision**, **Xiongmai / XMEye**,
-Tiandy, Raysharp) hoặc thẻ nhớ lắp trong camera IP:
+**Tiandy**, **Raysharp**, **Uniview / Uniarch**, **TP-Link VIGI**, **ONVIF
+Profile G**) hoặc thẻ nhớ lắp trong camera IP (kể cả **Tapo**):
 
 - **Tuyệt đối không encode bằng CPU**: Toàn bộ quá trình đóng gói sang MP4 sử
   dụng `100% stream copy` (`-c:v copy`, `-c:a copy` hoặc `-an` nếu luồng âm

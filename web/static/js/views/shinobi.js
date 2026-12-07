@@ -307,11 +307,21 @@ export function initShinobiView() {
     if (!dev) return;
     const sanitizedHost = dev.host.replace(/[^a-zA-Z0-9_-]/g, '_');
     const mid = dev.nvrChannel > 0 ? `cam_${sanitizedHost}_c${dev.nvrChannel}` : `cam_${sanitizedHost}_${dev.port || 37777}`;
+    const ch1 = dev.nvrChannel || 1;
+    const nvr = !!dev.isNvr;
     const path = dev.vendor === 'hikvision'
-      ? `/Streaming/Channels/${(dev.nvrChannel || 1) * 100 + 1}`
+      ? `/Streaming/Channels/${ch1 * 100 + 1}`
       : (dev.vendor === 'seetong'
         ? '/mpeg4'
-        : `/cam/realmonitor?channel=${dev.nvrChannel || 1}&subtype=0`);
+        : (dev.vendor === 'tiandy'
+          ? (nvr ? `/cam/realmonitor?channel=${ch1}&subtype=0` : `/${ch1}/1?transmode=unicast&profile=vaom`)
+          : (dev.vendor === 'uniview'
+            ? (nvr ? `/unicast/c${ch1}/s0/live` : '/media/video1')
+            : (dev.vendor === 'tplink'
+              ? (nvr ? `/live/${ch1}/1/avm` : '/stream1')
+              : (dev.vendor === 'onvif'
+                ? '/0'
+                : `/cam/realmonitor?channel=${ch1}&subtype=0`)))));
     byId('mon-mid').value = mid;
     byId('mon-name').value = dev.name || dev.id;
     byId('mon-host').value = dev.host;

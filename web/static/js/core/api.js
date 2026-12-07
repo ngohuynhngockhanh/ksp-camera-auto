@@ -23,7 +23,10 @@ async function parseError(res) {
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch (_) {}
   const msg = (data && data.error) ? data.error : (text || res.statusText || `HTTP ${res.status}`);
-  return new Error(msg);
+  const err = new Error(msg);
+  // Expose the HTTP status so views can render calm 403/501 degraded banners.
+  err.status = res.status;
+  return err;
 }
 
 /**

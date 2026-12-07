@@ -4,15 +4,21 @@
  * speed slider clamp (1–7 for Hikvision/EZVIZ, 1–8 for Dahua/KBVision/Imou,
  * TVT/Secuvision, Xiongmai/XMEye & others), Arrow/WASD keyboard shortcuts
  * (ignoring inputs & open dialogs), guaranteed stop on tab leave / hashchange,
- * dynamic PTZ Presets (1–32 Hikvision, 1–255 TVT/Xiongmai, 1–300 Dahua with
- * GET /api/ptz/presets + /api/capabilities refinement), and SmartTrack /
- * LensMask via GET/POST /api/ptz/imou-extras (Dahua/Imou & TVT SmartTrack;
- * never called on Xiongmai).
+ * dynamic PTZ Presets (1–32 Hikvision, 1–255 TVT/Xiongmai/Raysharp/Uniview/TP-Link/ONVIF,
+ * 1–256 Tiandy, 1–300 Dahua with GET /api/ptz/presets + /api/capabilities refinement),
+ * and SmartTrack / LensMask via GET/POST /api/ptz/imou-extras (Dahua/Imou, TVT,
+ * TP-Link Tapo/VIGI, Uniview, Raysharp, Tiandy; never called on Xiongmai/ONVIF).
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
 import { escapeHtml, setBusy } from '../../core/dom.js';
 import { showToast } from '../../components/toast.js';
+import {
+  isSuiteVendor,
+  isDegradedErr,
+  isAuthorityErr,
+  degradedBannerHtml,
+} from '../../core/vendors.js';
 
 const $ = id => document.getElementById(id);
 const KEY_MAP = {
@@ -64,8 +70,32 @@ function isXiongmai() {
   return vendorLower() === 'xiongmai';
 }
 
+function isTiandy() {
+  return vendorLower() === 'tiandy';
+}
+
+function isRaysharp() {
+  return vendorLower() === 'raysharp';
+}
+
+function isUniview() {
+  return vendorLower() === 'uniview';
+}
+
+function isTPLink() {
+  return vendorLower() === 'tplink';
+}
+
+function isONVIF() {
+  return vendorLower() === 'onvif';
+}
+
 function supportsPresetListing() {
-  return isHikvision() || isDahua() || isTVT() || isXiongmai();
+  return isHikvision() || isDahua() || isTVT() || isXiongmai() || isSuiteVendor(vendorLower());
+}
+
+function supportsOptionalImouExtras() {
+  return isTVT() || isTPLink() || isUniview() || isRaysharp() || isTiandy();
 }
 
 function syncPresetsVisibility(show) {
@@ -89,7 +119,8 @@ function defaultMaxSpeed() {
 
 function defaultMaxPresets() {
   if (isDahua()) return 300;
-  if (isTVT() || isXiongmai()) return 255;
+  if (isTiandy()) return 256;
+  if (isTVT() || isXiongmai() || isRaysharp() || isUniview() || isTPLink() || isONVIF()) return 255;
   return 32;
 }
 
@@ -283,6 +314,11 @@ function ensurePresetsUi() {
   imouHost.className = 'section-gap';
   panel.appendChild(imouHost);
 
+  const degradedHost = document.createElement('div');
+  degradedHost.id = 'ce-ptz-degraded';
+  degradedHost.className = 'section-gap';
+  panel.appendChild(degradedHost);
+
   section.addEventListener('click', ev => {
     const numBtn = ev.target.closest('[data-ptz-preset]');
     if (numBtn) {
@@ -357,12 +393,42 @@ function renderImouExtras(tile, data) {
     : '';
 
   const tvt = isTVT();
-  const titleText = tvt ? 'Theo dõi thông minh (TVT SmartTrack)' : 'Tính năng mở rộng Imou PTZ';
-  const badgeText = tvt ? 'TVT SmartTrack' : 'Imou Smart';
-  const saveLabel = tvt ? 'Lưu SmartTrack' : 'Lưu Imou PTZ';
-  const hintText = tvt
-    ? 'SmartTrack tự động điều khiển camera PTZ TVT bám theo đối tượng chuyển động.'
-    : 'SmartTrack tự động xoay camera bám theo đối tượng chuyển động; LensMask gập ống kính vào chế độ riêng tư.';
+  const tplink = isTPLink();
+  const uniview = isUniview();
+  const raysharp = isRaysharp();
+  const tiandy = isTiandy();
+  const titleText = tplink
+    ? 'Riêng tư & Tự động bám theo (TP-Link Tapo / VIGI)'
+    : (uniview
+      ? 'Tự động bám theo (Uniview Auto-Tracking)'
+      : (raysharp
+        ? 'Theo dõi & Riêng tư (Raysharp PTZ)'
+        : (tiandy
+          ? 'Theo dõi thông minh (Tiandy SmartTrack)'
+          : (tvt ? 'Theo dõi thông minh (TVT SmartTrack)' : 'Tính năng mở rộng Imou PTZ'))));
+  const badgeText = tplink
+    ? 'Tapo / VIGI'
+    : (uniview
+      ? 'Uniview PTZ'
+      : (raysharp
+        ? 'Raysharp PTZ'
+        : (tiandy ? 'Tiandy PTZ' : (tvt ? 'TVT SmartTrack' : 'Imou Smart'))));
+  const saveLabel = tplink || raysharp
+    ? 'Lưu cấu hình PTZ'
+    : (uniview
+      ? 'Lưu Auto-Tracking'
+      : ((tvt || tiandy) ? 'Lưu SmartTrack' : 'Lưu Imou PTZ'));
+  const hintText = tplink
+    ? 'Tự động bám theo (target_track) xoay camera theo chuyển động; Chế độ riêng tư (lens_mask) gập ống kính che hình.'
+    : (uniview
+      ? 'Tự động xoay camera PTZ Uniview/Uniarch bám theo đối tượng chuyển động.'
+      : (raysharp
+        ? 'Bật AutoHumanTrace để bám theo người hoặc kích hoạt chế độ che riêng tư ống kính.'
+        : (tiandy
+          ? 'Điều khiển chế độ bám theo đối tượng / riêng tư nếu mẫu camera Tiandy hỗ trợ.'
+          : (tvt
+            ? 'SmartTrack tự động điều khiển camera PTZ TVT bám theo đối tượng chuyển động.'
+            : 'SmartTrack tự động xoay camera bám theo đối tượng chuyển động; LensMask gập ống kính vào chế độ riêng tư.'))));
 
   host.innerHTML = `
     <section class="pf-group" data-testid="ptz-imou-extras">
@@ -411,12 +477,18 @@ async function onSaveImouExtras(tile) {
       smartTrack: next.smartTrack !== undefined ? !!next.smartTrack : !!payload.smartTrack,
       lensMask: next.lensMask !== undefined ? !!next.lensMask : !!payload.lensMask,
     });
-    setImouMsg('Đã lưu cấu hình Imou PTZ.', 'ok');
-    showToast('Đã lưu cấu hình Imou PTZ.', 'ok');
+    const okText = isDahua() ? 'Đã lưu cấu hình Imou PTZ.' : 'Đã lưu cấu hình PTZ mở rộng.';
+    setImouMsg(okText, 'ok');
+    showToast(okText, 'ok');
   } catch (e) {
     if (!ctx || ctx.tile !== tile) return;
-    setImouMsg('Lỗi lưu Imou PTZ: ' + e.message, 'err');
-    showToast('Lỗi lưu Imou PTZ: ' + e.message, 'err');
+    const errPrefix = isDahua() ? 'Lỗi lưu Imou PTZ: ' : 'Lỗi lưu cấu hình PTZ mở rộng: ';
+    if (isDegradedErr(e)) {
+      setImouMsg(isAuthorityErr(e) ? 'Tài khoản không đủ quyền thay đổi mục này (HTTP 403).' : 'Thiết bị không hỗ trợ thay đổi mục này (HTTP 501).', 'warn');
+    } else {
+      setImouMsg(errPrefix + e.message, 'err');
+      showToast(errPrefix + e.message, 'err');
+    }
   } finally {
     if (btn && btn.isConnected) setBusy(btn, false);
   }
@@ -438,7 +510,13 @@ async function sendPtz(code, start) {
     });
     if (start) setMsg('');
   } catch (e) {
-    if (start) setMsg(`Lỗi PTZ: ${e.message} (camera này có cơ cấu PTZ không?)`, 'err');
+    if (start) {
+      if (isDegradedErr(e)) {
+        setMsg(isAuthorityErr(e) ? 'Tài khoản không đủ quyền điều khiển PTZ (HTTP 403).' : 'Camera không có cơ cấu PTZ hoặc không hỗ trợ lệnh này (HTTP 501).', 'warn');
+      } else {
+        setMsg(`Lỗi PTZ: ${e.message} (camera này có cơ cấu PTZ không?)`, 'err');
+      }
+    }
   }
 }
 
@@ -467,6 +545,7 @@ export async function load(tileArg) {
   syncPresetBounds();
   renderSavedPresets([]);
   if ($('ce-ptz-imou-extras')) $('ce-ptz-imou-extras').innerHTML = '';
+  if ($('ce-ptz-degraded')) $('ce-ptz-degraded').innerHTML = '';
   setMsg('');
 
   if (isSeetong()) {
@@ -534,19 +613,32 @@ export async function load(tileArg) {
         : (Array.isArray(presetsRes.value.presets) ? presetsRes.value.presets : []);
       renderSavedPresets(list);
     }
+  } else if (presetsRes.status === 'rejected' && isDegradedErr(presetsRes.reason)) {
+    const authDenied = isAuthorityErr(presetsRes.reason);
+    if (!authDenied) syncPresetsVisibility(false);
+    const degradedEl = $('ce-ptz-degraded');
+    if (degradedEl) {
+      degradedEl.innerHTML = degradedBannerHtml('PTZ & Điểm đặt sẵn', authDenied ? 'authority' : 'unsupported', 'ptz-degraded-notice');
+    }
+  } else if (cap && cap.ptzSupported === false) {
+    syncPresetsVisibility(false);
+    const degradedEl = $('ce-ptz-degraded');
+    if (degradedEl) {
+      degradedEl.innerHTML = degradedBannerHtml('PTZ & Điểm đặt sẵn', 'unsupported', 'ptz-degraded-notice');
+    }
   }
 
   if (dahuaImouRes && dahuaImouRes.status === 'fulfilled' && dahuaImouRes.value && typeof dahuaImouRes.value === 'object') {
     renderImouExtras(tile, dahuaImouRes.value);
-  } else if (isTVT() && cap?.supportsImouSmartTrack !== false) {
-    // TVT SmartTrack via /api/ptz/imou-extras (NEVER called on Xiongmai or when capabilities reports false).
+  } else if (supportsOptionalImouExtras() && (cap?.supportsImouSmartTrack !== false || cap?.supportsImouLensMask === true)) {
+    // Optional SmartTrack / LensMask via /api/ptz/imou-extras (NEVER called on Xiongmai/ONVIF or when capabilities reports false).
     try {
-      const tvtExtras = await api.get('api/ptz/imou-extras', params);
+      const extras = await api.get('api/ptz/imou-extras', params);
       if (!ctx || ctx.tile !== tile) return;
-      if (tvtExtras && typeof tvtExtras === 'object') {
-        renderImouExtras(tile, tvtExtras);
+      if (extras && typeof extras === 'object') {
+        renderImouExtras(tile, extras);
       }
-    } catch (_) { /* optional TVT SmartTrack; hide cleanly on 403/501 */ }
+    } catch (_) { /* optional extras; hide cleanly on 403/501 */ }
   }
 }
 
@@ -562,6 +654,7 @@ export function reset() {
   syncPresetBounds();
   renderSavedPresets([]);
   if ($('ce-ptz-imou-extras')) $('ce-ptz-imou-extras').innerHTML = '';
+  if ($('ce-ptz-degraded')) $('ce-ptz-degraded').innerHTML = '';
   setMsg('');
 }
 

@@ -1,12 +1,12 @@
 ---
 id: hinh-anh-mau-sac
-title: "Chỉnh màu hình ảnh (Dahua, Hikvision/EZVIZ, TVT, Xiongmai, Seetong, Raysharp)"
+title: "Chỉnh màu hình ảnh (Đa hãng — Dahua, Hikvision, TVT, Xiongmai, Tiandy, Raysharp, Uniview, TP-Link, ONVIF)"
 section: dahua
 order: 10
-keywords: [chỉnh màu, màu, độ sáng, sáng, tối, độ tương phản, bão hòa, sắc độ, độ sắc nét, ngược sáng, chống chói, WDR, BLC, HLC, SmartIR, cân bằng trắng, ngày đêm, xoay ảnh, lật ảnh, lật 180, gắn trần, preset, bida chống chói, phơi sáng, chống nhấp nháy, giảm nhiễu, LDC, chống lóa hồng ngoại, chống sương mù, Defog, ClearFog, WhiteLight, ezviz, hikvision, tvt, secuvision, nvms, onvif imaging, xiongmai, xmeye, icsee, VideoColor, Camera.Param, 34567, seetong, topsee, 8091]
+keywords: [chỉnh màu, màu, độ sáng, sáng, tối, độ tương phản, bão hòa, sắc độ, độ sắc nét, ngược sáng, chống chói, WDR, BLC, HLC, SmartIR, cân bằng trắng, ngày đêm, xoay ảnh, lật ảnh, lật 180, gắn trần, preset, bida chống chói, phơi sáng, chống nhấp nháy, giảm nhiễu, LDC, chống lóa hồng ngoại, chống sương mù, Defog, ClearFog, WhiteLight, ezviz, hikvision, tvt, secuvision, nvms, onvif imaging, xiongmai, xmeye, icsee, VideoColor, Camera.Param, 34567, seetong, topsee, 8091, tiandy, raysharp, uniview, uniarch, lapi, tp-link, vigi, tapo, onvif]
 ui: "#cameras"
 covers: ["/api/picture"]
-related: [anh-chup, ten-kenh-osd, ptz, am-thanh-chuyen-dong, tvt-nvms, xiongmai-dvrip]
+related: [anh-chup, ten-kenh-osd, ptz, am-thanh-chuyen-dong, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
@@ -23,7 +23,10 @@ Khung xem bên trái tự làm mới ảnh ngay sau khi lưu để bạn kiểm 
 > XMEye** (cổng `34567`/`80` — bộ thanh màu `VideoColor` trên cả đầu ghi NVR lẫn
 > camera IP, cộng thêm tham số ISP `Camera.Param` / `ParamEx` trên camera IP độc
 > lập), **Seetong / Topsee** (trực tiếp qua TCP **`8091`** — tự động quy đổi
-> thang màu `0–255` của thiết bị sang `0–100` trên giao diện) và **Raysharp**.
+> thang màu `0–255` của thiết bị sang `0–100` trên giao diện), **Tiandy** (cổng
+> `80`/`8081`), **Raysharp / Advantech** (cổng `80`), **Uniview / Uniarch**
+> (LAPI cổng `80`), **TP-Link VIGI / Tapo** (HTTPS `443` / ONVIF `2020`) và
+> **ONVIF Đa Hãng** (cổng `80`, ONVIF Imaging).
 
 ## Cách dùng
 
@@ -85,6 +88,16 @@ Khung xem bên trái tự làm mới ảnh ngay sau khi lưu để bạn kiểm 
   **Chống lóa hồng ngoại**. Riêng dòng `TR38Y22` (Novatek) được bảo toàn nguyên
   vẹn cấu hình ISP mở rộng (`LightConfig` / `AdvacedMediaConfig`) khi lưu, còn
   `TR38Y51` (HiSilicon) hiển thị gọn các mục `<Capture>` mà thiết bị hỗ trợ.
+- Trên **Tiandy (`80`/`8081`)** và **Raysharp (`80`)**: hỗ trợ đầy đủ thanh màu
+  và các tùy chọn ISP (ngày/đêm, WDR/BLC, lật/xoay ảnh, cân bằng trắng) theo khả
+  năng từng model; mục không có trên camera IP nhỏ tự ẩn hoặc hiển thị thông báo
+  **"Thiết bị không hỗ trợ"** thay vì báo lỗi.
+- Trên **Uniview / Uniarch (LAPI `80`)**: tách thành 6 nhóm ISP độc lập (ảnh,
+  phơi sáng, cân bằng trắng, IR-Cut, xoay ảnh, WDR); nếu một nhóm trả `404` trên
+  model nhỏ thì các nhóm còn lại vẫn chỉnh bình thường.
+- Trên **TP-Link VIGI / Tapo (`443`/`2020`)** và **ONVIF Đa Hãng (`80`)**: tự
+  động quy đổi thang màu gốc của thiết bị về `0–100`; các mục không có trong
+  ONVIF Imaging bị khóa gọn thay vì báo lỗi khi lưu.
 - Công cụ chỉ gửi những trường **bạn thực sự thay đổi** và giữ nguyên toàn bộ
   tham số còn lại trên thiết bị.
 
@@ -101,6 +114,7 @@ Khung xem bên trái tự làm mới ảnh ngay sau khi lưu để bạn kiểm 
   tài khoản đang khai báo trong [Kho camera](#cameras) là tài khoản giới hạn
   quyền; đổi sang tài khoản quản trị (`admin`) nếu cần chỉnh đầy đủ ISP.
 - Báo lỗi tải hoặc lưu → kiểm tra cổng cấu hình (Dahua `37777`, Hikvision/EZVIZ
-  `8000`/`8443`, **TVT `80`**, **Xiongmai `34567` hoặc `80`**, **Seetong /
-  Topsee `8091`**) và quyền tài khoản admin; thử [Đọc cấu hình
+  `8000`/`8443`, **TVT / Raysharp / Uniview / ONVIF `80`**, **Tiandy
+  `80`/`8081`**, **Xiongmai `34567`/`80`**, **Seetong `8091`**, **TP-Link
+  `443`/`2020`**) và quyền tài khoản admin; thử [Đọc cấu hình
   (Dò)](#help/doc-cau-hinh) trước.

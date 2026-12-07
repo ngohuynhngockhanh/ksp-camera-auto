@@ -3,10 +3,10 @@ id: loi-thuong-gap
 title: "Lỗi thường gặp & cách xử lý"
 section: admin
 order: 30
-keywords: [lỗi, sự cố, không kết nối, timeout, không áp dụng, không đổi, mờ, đen, snapshot chậm, mật khẩu, cổng sai, khắc phục, xử lý lỗi, config]
+keywords: [lỗi, sự cố, không kết nối, timeout, không áp dụng, không đổi, mờ, đen, snapshot chậm, mật khẩu, cổng sai, khắc phục, xử lý lỗi, config, 403, 501, không hỗ trợ, không đủ quyền, giới hạn quyền, khóa tài khoản, -40404, lệch giờ, onvif, tp-link, tiandy, raysharp, uniview]
 ui: ""
 covers: []
-related: [chinh-hang-loat, doc-cau-hinh, anh-chup, doi-mat-khau-thiet-bi]
+related: [chinh-hang-loat, doc-cau-hinh, anh-chup, doi-mat-khau-thiet-bi, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
@@ -18,9 +18,30 @@ gặp sự cố, tìm đúng nhóm bên dưới theo *hiện tượng → nguyê
 ### Kết nối
 
 - **Cam không kết nối / Dò báo lỗi** → sai cổng cấu hình. Nhớ dùng đúng **cổng
-  giao thức** của hãng, không phải cổng RTSP: Dahua/KBVision **37777** (đôi khi
-  8888), Hikvision **80** (qua LAN) hoặc **8000** (SDK), RTSP xem hình là **554**.
-  Kiểm tra lại cổng, tài khoản và mật khẩu của chính cam đó.
+  giao thức** của hãng, không phải cổng RTSP `554`: Dahua/KBVision **37777**
+  (đôi khi `8888`), Hikvision/EZVIZ **8000** (hoặc `80`), TVT **80**, Xiongmai
+  **34567** (hoặc `80`), Seetong **8091**, Tiandy **80** (đầu ghi `TC-R3440`
+  đời cũ **8081**), Raysharp **80**, Uniview **80**, TP-Link VIGI/Tapo **443**
+  (dự phòng ONVIF **2020**), ONVIF Đa Hãng **80**. Kiểm tra lại cổng, tài khoản
+  và mật khẩu của chính cam đó.
+- **Một tab hoặc mục hiện thông báo "Thiết bị không hỗ trợ" (HTTP `501`)** →
+  model camera/đầu ghi đó không có phần cứng hoặc dịch vụ cho tính năng tương
+  ứng (ví dụ camera IP nhỏ Raysharp trả `404`, camera cố định ONVIF không có PTZ
+  hay Media2 Mask, TP-Link đang dùng dự phòng ONVIF `:2020`). Đây là thông báo
+  bình thường, **không phải lỗi kết nối** — các mục khác vẫn thao tác bình
+  thường.
+- **Một tab hoặc mục hiện thông báo "không đủ quyền" / Giới hạn quyền (HTTP
+  `403`)** → tài khoản đang lưu trong [Kho camera](#help/kho-camera) chỉ có
+  quyền xem hoặc quyền ONVIF/RTSP, không đủ quyền quản trị cho thao tác đó; hãy
+  đổi sang tài khoản quản trị (`admin`) của thiết bị.
+- **Tài khoản bị khóa tạm thời (TP-Link `-40404`, Uniview, ONVIF, Tiandy)** →
+  nhập sai mật khẩu nhiều lần khiến thiết bị khóa đăng nhập tạm thời. Công cụ
+  dừng thử ngay để tránh kéo dài thời gian khóa; hãy chờ thiết bị tự mở khóa
+  rồi nhập lại đúng mật khẩu (với Tapo nhớ dùng **Tài khoản camera** tạo trong
+  ứng dụng Tapo, không dùng mật khẩu đám mây TP-Link).
+- **Camera ONVIF báo sai mật khẩu dù mật khẩu đúng** → đồng hồ bên trong camera
+  bị lệch quá xa; bấm **Dò** lại (công cụ tự đồng bộ giờ trước khi đăng nhập),
+  nếu vẫn lỗi hãy chỉnh lại ngày giờ/NTP trên giao diện web của camera.
 - **Quét mạng không thấy cam** → quét UDP (ONVIF/Dahua/Hik SADP) chỉ thấy cam
   **cùng mạng LAN**, không thấy cam qua NAT. Cam qua NAT thì thêm thủ công bằng
   `IP:cổng` đã NAT, hoặc quét subnet reachable bằng nmap.

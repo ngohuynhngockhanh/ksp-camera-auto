@@ -3,10 +3,10 @@ id: ptz
 title: "Điều khiển PTZ, Preset & Theo dõi thông minh (SmartTrack / LensMask)"
 section: dahua
 order: 40
-keywords: [PTZ, xoay, quay, quét, xoay camera, lên xuống, trái phải, zoom, phóng to, thu nhỏ, nét, lấy nét, focus, tốc độ xoay, điều khiển hướng, preset, điểm đặt sẵn, preset 300, preset 255, lưu vị trí, gọi preset, xóa preset, ezviz, dahua, kbvision, imou, tvt, secuvision, tvt smarttrack, onvif ptz, xiongmai, xmeye, icsee, OPPTZControl, 34567, seetong, topsee, 8091, smarttrack, theo dõi thông minh, lensmask, che ống kính, chế độ riêng tư]
+keywords: [PTZ, xoay, quay, quét, xoay camera, lên xuống, trái phải, zoom, phóng to, thu nhỏ, nét, lấy nét, focus, tốc độ xoay, điều khiển hướng, preset, điểm đặt sẵn, preset 300, preset 256, preset 255, lưu vị trí, gọi preset, xóa preset, ezviz, dahua, kbvision, imou, tvt, secuvision, tvt smarttrack, onvif ptz, xiongmai, xmeye, icsee, OPPTZControl, 34567, seetong, topsee, 8091, tiandy, raysharp, AutoHumanTrace, uniview, uniarch, auto-tracking, tp-link, vigi, tapo, lens_mask, target_track, smarttrack, theo dõi thông minh, tự động bám theo, lensmask, che ống kính, chế độ riêng tư]
 ui: "#cameras"
 covers: ["/api/ptz", "/api/ptz/presets", "/api/ptz/imou-extras"]
-related: [hinh-anh-mau-sac, anh-chup, ten-kenh-osd, tvt-nvms, xiongmai-dvrip]
+related: [hinh-anh-mau-sac, anh-chup, ten-kenh-osd, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
@@ -14,13 +14,17 @@ related: [hinh-anh-mau-sac, anh-chup, ten-kenh-osd, tvt-nvms, xiongmai-dvrip]
 DVRIP `37777`/`8888`), **Hikvision / EZVIZ** (cổng `8000`/`8443`), **TVT /
 Secuvision** (cổng `80` — NVMS-9000 XML và dự phòng **ONVIF PTZ**), **Xiongmai
 / XMEye** (cổng `34567`/`80` qua `OPPTZControl`), **Seetong / Topsee** (cổng
-TCP `8091`) và **Raysharp** có cơ cấu quay: **xoay 8 hướng**, **zoom** (phóng
-to/thu nhỏ), chỉnh **nét** (focus), quản lý **Điểm đặt sẵn (PTZ Presets `1–300`
-trên Dahua/KBVision/Imou, `1–255` trên TVT/Secuvision, Xiongmai/XMEye và mẫu
-PTZ Seetong, `1–32` trên Hikvision/EZVIZ)**, cùng tính năng **Theo dõi thông
-minh (SmartTrack)** (trên camera quay quét **Imou** và **TVT**) và **Che ống
-kính riêng tư (LensMask)** trên Imou. Có khung **ảnh xem trước / Xem trực
-tiếp** ngay bên trái để canh góc chính xác.
+TCP `8091`), **Tiandy** (cổng `80`/`8081`), **Raysharp / Advantech** (cổng
+`80`), **Uniview / Uniarch** (cổng `80`), **TP-Link VIGI / Tapo** (HTTPS
+`443` / ONVIF `2020`) và **ONVIF Đa Hãng** (cổng `80`) có cơ cấu quay: **xoay 8
+hướng**, **zoom** (phóng to/thu nhỏ), chỉnh **nét** (focus), quản lý **Điểm đặt
+sẵn (PTZ Presets: `1–300` trên Dahua/KBVision/Imou, `1–256` trên Tiandy,
+`1–255` trên TVT, Xiongmai, Seetong, Raysharp, Uniview, TP-Link và ONVIF Đa
+Hãng, `1–32` trên Hikvision/EZVIZ)**, cùng tính năng **Theo dõi thông minh**
+(Imou SmartTrack, TVT SmartTrack, Raysharp AutoHumanTrace, Uniview
+Auto-Tracking, Tapo **Tự động bám theo / `target_track`**) và **Che ống kính
+riêng tư** (Imou LensMask, Tapo **Chế độ riêng tư / `lens_mask`**, Raysharp).
+Có khung **ảnh xem trước / Xem trực tiếp** ngay bên trái để canh góc chính xác.
 
 > **Lưu ý:** camera **Dahua / KBVision / Imou** điều khiển PTZ, Preset `1–300`
 > và tính năng Imou trực tiếp qua phiên cấu hình DVRIP (`37777`/`8888`) không
@@ -52,8 +56,9 @@ tiếp** ngay bên trái để canh góc chính xác.
      ONVIF PTZ, và **Xiongmai / XMEye** khi thiết bị hỗ trợ đọc bảng preset).
    - Xoay camera tới đúng góc mong muốn.
    - Chọn nhanh một ô từ **1–8** hoặc nhập số preset hợp lệ (**`1–300`** cho
-     Dahua/KBVision/Imou, **`1–255`** cho **TVT / Secuvision** và **Xiongmai /
-     XMEye**, **`1–32`** cho Hikvision/EZVIZ).
+     Dahua/KBVision/Imou, **`1–256`** cho **Tiandy**, **`1–255`** cho **TVT**,
+     **Xiongmai**, **Seetong**, **Raysharp**, **Uniview**, **TP-Link** và
+     **ONVIF Đa Hãng**, **`1–32`** cho Hikvision/EZVIZ).
    - Bấm **Lưu vị trí** để ghi góc hiện tại vào số preset đó.
    - Khi cần quay lại góc đã lưu, chọn số preset rồi bấm **Gọi** — khung ảnh
      xem trước sẽ tự động tải lại sau khi camera xoay tới vị trí.
@@ -77,6 +82,14 @@ tiếp** ngay bên trái để canh góc chính xác.
    - Nếu đang đăng nhập đầu ghi TVT bằng tài khoản chỉ có quyền ONVIF/RTSP, thẻ
      **TVT SmartTrack** sẽ tự ẩn gọn gàng (xoay PTZ và Preset `1–255` vẫn chạy
      bình thường qua ONVIF PTZ).
+3. **Trên camera TP-Link Tapo / VIGI** (như Tapo `C200`/`C210`/`C520WS`, VIGI
+   `C540`, kết nối HTTPS `443`):
+   - Bật/tắt **Chế độ riêng tư (gập ống kính / `lens_mask`)** để cụp ống kính
+     khi cần riêng tư và bật/tắt **Tự động bám theo (`target_track`)** để camera
+     tự xoay theo chuyển động.
+4. **Trên camera PTZ Raysharp (`AutoHumanTrace`) & Uniview (`Auto-Tracking`)**:
+   - Bật/tắt công tắc tự động bám theo người/đối tượng ngay trong thẻ tính năng
+     mở rộng ở tab **PTZ** (mẫu cố định không hỗ trợ sẽ tự ẩn).
 
 ## Lưu ý
 
@@ -98,6 +111,19 @@ tiếp** ngay bên trái để canh góc chính xác.
   - **Seetong / Topsee (TCP `8091`)**: tốc độ `1–8` cho 8 hướng quay và
     `Zoom +`/`Zoom −`, hỗ trợ lệnh preset `1–255` trên các model có motor PTZ
     (các mẫu cố định như `TR38Y22`/`TR38Y51` không có motor sẽ bỏ qua lệnh xoay).
+  - **Tiandy (cổng `80` / `8081`)**: hỗ trợ xoay 8 hướng, zoom, nét và tối đa
+    **`256` điểm đặt sẵn (`1–256`)**.
+  - **Raysharp / Advantech (cổng `80`)**: hỗ trợ xoay, zoom, tối đa **`255`
+    điểm đặt sẵn (`1–255`)**, **AutoHumanTrace** và che ống kính trên model hỗ
+    trợ.
+  - **Uniview / Uniarch (LAPI `80`)**: tốc độ `1–9`, hỗ trợ tối đa **`255` điểm
+    đặt sẵn (`1–255`)** và **Auto-Tracking** trên camera PTZ.
+  - **TP-Link VIGI / Tapo (HTTPS `443` / ONVIF `2020`)**: hỗ trợ xoay, tối đa
+    **`255` điểm đặt sẵn (`1–255`)**, cùng **Chế độ riêng tư (`lens_mask`)** và
+    **Tự động bám theo (`target_track`)** trên Tapo / VIGI PTZ qua cổng `443`.
+  - **ONVIF Đa Hãng (cổng `80`)**: hỗ trợ xoay, zoom và tối đa **`255` điểm đặt
+    sẵn (`1–255`)** trên thiết bị có dịch vụ ONVIF PTZ; camera cố định hiện
+    thông báo **"Thiết bị không hỗ trợ"** (`501`).
 - Thẻ **Imou PTZ Extras** / **TVT SmartTrack** chỉ hiển thị các công tắc mà mẫu
   camera thực tế có hỗ trợ (ví dụ `IPC-A22EP-D` chỉ có **SmartTrack**, không có
   **LensMask**; camera cố định không hỗ trợ sẽ tự ẩn thẻ gọn gàng).
@@ -106,23 +132,24 @@ tiếp** ngay bên trái để canh góc chính xác.
   lệnh dừng; chuyển tab hoặc đóng trang cũng tự gửi lệnh dừng.
 - Đặt **tốc độ thấp** (`1–3`) khi cần canh góc chính xác trước khi bấm **Lưu vị trí**.
 
-> **Lưu ý:** khi bật **Che ống kính riêng tư (LensMask)** trên camera Imou, ống
-> kính sẽ quay úp vào thân máy và khung hình xem trực tiếp/ghi hình sẽ tối đen
-> cho đến khi bạn gạt tắt lại.
+> **Lưu ý:** khi bật **Che ống kính riêng tư (`LensMask` / `lens_mask`)** trên
+> camera Imou hoặc TP-Link Tapo, ống kính sẽ quay úp vào thân máy và khung hình
+> xem trực tiếp/ghi hình sẽ tối đen cho đến khi bạn gạt tắt lại.
 
 ## Sự cố thường gặp
 
 - **Bấm nút mà camera không quay** → camera là loại cố định (không có PTZ), đang
-  bật **Che ống kính riêng tư (LensMask)**, hoặc cổng cấu hình chưa thông.
-- **Không thấy tab PTZ** → camera thuộc hãng chưa hỗ trợ PTZ qua API (ví dụ
-  Tiandy), hoặc khai báo sai hãng trong [Kho camera](#cameras). Với
-  Hikvision/EZVIZ đảm bảo mở cổng `8000` (hoặc `8443`); với Dahua/KBVision/Imou
-  đảm bảo mở cổng `37777` (hoặc `8888`); với **TVT / Secuvision** đảm bảo mở
-  cổng **`80`**; với **Xiongmai / XMEye** đảm bảo mở cổng **`34567`** (hoặc
-  **`80`**); với **Seetong / Topsee** đảm bảo mở cổng **`8091`**.
+  bật **Che ống kính riêng tư (`LensMask` / `lens_mask`)**, hoặc cổng cấu hình
+  chưa thông.
+- **Không thấy tab PTZ hoặc tab báo không hỗ trợ (`501`)** → model là camera cố
+  định không có dịch vụ PTZ, hoặc khai báo sai hãng/cổng trong
+  [Kho camera](#cameras) (Dahua `37777`/`8888`, Hikvision/EZVIZ `8000`/`8443`,
+  TVT/Raysharp/Uniview/ONVIF `80`, Tiandy `80`/`8081`, Xiongmai `34567`/`80`,
+  Seetong `8091`, TP-Link `443`/`2020`).
 - **Gọi Preset nhưng camera không quay** → số preset đó chưa từng được bấm
   **Lưu vị trí** trên camera, hoặc vượt quá số preset tối đa của model (`300`
-  trên Dahua, `255` trên TVT/Xiongmai, `32` trên Hikvision/EZVIZ).
+  trên Dahua, `256` trên Tiandy, `255` trên TVT/Xiongmai/Seetong/Raysharp/Uniview/TP-Link/ONVIF,
+  `32` trên Hikvision/EZVIZ).
 - **Không thấy thẻ TVT SmartTrack trên đầu ghi TVT** → tính năng này chỉ có trên
   camera PTZ TVT hỗ trợ tự động bám mục tiêu và yêu cầu tài khoản **Web Admin**
   (tài khoản ONVIF/RTSP sẽ tự ẩn thẻ này).

@@ -12,14 +12,18 @@
  * - Seetong / Topsee (TCP :8091): Motion Detection dynamic grid (4×3 or 22×18)
  *   + sensitivity via GET/POST api/motion, gracefully hiding unsupported SMD 4.0
  *   and Exception Alarm tables.
- * - TVT / Secuvision (NVMS-9000 XML + ONVIF) & Xiongmai / XMEye (Sofia/CGI):
- *   Motion 22×18 grid + SMD (ObjectFilter / Human / Vehicle) + 5 System
- *   Exceptions, with clean non-blocking permission notices on HTTP 403.
+ * - TVT / Secuvision (NVMS-9000 XML + ONVIF), Xiongmai / XMEye (Sofia/CGI),
+ *   Tiandy, Uniview / Uniarch (LAPI UMD/SMD), TP-Link VIGI / Tapo, & Generic ONVIF:
+ *   Motion grid + SMD (Human / Vehicle / Pet) + System Exceptions, with calm
+ *   degraded-mode banners on HTTP 403/501.
+ * - Raysharp / Advantech: Preserves the full Raysharp AI / Event Push / SSE /
+ *   Raw API workspace and augments it with Motion / SMD / Exceptions cards.
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
 import { escapeHtml, setBusy } from '../../core/dom.js';
 import { showToast } from '../../components/toast.js';
+import { isAuthorityErr, isDegradedErr, degradedBannerHtml } from '../../core/vendors.js';
 
 const $ = id => document.getElementById(id);
 const DEFAULT_LINKAGE_KEYS = ['record', 'buzzer', 'email', 'push'];
@@ -78,24 +82,38 @@ function isXiongmai() {
   return vendorLower() === 'xiongmai';
 }
 
+function isTiandy() {
+  return vendorLower() === 'tiandy';
+}
+
+function isRaysharp() {
+  return vendorLower() === 'raysharp';
+}
+
+function isUniview() {
+  return vendorLower() === 'uniview';
+}
+
+function isTPLink() {
+  return vendorLower() === 'tplink';
+}
+
+function isONVIF() {
+  return vendorLower() === 'onvif';
+}
+
 function isMotionVendor() {
-  return isHikvision() || isDahua() || isSeetong() || isTVT() || isXiongmai();
+  return isHikvision() || isDahua() || isSeetong() || isTVT() || isXiongmai() || isTiandy() || isUniview() || isTPLink() || isONVIF();
 }
 
 function supportsSmd() {
-  return isDahua() || isTVT() || isXiongmai();
+  return isDahua() || isTVT() || isXiongmai() || isTiandy() || isUniview() || isTPLink() || isRaysharp();
 }
 
 function isAuthorityDeniedErr(err) {
+  if (isAuthorityErr(err)) return true;
   const m = String(err?.message || err || '').toLowerCase();
-  return (
-    m.includes('lacks required privileges') ||
-    m.includes('authority') ||
-    m.includes('forbidden') ||
-    m.includes('403') ||
-    m.includes('ret=107') ||
-    m.includes('không đủ quyền')
-  );
+  return m.includes('ret=107');
 }
 
 function renderAuthorityNotice(hostId, label, testId) {
@@ -103,7 +121,7 @@ function renderAuthorityNotice(hostId, label, testId) {
   if (!host) return;
   host.innerHTML = `<div class="ivms-warn-banner section-gap" data-testid="${escapeHtml(testId)}">
     <span aria-hidden="true">🔒</span>
-    <div><b>${escapeHtml(label)}:</b> Tài khoản hiện tại không đủ quyền XML quản trị cho mục này.</div>
+    <div><b>${escapeHtml(label)}:</b> Tài khoản hiện tại không đủ quyền quản trị cho mục này.</div>
   </div>`;
 }
 
@@ -487,12 +505,36 @@ function renderDahuaSmd(tile, data) {
 
   const tvt = isTVT();
   const xm = isXiongmai();
+  const tiandy = isTiandy();
+  const uniview = isUniview();
+  const tplink = isTPLink();
+  const raysharp = isRaysharp();
   const smdTitle = tvt
     ? 'Phát hiện thông minh (TVT SMD — Người / Xe / Xe máy)'
-    : (xm ? 'Phát hiện thông minh (XMEye SMD / PEA — Người / Xe)' : 'Smart Motion Detection (SMD 4.0 — Người / Xe / Thú cưng)');
+    : (xm
+      ? 'Phát hiện thông minh (XMEye SMD / PEA — Người / Xe)'
+      : (tiandy
+        ? 'Phát hiện thông minh (Tiandy AI — Người / Xe)'
+        : (uniview
+          ? 'Phát hiện thông minh (Uniview UMD / SMD — Người / Xe)'
+          : (tplink
+            ? 'Phát hiện thông minh (TP-Link SMD — Người / Xe / Thú cưng)'
+            : (raysharp
+              ? 'Phát hiện thông minh (Raysharp SMD — Người / Xe)'
+              : 'Smart Motion Detection (SMD 4.0 — Người / Xe / Thú cưng)')))));
   const smdEnableLabel = tvt
     ? 'Bật TVT ObjectFilter / SMD (lọc báo động theo đối tượng)'
-    : (xm ? 'Bật XMEye SMD / PEA (nhận diện Người / Xe)' : 'Bật SMD 4.0 (lọc báo động giả theo đối tượng AI)');
+    : (xm
+      ? 'Bật XMEye SMD / PEA (nhận diện Người / Xe)'
+      : (uniview
+        ? 'Bật Uniview Ultra Motion Detection (lọc Người / Xe)'
+        : (tplink
+          ? 'Bật TP-Link Smart Detection (nhận diện Người / Xe / Thú cưng)'
+          : (tiandy
+            ? 'Bật Tiandy AI Human / Smart Detection'
+            : (raysharp
+              ? 'Bật Raysharp SMD (lọc Người / Xe)'
+              : 'Bật SMD 4.0 (lọc báo động giả theo đối tượng AI)')))));
   const thirdObjLabel = tvt ? '🏍️ Xe máy / Khác (Motor)' : '🐾 Thú cưng (Animal)';
 
   host.innerHTML = `
@@ -729,6 +771,11 @@ async function loadMotionEvents(tile) {
   const seetong = isSeetong();
   const tvt = isTVT();
   const xm = isXiongmai();
+  const tiandy = isTiandy();
+  const uniview = isUniview();
+  const tplink = isTPLink();
+  const onvif = isONVIF();
+  const gracefulVendor = tvt || xm || tiandy || uniview || tplink || onvif;
   const hasSmd = supportsSmd();
 
   const [motionRes, excRes, smdRes] = await Promise.allSettled([
@@ -745,10 +792,10 @@ async function loadMotionEvents(tile) {
   if (motionRes.status === 'fulfilled' && motionRes.value && typeof motionRes.value === 'object' && motionRes.value.supported !== false) {
     renderHikMotion(tile, motionRes.value);
     renderedCount++;
-  } else if ((tvt || xm) && motionRes.status === 'rejected' && isAuthorityDeniedErr(motionRes.reason)) {
+  } else if (gracefulVendor && motionRes.status === 'rejected' && isAuthorityDeniedErr(motionRes.reason)) {
     renderAuthorityNotice('hik-motion-host', 'Phát hiện chuyển động (Motion Detection)', 'motion-authority-notice');
     renderedCount++;
-  } else if (!dahua && !seetong && !tvt && !xm) {
+  } else if (!dahua && !seetong && !gracefulVendor) {
     const reason = motionRes.status === 'rejected' ? motionRes.reason?.message : 'không có dữ liệu';
     $('hik-motion-host').innerHTML = `<p class="msg warn">Không đọc được cấu hình phát hiện chuyển động: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
   }
@@ -756,7 +803,7 @@ async function loadMotionEvents(tile) {
   if (hasSmd && smdRes && smdRes.status === 'fulfilled' && smdRes.value && typeof smdRes.value === 'object' && smdRes.value.supported !== false) {
     renderDahuaSmd(tile, smdRes.value);
     renderedCount++;
-  } else if ((tvt || xm) && smdRes && smdRes.status === 'rejected' && isAuthorityDeniedErr(smdRes.reason)) {
+  } else if (gracefulVendor && smdRes && smdRes.status === 'rejected' && isAuthorityDeniedErr(smdRes.reason)) {
     renderAuthorityNotice('dahua-smd-host', 'Phát hiện thông minh (SMD)', 'smd-authority-notice');
     renderedCount++;
   }
@@ -764,16 +811,20 @@ async function loadMotionEvents(tile) {
   if (!seetong && excRes.status === 'fulfilled' && excRes.value && typeof excRes.value === 'object' && excRes.value.supported !== false) {
     renderHikExceptions(tile, excRes.value);
     renderedCount++;
-  } else if ((tvt || xm) && excRes.status === 'rejected' && isAuthorityDeniedErr(excRes.reason)) {
+  } else if (gracefulVendor && excRes.status === 'rejected' && isAuthorityDeniedErr(excRes.reason)) {
     renderAuthorityNotice('hik-exceptions-host', 'Cảnh báo Ngoại lệ (Exceptions)', 'exceptions-authority-notice');
     renderedCount++;
-  } else if (!dahua && !seetong && !tvt && !xm) {
+  } else if (!dahua && !seetong && !gracefulVendor) {
     const reason = excRes.status === 'rejected' ? excRes.reason?.message : 'không có dữ liệu';
     $('hik-exceptions-host').innerHTML = `<p class="msg warn section-gap">Không đọc được cấu hình cảnh báo ngoại lệ: ${escapeHtml(reason || 'chưa hỗ trợ')}.</p>`;
   }
 
-  if ((dahua || tvt || xm) && renderedCount === 0) {
-    $('hik-motion-host').innerHTML = '<p class="muted">Thiết bị / kênh này chưa mở cấu hình Chuyển động, SMD hoặc Ngoại lệ.</p>';
+  if (onvif && renderedCount === 0) {
+    const authErr = (motionRes.status === 'rejected' && isAuthorityDeniedErr(motionRes.reason)) ||
+      (excRes.status === 'rejected' && isAuthorityDeniedErr(excRes.reason));
+    $('hik-motion-host').innerHTML = degradedBannerHtml('Chuyển động & Sự kiện ONVIF', authErr ? 'authority' : 'unsupported', 'ai-degraded-notice');
+  } else if ((dahua || gracefulVendor) && renderedCount === 0) {
+    $('hik-motion-host').innerHTML = degradedBannerHtml('Chuyển động, SMD & Ngoại lệ', 'unsupported', 'ai-degraded-notice');
   } else if (seetong && renderedCount === 0) {
     $('hik-motion-host').innerHTML = '<p class="muted">Thiết bị Seetong này chưa bật hoặc không hỗ trợ cấu hình phát hiện chuyển động.</p>';
   }
@@ -1060,13 +1111,40 @@ export async function load(tile) {
         <div class="field field-grow"><label for="ce-ai-raw-data">JSON Data</label><input id="ce-ai-raw-data" value="{}"></div>
         <button class="btn btn-secondary" type="button" id="ce-ai-raw-send">Gửi RPC</button>
       </div>
-      <pre id="ce-ai-raw-out" class="ai-raw-out" hidden></pre>`;
+      <pre id="ce-ai-raw-out" class="ai-raw-out" hidden></pre>
+      <div id="hik-motion-host" class="section-gap"></div>
+      <div id="dahua-smd-host"></div>
+      <div id="hik-exceptions-host"></div>`;
 
     renderEventRows(liveEvents);
     openLiveEventStream(tile);
     wireWorkspaceEvents(body, tile);
+
+    // Optional Raysharp Motion / SMD / Exceptions cards (best-effort; silently hidden on 404/501)
+    const timeoutSeconds = store.timeoutSec();
+    const [motionRes, smdRes, excRes] = await Promise.allSettled([
+      api.get('api/motion', { id: tile.camId, channel: tile.channel, timeoutSeconds }),
+      api.get('api/smd', { id: tile.camId, channel: tile.channel, timeoutSeconds }),
+      api.get('api/exceptions', { id: tile.camId, timeoutSeconds }),
+    ]);
+    if (!ctx || ctx.tile !== tile) return;
+    if (motionRes.status === 'fulfilled' && motionRes.value && typeof motionRes.value === 'object' && motionRes.value.supported !== false && ('enabled' in motionRes.value || 'sensitivity' in motionRes.value)) {
+      renderHikMotion(tile, motionRes.value);
+    }
+    if (smdRes.status === 'fulfilled' && smdRes.value && typeof smdRes.value === 'object' && smdRes.value.supported !== false && ('enabled' in smdRes.value || 'human' in smdRes.value)) {
+      renderDahuaSmd(tile, smdRes.value);
+    }
+    if (excRes.status === 'fulfilled' && excRes.value && typeof excRes.value === 'object' && excRes.value.supported !== false && Array.isArray(excRes.value.exceptions)) {
+      renderHikExceptions(tile, excRes.value);
+    }
   } catch (e) {
-    if (ctx && ctx.tile === tile) { body.innerHTML = ''; setMsg('Lỗi tải AI: ' + e.message, 'err'); }
+    if (!ctx || ctx.tile !== tile) return;
+    if (isRaysharp() && isDegradedErr(e)) {
+      await loadMotionEvents(tile);
+      return;
+    }
+    body.innerHTML = '';
+    setMsg('Lỗi tải AI: ' + e.message, 'err');
   }
 }
 

@@ -9,6 +9,7 @@ import { escapeHtml, setBusy, copyText } from '../core/dom.js';
 import { openSheetModal, closeSheetModal } from '../components/sheet-modal.js';
 import { createLivePreview, supportsLive } from '../components/live-preview.js';
 import { showToast } from '../components/toast.js';
+import { defaultPortForVendor, KNOWN_DEFAULT_PORTS, vendorHint, isSuiteVendor } from '../core/vendors.js';
 
 let bridge = () => window.__kspCamerasBridge || {};
 let cameraFormMode = 'add';
@@ -22,19 +23,10 @@ let quickPtzLive = null;
 let quickPtzActive = null;
 
 const RELOAD_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>';
-const VENDOR_DEFAULT_PORTS = {
-  dahua: 37777,
-  hikvision: 8000,
-  raysharp: 80,
-  xiongmai: 34567,
-  tvt: 80,
-  tiandy: 554,
-  seetong: 8091,
-};
-const KNOWN_DEFAULT_PORTS = new Set(Object.values(VENDOR_DEFAULT_PORTS).map(String));
 
-function defaultPortForVendor(vendor) {
-  return VENDOR_DEFAULT_PORTS[String(vendor || '').toLowerCase()] || 37777;
+function syncVendorHint(vendor) {
+  const hintEl = document.getElementById('f-vendor-hint');
+  if (hintEl) hintEl.textContent = vendorHint(vendor);
 }
 
 export function setCameraModalBridge(fn) {
@@ -71,6 +63,7 @@ export function openCameraForm(cam) {
     portInput.placeholder = String(defaultPortForVendor(selectedVendor));
   }
   document.getElementById('f-vendor').value = selectedVendor;
+  syncVendorHint(selectedVendor);
   document.getElementById('f-username').value = cam ? (cam.username || '') : '';
   const pw = document.getElementById('f-password');
   pw.value = cam ? (cam.password || '') : '';
@@ -290,6 +283,7 @@ export function initCameraModals() {
   document.getElementById('f-vendor')?.addEventListener('change', ev => {
     const vendor = ev.currentTarget.value;
     const defPort = defaultPortForVendor(vendor);
+    syncVendorHint(vendor);
     const portEl = document.getElementById('f-port');
     if (!portEl) return;
     portEl.placeholder = String(defPort);
@@ -350,7 +344,7 @@ export function initCameraModals() {
     const body = {
       name: document.getElementById('f-name').value.trim(),
       host: document.getElementById('f-host').value.trim(),
-      port: parseInt(document.getElementById('f-port').value, 10) || (vendor === 'seetong' ? 8091 : 0),
+      port: parseInt(document.getElementById('f-port').value, 10) || ((vendor === 'seetong' || isSuiteVendor(vendor)) ? defaultPortForVendor(vendor) : 0),
       vendor,
       username: document.getElementById('f-username').value,
       password: document.getElementById('f-password').value,

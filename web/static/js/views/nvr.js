@@ -7,19 +7,11 @@ import { escapeHtml } from '../core/dom.js';
 import { store } from '../core/store.js';
 import { openSheetModal, closeSheetModal } from '../components/sheet-modal.js';
 import { showToast } from '../components/toast.js';
+import { VENDOR_IDS, defaultPortForVendor, KNOWN_DEFAULT_PORTS } from '../core/vendors.js';
 
 const bridge = () => window.__kspOpsBridge || window.__kspCamerasBridge || {};
-const NVR_VENDORS = ['dahua', 'hikvision', 'raysharp', 'xiongmai', 'tvt', 'tiandy', 'seetong'];
-const NVR_DEFAULT_PORTS = {
-  dahua: 37777,
-  hikvision: 8000,
-  raysharp: 80,
-  xiongmai: 34567,
-  tvt: 80,
-  tiandy: 554,
-  seetong: 8091,
-};
-const NVR_KNOWN_PORTS = new Set(Object.values(NVR_DEFAULT_PORTS).map(String));
+const NVR_VENDORS = VENDOR_IDS;
+const NVR_KNOWN_PORTS = KNOWN_DEFAULT_PORTS;
 
 let scanRows = [];
 let bound = false;
@@ -188,7 +180,7 @@ export function initNvrView() {
 
   document.getElementById('nvr-open-btn')?.addEventListener('click', openNvrLinkModal);
   document.getElementById('nvr-vendor')?.addEventListener('change', ev => {
-    const defPort = NVR_DEFAULT_PORTS[ev.currentTarget.value] || 37777;
+    const defPort = defaultPortForVendor(ev.currentTarget.value);
     const portEl = document.getElementById('nvr-port');
     if (!portEl) return;
     portEl.placeholder = String(defPort);

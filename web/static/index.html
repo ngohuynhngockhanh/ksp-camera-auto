@@ -106,12 +106,13 @@
               <div class="field field-sm" style="margin-bottom:0">
                 <label for="scan-method">Giao thức quét LAN</label>
                 <select id="scan-method" data-testid="scan-method">
-                  <option value="all">Tất cả (ONVIF / Dahua / Hik / XMEye / Seetong)</option>
+                  <option value="all">Tất cả (ONVIF / Dahua / Hik / XMEye / Seetong / TP-Link)</option>
                   <option value="onvif">ONVIF WS-Discovery</option>
                   <option value="dahua">Dahua / KBVision / Imou</option>
                   <option value="hikvision">Hikvision / EZVIZ (SADP)</option>
                   <option value="xiongmai">Xiongmai / XMEye (UDP 34569)</option>
                   <option value="seetong">Seetong / Topsee (UDP 3001)</option>
+                  <option value="tplink">TP-Link VIGI / Tapo (UDP 20002)</option>
                 </select>
               </div>
               <button class="btn" id="scan-lan-btn">Quét LAN (ONVIF/Dahua/Hik)</button>
@@ -242,7 +243,7 @@
                   <div class="msg" id="ce-picture-msg"></div>
                   <div id="ce-picture-lite-body"></div>
                   <div id="ce-picture-body" hidden></div>
-                  <p class="muted" id="ce-picture-full-hint" hidden>Đọc/ghi trực tiếp mọi thông số hình ảnh hỗ trợ cho kênh này trên Dahua/KBVision (VideoColor + VideoInOptions, gồm profile Ban đêm/Ban ngày phụ), Hikvision/EZVIZ (CCD/ISAPI), Raysharp và Seetong/Topsee. Trường bị camera báo không hỗ trợ sẽ bị khoá.</p>
+                  <p class="muted" id="ce-picture-full-hint" hidden>Đọc/ghi trực tiếp mọi thông số hình ảnh hỗ trợ cho kênh này trên Dahua/KBVision (VideoColor + VideoInOptions, gồm profile Ban đêm/Ban ngày phụ), Hikvision/EZVIZ (CCD/ISAPI), Raysharp, Seetong/Topsee, TVT, XMEye, Tiandy, Uniview/Uniarch, TP-Link VIGI/Tapo và ONVIF đa hãng (Imaging). Trường bị camera báo không hỗ trợ sẽ bị khoá.</p>
                   <div class="sticky-actionbar">
                     <button class="btn" type="button" id="ce-picture-save" data-testid="detail-save-picture">Lưu chỉnh màu</button>
                   </div>
@@ -260,7 +261,7 @@
 
                 <div class="card detail-panel" id="ce-panel-network" hidden>
                   <div class="detail-panel-head">
-                    <p class="card-sub">Dahua/KBVision/Imou đọc/ghi IP, Cloud P2P, Cổng/UPnP/MTU &amp; Bảo mật dịch vụ qua DVRIP (:37777). Hikvision/EZVIZ hỗ trợ qua cổng SDK (:8000) và ISAPI (:80). Seetong/Topsee hỗ trợ LAN, P2P Cloud &amp; cổng dịch vụ qua TCP (:8091).</p>
+                    <p class="card-sub">Dahua/KBVision/Imou đọc/ghi IP, Cloud P2P, Cổng/UPnP/MTU &amp; Bảo mật dịch vụ qua DVRIP (:37777). Hikvision/EZVIZ hỗ trợ qua cổng SDK (:8000) và ISAPI (:80). Seetong/Topsee hỗ trợ LAN, P2P Cloud &amp; cổng dịch vụ qua TCP (:8091). Tiandy (:80/:8081), Raysharp (:80), Uniview/Uniarch LAPI (:80), TP-Link VIGI/Tapo (:443) và ONVIF đa hãng (:80) đọc/ghi IP, DNS, cổng dịch vụ &amp; bảo mật theo khả năng từng thiết bị.</p>
                     <button class="btn btn-sm btn-secondary" type="button" id="detail-traffic-shortcut-btn">🌐 Soi Lưu Lượng (iftop)</button>
                   </div>
                   <div class="msg" id="net-msg"></div>
@@ -337,6 +338,9 @@
                   <option value="tvt">TVT / Secuvision (NVMS-9000)</option>
                   <option value="tiandy">Tiandy</option>
                   <option value="seetong">Seetong / Topsee (TCP 8091)</option>
+                  <option value="uniview">Uniview / Uniarch (LAPI)</option>
+                  <option value="tplink">TP-Link VIGI / Tapo</option>
+                  <option value="onvif">ONVIF Đa Hãng (Longse / HeroSpeed / OEM)</option>
                 </select>
               </div>
               <button class="btn btn-secondary" type="button" id="probe-names-btn">Dò tên kênh (tất cả)</button>
@@ -1636,7 +1640,7 @@
         <section class="view" id="view-import" data-view="import">
           <h2 class="page-title">Nhập từ Shinobi</h2>
           <div class="card">
-            <p class="card-sub">Dán JSON monitor của Shinobi. Tool tự bóc IP + tài khoản và đoán hãng từ đường dẫn RTSP (/Streaming/Channels → Hikvision, /cam/realmonitor → Dahua, /mpeg4 → Seetong).</p>
+            <p class="card-sub">Dán JSON monitor của Shinobi. Tool tự bóc IP + tài khoản và đoán hãng từ đường dẫn RTSP (/Streaming/Channels → Hikvision, /cam/realmonitor → Dahua, /mpeg4 → Seetong, /media/video1 hoặc /unicast/ → Uniview, /stream1 hoặc /live/ → TP-Link, profile=vaom → Tiandy, /0 hoặc /onvif1 → ONVIF).</p>
             <div class="row">
               <div class="field field-sm">
                 <label for="imp-hik-port">Cổng Hik</label>
@@ -1732,8 +1736,11 @@
                 <option value="raysharp">Raysharp / Advantech</option>
                 <option value="xiongmai">Xiongmai / XMEye / iCSee</option>
                 <option value="tvt">TVT / Secuvision (NVMS-9000)</option>
-                <option value="tiandy">Tiandy</option>
+                <option value="tiandy">Tiandy (HTTP 80 / 8081)</option>
                 <option value="seetong">Seetong / Topsee (TCP 8091)</option>
+                <option value="uniview">Uniview / Uniarch (LAPI 80)</option>
+                <option value="tplink">TP-Link VIGI NVR (HTTPS 443)</option>
+                <option value="onvif">ONVIF Đa Hãng (Longse / HeroSpeed / OEM)</option>
               </select>
             </div>
           </div>
@@ -1846,12 +1853,16 @@
                 <select id="f-vendor" name="vendor" data-testid="form-vendor">
                   <option value="dahua">Dahua / KBVision</option>
                   <option value="hikvision">Hikvision</option>
-                  <option value="raysharp">Raysharp / Advantech (AI)</option>
+                  <option value="raysharp">Raysharp / Advantech / Lorex (AI · HTTP 80)</option>
                   <option value="xiongmai">Xiongmai / XMEye / iCSee (34567 / 80)</option>
                   <option value="tvt">TVT / Secuvision (NVMS-9000 / ONVIF 80)</option>
-                  <option value="tiandy">Tiandy (xem lại + xem IP)</option>
+                  <option value="tiandy">Tiandy (HTTP 80 / 8081)</option>
                   <option value="seetong">Seetong / Topsee (TCP 8091)</option>
+                  <option value="uniview">Uniview / Uniarch (LAPI 80)</option>
+                  <option value="tplink">TP-Link VIGI / Tapo (HTTPS 443 · ONVIF 2020)</option>
+                  <option value="onvif">ONVIF Đa Hãng — Longse / HeroSpeed / Vantech / OEM (80)</option>
                 </select>
+                <small class="muted" id="f-vendor-hint" data-testid="form-vendor-hint">Dahua/KBVision/Imou dùng giao thức DVRIP cổng 37777.</small>
               </div>
               <div class="field">
                 <label for="f-username">Tài khoản</label>

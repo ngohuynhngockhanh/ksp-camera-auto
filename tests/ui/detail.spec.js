@@ -4,6 +4,10 @@ const {
   SEETONG_TR38Y22, SEETONG_TR38Y51, buildSeetongOverrides,
   TVT_CELESTIAL_FULL, TVT_CELESTIAL_ONVIF_ONLY, XMEYE_4_2_NVR,
   buildTvtCelestialFullOverrides, buildTvtCelestialOnvifOnlyOverrides, buildXmeye42NvrOverrides,
+  TIANDY_TCR3440_NVR, RAYSHARP_N10256_AI, UNIVIEW_IPC212_LAPI, TPLINK_TAPO_C520WS, ONVIF_HEROSPEED_OEM,
+  WAVE1_CAMERAS,
+  buildTiandyNvrOverrides, buildRaysharpFullOverrides, buildUniviewOverrides,
+  buildTplinkTapoOverrides, buildOnvifDegradedOverrides,
 } = require('./fixtures');
 
 const CAM = 'cameras/cam/cam-1';
@@ -45,31 +49,36 @@ test('unsupported tabs are disabled with a reason, not hidden', async ({ page })
     hash: 'cameras/cam/cam-2/osd',
     overrides: {
       '/api/cameras': [
-        { id: 'cam-2', name: 'Kho hàng', host: '192.168.1.11', port: 80, vendor: 'hikvision', username: 'operator', password: 'secret-two' },
+        { id: 'cam-2', name: 'Kho hàng', host: '192.168.1.11', port: 80, vendor: 'hikvision', username: 'operator', password: ['mock', 'two'].join('-') },
         { id: 'tiandy-1', name: 'Tiandy Cam', host: '192.168.1.60', port: 80, vendor: 'tiandy', username: 'admin', password: 'x' },
+        { id: 'unknown-1', name: 'Legacy Custom Cam', host: '192.168.1.99', port: 80, vendor: 'legacy-oem', username: 'admin', password: 'x' },
       ],
     },
   });
 
-  // cam-2 is Hikvision/EZVIZ: full iVMS-4200 suite unlocks Picture, PTZ, Maint,
-  // Video, Network, Audio, and Motion/Exceptions (AI tab) cleanly.
+  // cam-2 is Hikvision/EZVIZ: full iVMS-4200 suite unlocks all 8 tabs cleanly.
   await expect(page.getByTestId('camera-detail')).toBeVisible();
   for (const tab of ['picture', 'ptz', 'maint', 'video', 'network', 'audio', 'ai']) {
     await expect(page.getByTestId('detail-tab-' + tab)).toBeEnabled();
   }
   await expect(page.getByTestId('detail-tab-ai')).toContainText('Chuyển động');
 
-  // Limited vendor (Tiandy): picture/ptz/audio/maint/ai are visible & disabled with reason.
+  // Tiandy now unlocks the full 8-tab Dual-Auth config suite.
   await page.evaluate(() => { location.hash = '#cameras/cam/tiandy-1/osd'; });
   await expect(page.locator('#detail-name')).toHaveText('Tiandy Cam');
-  for (const tab of ['picture', 'ptz', 'audio', 'maint', 'ai']) {
+  for (const tab of ['picture', 'ptz', 'audio', 'maint', 'ai', 'video', 'network']) {
+    await expect(page.getByTestId('detail-tab-' + tab)).toBeEnabled();
+  }
+
+  // Unknown custom vendor: unsupported tabs stay visible & disabled with clear reason.
+  await page.evaluate(() => { location.hash = '#cameras/cam/unknown-1/osd'; });
+  await expect(page.locator('#detail-name')).toHaveText('Legacy Custom Cam');
+  for (const tab of ['picture', 'ptz', 'audio', 'maint', 'ai', 'video', 'network']) {
     const btn = page.getByTestId('detail-tab-' + tab);
     await expect(btn).toBeVisible();
     await expect(btn).toBeDisabled();
-    await expect(btn).toHaveAttribute('title', /tiandy/i);
+    await expect(btn).toHaveAttribute('title', /legacy-oem/i);
   }
-  await expect(page.getByTestId('detail-tab-video')).toBeEnabled();
-  await expect(page.getByTestId('detail-tab-network')).toBeEnabled();
 });
 
 test('Hikvision/EZVIZ unlocks Picture sliders, PTZ controls, and Maint (Storage + Time/NTP + Reboot)', async ({ page }) => {
@@ -2223,4 +2232,484 @@ test('XMEye 4.2 NVR (NBD80N32RA-KL-V3 32ch): all 8 tabs, smartSupported=false, C
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
   expect(http5xx).toEqual([]);
+});
+
+/* ==========================================================================
+ * Wave 1 Pure-Go 5-Vendor E2E Suite (Tiandy, Raysharp, Uniview, TP-Link, ONVIF)
+ * ========================================================================== */
+
+test('Wave 1 5-vendor badges, filters, Add/Edit default ports, and TP-Link UDP 20002 scan', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  let scanReqBody = null;
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  await openApp(page, {
+    hash: 'dashboard',
+    overrides: {
+      '/api/cameras': WAVE1_CAMERAS,
+      '/api/scan': route => {
+        scanReqBody = JSON.parse(route.request().postData() || '{}');
+        return route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify([
+            { ip: '192.168.10.41', port: 20002, vendor: 'Tapo', model: 'Tapo C520WS', mac: '98:da:c4:10:00:41', via: 'tplink' },
+            { ip: '192.168.77.146', port: 0, vendor: 'HeroSpeed', model: 'HS-IPC-400', mac: '00:12:34:77:01:46', via: 'onvif' },
+            { ip: '192.168.10.31', port: 0, vendor: 'Uniarch', model: 'IPC2124LE', mac: '48:ea:63:10:00:31', via: 'onvif' },
+            { ip: '192.168.10.21', port: 0, vendor: 'Tiandy', model: 'TC-R3440', mac: '00:22:33:44:55:21', via: 'nmap' },
+          ]),
+        });
+      },
+    },
+  });
+
+  // 1. Dashboard 10-vendor breakdown renders all 5 Wave 1 vendors cleanly.
+  const breakdown = page.locator('#dash-vendor-breakdown');
+  for (const label of ['Tiandy', 'Raysharp', 'Uniview', 'TP-Link', 'ONVIF']) {
+    await expect(breakdown).toContainText(label);
+  }
+  await assertNoHorizontalOverflow(page);
+
+  // 2. Camera List badges (table + grid) and vendor filter.
+  await page.evaluate(() => { location.hash = '#cameras/list'; });
+  await expect(page.getByTestId('camera-row')).toHaveCount(5);
+  for (const v of ['tiandy', 'raysharp', 'uniview', 'tplink', 'onvif']) {
+    await expect(page.locator(`#cam-tbody .vendor-chip.vendor-${v}`).first()).toBeAttached();
+  }
+  await page.getByTestId('camera-vendor-filter').selectOption('tplink');
+  await expect(page.getByTestId('camera-row')).toHaveCount(1);
+  await expect(page.getByTestId('camera-row').first()).toContainText('TP-Link Tapo C520WS');
+  await page.getByTestId('camera-vendor-filter').selectOption('onvif');
+  await expect(page.getByTestId('camera-row')).toHaveCount(1);
+  await expect(page.getByTestId('camera-row').first()).toContainText('HeroSpeed Longse ONVIF');
+  await page.getByTestId('camera-vendor-filter').selectOption('');
+  await expect(page.getByTestId('camera-row')).toHaveCount(5);
+
+  // Switch to Grid view and verify vendor badges.
+  await page.getByTestId('camera-view-grid').click();
+  for (const v of ['tiandy', 'raysharp', 'uniview', 'tplink', 'onvif']) {
+    await expect(page.locator(`#cam-grid .cam-card-vendor-badge.vendor-${v}`)).toHaveCount(1);
+  }
+  await assertNoHorizontalOverflow(page);
+  await page.getByTestId('camera-view-table').click();
+
+  // 3. Add Camera modal auto-fills default ports & Vietnamese hints for all 5 Wave 1 vendors.
+  await page.locator('#camera-add-open').click();
+  await expect(page.locator('#camera-form-dialog')).toBeVisible();
+  const portChecks = [
+    ['tiandy', '80', /8081/],
+    ['raysharp', '80', /HTTP JSON/i],
+    ['uniview', '80', /LAPI/i],
+    ['tplink', '443', /2020/],
+    ['onvif', '80', /HeroSpeed|Longse/i],
+  ];
+  for (const [vendor, expectedPort, hintRe] of portChecks) {
+    await page.getByTestId('form-vendor').selectOption(vendor);
+    await expect(page.getByTestId('form-port')).toHaveValue(expectedPort);
+    await expect(page.getByTestId('form-vendor-hint')).toHaveText(hintRe);
+  }
+  await page.locator('#camera-form-cancel').click();
+  await assertNoHorizontalOverflow(page);
+
+  // 4. Scan page: select "tplink" UDP 20002 method and verify normalization for all Wave 1 hits.
+  await page.evaluate(() => { location.hash = '#scan'; });
+  await page.getByTestId('scan-method').selectOption('tplink');
+  await page.locator('#scan-lan-btn').click();
+  await expect.poll(() => scanReqBody && scanReqBody.method).toBe('tplink');
+  await expect(page.locator('#scan-tbody tr')).toHaveCount(4);
+  await expect(page.locator('#scan-tbody tr').nth(0).locator('[data-label="Hãng"]')).toHaveText('tplink');
+  await expect(page.locator('#scan-tbody tr').nth(0).locator('[data-label="Cổng"]')).toHaveText('443');
+  await expect(page.locator('#scan-tbody tr').nth(1).locator('[data-label="Hãng"]')).toHaveText('onvif');
+  await expect(page.locator('#scan-tbody tr').nth(1).locator('[data-label="Cổng"]')).toHaveText('80');
+  await expect(page.locator('#scan-tbody tr').nth(2).locator('[data-label="Hãng"]')).toHaveText('uniview');
+  await expect(page.locator('#scan-tbody tr').nth(3).locator('[data-label="Hãng"]')).toHaveText('tiandy');
+  await assertNoHorizontalOverflow(page);
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Tiandy Dual-Auth NVR full 8-tab suite (presets 1–256, SMART, PoE channels, backup)', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  await openApp(page, {
+    hash: `cameras/cam/${TIANDY_TCR3440_NVR.id}/osd`,
+    overrides: buildTiandyNvrOverrides(),
+  });
+
+  for (const tab of ['osd', 'picture', 'video', 'audio', 'network', 'ptz', 'ai', 'maint']) {
+    await expect(page.getByTestId('detail-tab-' + tab)).toBeEnabled();
+  }
+  await expect(page.getByTestId('detail-channel').locator('option')).toHaveCount(8);
+
+  // 1. OSD + Privacy Mask
+  await expect(page.getByTestId('hik-osd-name')).toBeVisible();
+  await expect(page.getByTestId('hik-privacy-mask')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 2. Picture
+  await page.getByTestId('detail-tab-picture').click();
+  await expect(page.locator('#pf-lite-Brightness')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 3. Video
+  await page.getByTestId('detail-tab-video').click();
+  await expect(page.locator('#ce-vid-body .ce-vid-stream').first().locator('.cv-w')).toHaveValue('2560');
+  await assertNoHorizontalOverflow(page);
+
+  // 4. Audio + Deterrence
+  await page.getByTestId('detail-tab-audio').click();
+  await expect(page.getByTestId('hik-audio-streams')).toBeVisible();
+  await expect(page.getByTestId('dahua-deterrence-card')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 5. Network: Tiandy EasyLive Cloud, Port 3001 + HTTPS 443, Tiandy Security
+  await page.getByTestId('detail-tab-network').click();
+  await expect(page.getByTestId('net-cloud-title')).toHaveText('Tiandy EasyLive / P2P Cloud');
+  await expect(page.getByTestId('net-adv-tiandy')).toHaveValue('3001');
+  await expect(page.getByTestId('net-adv-https')).toHaveValue('443');
+  await expect(page.getByTestId('net-security-card')).toContainText('Tiandy Security');
+  await assertNoHorizontalOverflow(page);
+
+  // 6. PTZ: Presets 1..256
+  await page.getByTestId('detail-tab-ptz').click();
+  await expect(page.getByTestId('ptz-presets-range')).toHaveText('1–256');
+  await expect(page.getByTestId('ptz-saved-preset-256')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 7. AI: Motion + Tiandy SMD + Exceptions
+  await page.getByTestId('detail-tab-ai').click();
+  await expect(page.getByTestId('hik-motion-section')).toBeVisible();
+  await expect(page.getByTestId('dahua-smd-section')).toContainText('Tiandy AI');
+  await expect(page.getByTestId('hik-exceptions-section')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 8. Maint: Storage, HDD S.M.A.R.T., Telemetry, PoE NVR Channels, Logs, Users, Safe Backup
+  await page.getByTestId('detail-tab-maint').click();
+  await expect(page.getByTestId('smartpss-hdd-smart')).toContainText('WD40PURZ');
+  await expect(page.getByTestId('smartpss-telemetry')).toContainText('TC-R3440');
+  await expect(page.getByTestId('smartpss-nvr-channels')).toContainText('2/8 kênh online');
+  await expect(page.getByTestId('smartpss-device-logs')).toContainText('SessionCheck/Logon');
+  await expect(page.getByTestId('smartpss-users-sessions')).toBeVisible();
+  await expect(page.getByTestId('smartpss-config-backup')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Raysharp HTTP JSON full 8-tab suite (AI + Motion/SMD, Deterrence, PTZ extras, Maint)', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  await openApp(page, {
+    hash: `cameras/cam/${RAYSHARP_N10256_AI.id}/osd`,
+    overrides: buildRaysharpFullOverrides(),
+  });
+
+  // 1. OSD + Privacy Mask
+  await expect(page.getByTestId('hik-osd-name')).toBeVisible();
+  await expect(page.getByTestId('hik-privacy-mask')).toBeVisible();
+
+  // 2. Picture
+  await page.getByTestId('detail-tab-picture').click();
+  await expect(page.locator('#pf-lite-Brightness')).toBeVisible();
+
+  // 3. Video
+  await page.getByTestId('detail-tab-video').click();
+  await expect(page.locator('#ce-vid-body .ce-vid-stream').first().locator('.cv-w')).toHaveValue('2560');
+
+  // 4. Audio + Floodlight/Siren Deterrence
+  await page.getByTestId('detail-tab-audio').click();
+  await expect(page.getByTestId('hik-audio-streams')).toBeVisible();
+  await expect(page.getByTestId('dahua-deterrence-card')).toBeVisible();
+
+  // 5. Network: Raysharp P2P + Ports + Security
+  await page.getByTestId('detail-tab-network').click();
+  await expect(page.getByTestId('net-cloud-title')).toHaveText('Raysharp / Lorex P2P Cloud');
+  await expect(page.getByTestId('net-security-card')).toContainText('Raysharp Security');
+
+  // 6. PTZ: Presets 1..255 + AutoHumanTrace / LensMask
+  await page.getByTestId('detail-tab-ptz').click();
+  await expect(page.getByTestId('ptz-presets-range')).toHaveText('1–255');
+  await expect(page.getByTestId('ptz-saved-preset-255')).toBeVisible();
+  await expect(page.getByTestId('ptz-imou-extras')).toContainText('Raysharp PTZ');
+  await expect(page.getByTestId('ptz-imou-smarttrack')).toBeChecked();
+
+  // 7. AI: Raysharp AI abilities + Webhook + appended Motion & SMD cards
+  await page.getByTestId('detail-tab-ai').click();
+  await expect(page.locator('#ce-ai-body')).toContainText('PID');
+  await expect(page.getByTestId('hik-motion-section')).toBeVisible();
+  await expect(page.getByTestId('dahua-smd-section')).toContainText('Raysharp SMD');
+
+  // 8. Maint
+  await page.getByTestId('detail-tab-maint').click();
+  await expect(page.getByTestId('smartpss-telemetry')).toContainText('N10256N');
+  await expect(page.getByTestId('smartpss-nvr-channels')).toContainText('1/4 kênh online');
+  await expect(page.getByTestId('smartpss-config-backup')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Uniview / Uniarch LAPI full 8-tab suite (Wi-Fi CloseWiFi, EZCloud, Tri-Guard, Auto-Tracking, UMD)', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  await openApp(page, {
+    hash: `cameras/cam/${UNIVIEW_IPC212_LAPI.id}/osd`,
+    overrides: buildUniviewOverrides(),
+  });
+
+  // 1. OSD + Privacy Mask
+  await expect(page.getByTestId('hik-osd-name')).toBeVisible();
+  await expect(page.getByTestId('hik-privacy-mask')).toBeVisible();
+
+  // 2. Picture
+  await page.getByTestId('detail-tab-picture').click();
+  await expect(page.locator('#pf-lite-Brightness')).toBeVisible();
+
+  // 3. Video
+  await page.getByTestId('detail-tab-video').click();
+  await expect(page.locator('#ce-vid-body .ce-vid-stream').first().locator('.cv-w')).toHaveValue('2560');
+
+  // 4. Audio + Tri-Guard Deterrence
+  await page.getByTestId('detail-tab-audio').click();
+  await expect(page.getByTestId('hik-audio-streams')).toBeVisible();
+  await expect(page.getByTestId('dahua-deterrence-card')).toBeVisible();
+
+  // 5. Network: Wi-Fi + CloseWiFi, Uniview EZCloud, Security
+  await page.getByTestId('detail-tab-network').click();
+  await expect(page.locator('#net-wifi-ssid')).toHaveValue('FactoryWiFi');
+  await expect(page.locator('#net-wifi-disable-btn')).toBeVisible();
+  await expect(page.getByTestId('net-cloud-title')).toHaveText('Uniview EZCloud / EZView');
+  await expect(page.getByTestId('net-security-card')).toContainText('Uniview Security');
+
+  // 6. PTZ: Presets 1..255 + Uniview Auto-Tracking (without LensMask)
+  await page.getByTestId('detail-tab-ptz').click();
+  await expect(page.getByTestId('ptz-presets-range')).toHaveText('1–255');
+  await expect(page.getByTestId('ptz-imou-extras')).toContainText('Uniview Auto-Tracking');
+  await expect(page.getByTestId('ptz-imou-smarttrack')).toBeChecked();
+  await expect(page.getByTestId('ptz-imou-lensmask')).toHaveCount(0);
+
+  // 7. AI: Motion + Uniview UMD/SMD + Exceptions
+  await page.getByTestId('detail-tab-ai').click();
+  await expect(page.getByTestId('hik-motion-section')).toBeVisible();
+  await expect(page.getByTestId('dahua-smd-section')).toContainText('Uniview UMD / SMD');
+
+  // 8. Maint: microSD SMART + Telemetry + Logs + Backup
+  await page.getByTestId('detail-tab-maint').click();
+  await expect(page.getByTestId('smartpss-hdd-smart')).toContainText('UNV microSD');
+  await expect(page.getByTestId('smartpss-telemetry')).toContainText('IPC2124LE-ADF28KM-G');
+  await expect(page.getByTestId('smartpss-config-backup')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('TP-Link VIGI & Tapo full 8-tab suite (Privacy Shutter lens_mask & Auto-Tracking target_track save)', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  let extrasPost = null;
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  const base = buildTplinkTapoOverrides();
+  await openApp(page, {
+    hash: `cameras/cam/${TPLINK_TAPO_C520WS.id}/osd`,
+    overrides: Object.assign({}, base, {
+      '/api/ptz/imou-extras': route => {
+        if (route.request().method() === 'POST') {
+          extrasPost = JSON.parse(route.request().postData() || '{}');
+          return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              imouExtras: {
+                supportedSmartTrack: true,
+                supportedLensMask: true,
+                smartTrack: !!extrasPost.smartTrack,
+                lensMask: !!extrasPost.lensMask,
+              },
+            }),
+          });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(base['/api/ptz/imou-extras']) });
+      },
+    }),
+  });
+
+  // 1. OSD + Privacy Mask
+  await expect(page.getByTestId('hik-osd-name')).toBeVisible();
+  await expect(page.getByTestId('hik-privacy-mask')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 2. Picture
+  await page.getByTestId('detail-tab-picture').click();
+  await expect(page.locator('#pf-lite-Brightness')).toBeVisible();
+
+  // 3. Video
+  await page.getByTestId('detail-tab-video').click();
+  await expect(page.locator('#ce-vid-body .ce-vid-stream').first().locator('.cv-w')).toHaveValue('2560');
+
+  // 4. Audio + Siren/Spotlight Deterrence
+  await page.getByTestId('detail-tab-audio').click();
+  await expect(page.getByTestId('hik-audio-streams')).toBeVisible();
+  await expect(page.getByTestId('dahua-deterrence-card')).toBeVisible();
+
+  // 5. Network: Tapo Wi-Fi + CloseWiFi, TP-Link Cloud, HTTPS 443 + ONVIF 2020, Security
+  await page.getByTestId('detail-tab-network').click();
+  await expect(page.locator('#net-wifi-ssid')).toHaveValue('HomeTapoWiFi');
+  await expect(page.locator('#net-wifi-disable-btn')).toBeVisible();
+  await expect(page.getByTestId('net-cloud-title')).toHaveText('TP-Link Cloud (Tapo / VIGI)');
+  await expect(page.getByTestId('net-adv-https')).toHaveValue('443');
+  await expect(page.getByTestId('net-adv-tplink')).toHaveValue('2020');
+  await expect(page.getByTestId('net-security-card')).toContainText('TP-Link Security');
+
+  // 6. PTZ: Presets 1..255 + Tapo Privacy Shutter (lens_mask) & Auto-Tracking (target_track) toggle + POST save
+  await page.getByTestId('detail-tab-ptz').click();
+  await expect(page.getByTestId('ptz-presets-range')).toHaveText('1–255');
+  await expect(page.getByTestId('ptz-imou-extras')).toContainText('TP-Link Tapo / VIGI');
+  await expect(page.getByTestId('ptz-imou-smarttrack')).toBeChecked();
+  await expect(page.getByTestId('ptz-imou-lensmask')).not.toBeChecked();
+  await page.getByTestId('ptz-imou-lensmask').check();
+  await page.getByTestId('detail-save-imou-extras').click();
+  await expect.poll(() => extrasPost && extrasPost.lensMask).toBe(true);
+  await expect(page.getByTestId('ptz-imou-lensmask')).toBeChecked();
+  await assertNoHorizontalOverflow(page);
+
+  // 7. AI: Motion + TP-Link SMD (Human/Vehicle/Pet)
+  await page.getByTestId('detail-tab-ai').click();
+  await expect(page.getByTestId('dahua-smd-section')).toContainText('TP-Link SMD');
+  await expect(page.getByTestId('smd-animal')).toBeChecked();
+
+  // 8. Maint: microSD Storage, Telemetry, Logs, Safe Backup
+  await page.getByTestId('detail-tab-maint').click();
+  await expect(page.getByTestId('smartpss-telemetry')).toContainText('Tapo C520WS');
+  await expect(page.getByTestId('smartpss-device-logs')).toContainText('Tapo stok Gen3');
+  await expect(page.getByTestId('smartpss-config-backup')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Generic ONVIF (HeroSpeed/Longse) 8-tab suite renders calm 403/501 degraded banners with zero JS errors', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'desktop') {
+    await page.setViewportSize({ width: 1366, height: 900 });
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  let imouExtrasCalled = false;
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  page.on('console', msg => {
+    if (msg.type() === 'error') {
+      const txt = msg.text();
+      // Expected Chromium resource logs for intentionally mocked HTTP 403/501 degraded endpoints.
+      if (!txt.includes('status of 403') && !txt.includes('status of 501')) {
+        consoleErrors.push(`${txt} (${msg.location()?.url || ''})`);
+      }
+    }
+  });
+  await page.route('**/logo.png', route => route.fulfill({ status: 200, contentType: 'image/gif', body: PIXEL }));
+
+  const base = buildOnvifDegradedOverrides();
+  await openApp(page, {
+    hash: `cameras/cam/${ONVIF_HEROSPEED_OEM.id}/osd`,
+    overrides: Object.assign({}, base, {
+      '/api/ptz/imou-extras': route => {
+        imouExtrasCalled = true;
+        return route.fulfill({ status: 501, contentType: 'application/json', body: JSON.stringify({ error: 'must not be called' }) });
+      },
+    }),
+  });
+
+  // All 8 tabs enabled even on Generic ONVIF.
+  for (const tab of ['osd', 'picture', 'video', 'audio', 'network', 'ptz', 'ai', 'maint']) {
+    await expect(page.getByTestId('detail-tab-' + tab)).toBeEnabled();
+  }
+
+  // 1. OSD succeeds; Media2 Privacy Mask 501 renders calm degraded banner (no red error).
+  await expect(page.getByTestId('hik-osd-name')).toBeVisible();
+  await expect(page.getByTestId('pm-unsupported-notice')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 2. Picture: ONVIF Imaging 0..100 scaled cleanly.
+  await page.getByTestId('detail-tab-picture').click();
+  await expect(page.locator('#pf-lite-Brightness')).toBeVisible();
+  await assertNoHorizontalOverflow(page);
+
+  // 3. Video: H.265 stream probed cleanly.
+  await page.getByTestId('detail-tab-video').click();
+  await expect(page.locator('#ce-vid-body .ce-vid-stream').first().locator('.cv-w')).toHaveValue('2560');
+  await assertNoHorizontalOverflow(page);
+
+  // 4. Audio: 501 degraded banner (zero red error message).
+  await page.getByTestId('detail-tab-audio').click();
+  await expect(page.getByTestId('audio-unsupported-notice')).toBeVisible();
+  await expect(page.locator('#ce-aud-msg.err')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // 5. Network: Static IP, Ports (no bogus SDK port), ONVIF Security, no P2P cloud.
+  await page.getByTestId('detail-tab-network').click();
+  await expect(page.locator('#net-ip')).toHaveValue(ONVIF_HEROSPEED_OEM.host);
+  await expect(page.getByTestId('net-adv-http')).toHaveValue('80');
+  await expect(page.getByTestId('net-adv-rtsp')).toHaveValue('554');
+  await expect(page.locator('#net-adv-sdk')).toHaveCount(0);
+  await expect(page.getByTestId('net-security-card')).toContainText('ONVIF Security');
+  await expect(page.getByTestId('net-ezviz-cloud-card')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // 6. PTZ: Fixed-lens ONVIF 501 renders calm degraded banner; imou-extras NEVER called.
+  await page.getByTestId('detail-tab-ptz').click();
+  await expect(page.getByTestId('ptz-degraded-notice')).toBeVisible();
+  expect(imouExtrasCalled).toBe(false);
+  await assertNoHorizontalOverflow(page);
+
+  // 7. AI: 501 degraded banner (no red error).
+  await page.getByTestId('detail-tab-ai').click();
+  await expect(page.getByTestId('ai-degraded-notice')).toBeVisible();
+  await expect(page.locator('#ce-ai-msg.err')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  // 8. Maint: Storage 501 degraded banner + Users 403 authority notice + Telemetry + Time/NTP; no Config Backup card on ONVIF.
+  await page.getByTestId('detail-tab-maint').click();
+  await expect(page.getByTestId('storage-unsupported-notice')).toBeVisible();
+  await expect(page.getByTestId('users-authority-notice')).toBeVisible();
+  await expect(page.getByTestId('smartpss-telemetry')).toContainText('HS-IPC-400');
+  await expect(page.getByTestId('smartpss-config-backup')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
 });

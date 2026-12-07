@@ -3,10 +3,10 @@ id: mcp-server
 title: "Máy chủ MCP (Model Context Protocol)"
 section: admin
 order: 25
-keywords: [mcp, model context protocol, jsonrpc, ai, stdio, sse, api-key, trợ lý ảo, llm, tools, automation, smartpss, dahua, kbvision, imou, ezviz, hikvision, tvt, secuvision, nvms, xiongmai, xmeye, icsee, sofia, 34567, 34569, preset 255, smarttrack, seetong, topsee, 8091, H.265+, hdd smart, telemetry, smd, deterrence, nvr channels, audit logs, users sessions, kick session]
+keywords: [mcp, model context protocol, jsonrpc, ai, stdio, sse, api-key, trợ lý ảo, llm, tools, automation, smartpss, dahua, kbvision, imou, ezviz, hikvision, tvt, secuvision, nvms, xiongmai, xmeye, icsee, sofia, 34567, 34569, preset 256, preset 255, smarttrack, seetong, topsee, 8091, tiandy, raysharp, transkey, uniview, uniarch, lapi, tp-link, vigi, tapo, 20002, onvif, H.265+, hdd smart, telemetry, smd, deterrence, nvr channels, audit logs, users sessions, kick session]
 ui: ""
 covers: ["/mcp", "/mcp/", "/mcp/messages"]
-related: [dong-lenh, cau-hinh-yaml, shinobi-nvr, redbida, bao-tri-thiet-bi, tvt-nvms, xiongmai-dvrip]
+related: [dong-lenh, cau-hinh-yaml, shinobi-nvr, redbida, bao-tri-thiet-bi, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
@@ -17,8 +17,11 @@ sức khỏe phần cứng và vận hành hệ thống camera IP đa hãng (**D
 Imou** qua cổng DVRIP `37777`/`8888`, **Hikvision / EZVIZ** qua cổng
 `8000`/`8443` và HTTP `80`, **TVT Digital / Secuvision** qua cổng `80` song tầng
 NVMS-9000 XML + ONVIF 19.6, **Xiongmai / XMEye** tự đàm phán Sofia TCP `34567`
-& HTTP CGI `80`, **Seetong / Topsee** qua cổng TCP `8091`, **Tiandy** và
-**Raysharp**), điều khiển Shinobi NVR và quản lý cấu hình RedBida.
+& HTTP CGI `80`, **Seetong / Topsee** qua cổng TCP `8091`, **Tiandy**
+(`80`/`8081`), **Raysharp / Advantech / Lorex / Swann** (`80`), **Uniview /
+Uniarch** (LAPI `80`), **TP-Link VIGI / Tapo** (HTTPS `443` / ONVIF `2020`) và
+**ONVIF Đa Hãng** (`80` — Longse, HeroSpeed, Vantech, Questek, Hanwha, Axis,
+Bosch, OEM)), điều khiển Shinobi NVR và quản lý cấu hình RedBida.
 
 ## Giao thức & Phương thức kết nối
 
@@ -60,10 +63,11 @@ NVMS-9000 XML + ONVIF 19.6, **Xiongmai / XMEye** tự đàm phán Sofia TCP `345
   `kspcam_get_nvr_health` (tự động kèm cảnh báo nhiệt độ/lỗi ổ cứng S.M.A.R.T.
   khi đầu ghi hỗ trợ), `kspcam_get_recordings`, `kspcam_get_snapshot`.
 
-### 30 Công cụ Cấu hình Chung iVMS / SmartPSS (Hikvision/EZVIZ, Dahua/KBVision/Imou, TVT, Xiongmai & Seetong)
+### 30 Công cụ Cấu hình Chung iVMS / SmartPSS (Đầy đủ 10 Hệ sinh thái Hãng)
 
-Toàn bộ **30 công cụ cấu hình thiết bị nâng cao** dưới đây nay hỗ trợ đồng bộ
-trên cả **5 hệ sinh thái hãng**:
+Toàn bộ **30 công cụ cấu hình thiết bị nâng cao** dưới đây hỗ trợ đồng bộ trên
+cả **10 hệ sinh thái hãng** (các mục model không có hoặc tài khoản thiếu quyền
+trả lỗi không hỗ trợ / giới hạn quyền rõ ràng):
 - **Hikvision / EZVIZ (`:8000`/`:8443`)**: đầy đủ 30 công cụ, `maxPreset = 32`.
 - **Dahua / KBVision / Imou (`:37777`/`:8888`)**: đầy đủ 30 công cụ qua DVRIP
   (không cần mở cổng `80`), `maxPreset = 300`.
@@ -82,6 +86,27 @@ trên cả **5 hệ sinh thái hãng**:
   MTU, Ngày giờ/NTP/Múi giờ `720+offset`, Khả năng thiết bị `H.265+`, kèm Chỉnh
   màu, PTZ, Quét LAN UDP `3001`, Chụp ảnh RTSP và `kspcam_get_storage` trả `[]`
   sạch trên máy `NO_LOCAL_STOARGE`).
+- **Tiandy (`vendor: "tiandy"`, cổng `80` / `8081`)**: `maxPreset = 256`, tự
+  nhận xác thực Digest hoặc SessionCheck/Logon (cổng kho cũ `554` vẫn tự nhận),
+  hỗ trợ HDD/S.M.A.R.T., kênh NVR (`InputProxy`/PoE) và khôi phục an toàn giữ
+  mạng.
+- **Raysharp / Advantech / Lorex / Swann (`vendor: "raysharp"`, cổng `80`)**:
+  `maxPreset = 255`, mã hóa mật khẩu `TransKey`, che vùng riêng tư, SMD
+  người/xe, răn đe, `AutoHumanTrace`, kênh NVR; mục `404` trên IPC nhỏ trả
+  không hỗ trợ an toàn.
+- **Uniview / Uniarch (`vendor: "uniview"`, LAPI cổng `80`)**:
+  `maxPreset = 255`, tự nhận IPC kênh `0` / NVR kênh `1..N`, UMD, Tri-Guard,
+  `Auto-Tracking`, Wi-Fi, HDD S.M.A.R.T., kênh NVR và khôi phục an toàn giữ
+  mạng.
+- **TP-Link VIGI / Tapo (`vendor: "tplink"`, HTTPS `443` / ONVIF `2020`)**:
+  `maxPreset = 255`, `kspcam_scan_lan` `method: "tplink"` (UDP `20002`), Tapo
+  **Chế độ riêng tư (`lens_mask`)** & **Tự động bám theo (`target_track`)**,
+  Wi-Fi, thẻ nhớ microSD / HDD VIGI NVR; dừng ngay khi bị khóa tài khoản
+  (`-40404`).
+- **ONVIF Đa Hãng (`vendor: "onvif"`, cổng `80`)**: `maxPreset = 255`, tự đồng
+  bộ đồng hồ trước khi đăng nhập, hỗ trợ Profile S/T/G (mã hóa, Imaging, OSD,
+  che vùng Media2, PTZ, mạng, ngày giờ, tài khoản, xem lại Profile G, danh sách
+  kênh NVR chỉ xem); trả không hỗ trợ (`501`) / thiếu quyền (`403`) trung thực.
 
 - **Lưu trữ & Lịch ghi hình (5)**: `kspcam_get_storage`, `kspcam_format_storage`,
   `kspcam_set_storage_property`, `kspcam_get_record_schedule`,
@@ -103,14 +128,17 @@ trên cả **5 hệ sinh thái hãng**:
 - **Ngày giờ/DST, Bảo mật, Khả năng & PTZ (7)**: `kspcam_get_device_time`,
   `kspcam_set_device_time`, `kspcam_get_security`, `kspcam_set_security`,
   `kspcam_get_capabilities`, `kspcam_ptz_move`, `kspcam_ptz_preset` (`1–300`
-  trên Dahua/KBVision/Imou, **`1–255`** trên **TVT Digital** và **Xiongmai /
-  XMEye**, `1–32` trên Hikvision/EZVIZ).
+  trên Dahua/KBVision/Imou, **`1–256`** trên **Tiandy**, **`1–255`** trên TVT,
+  Xiongmai, Seetong, Raysharp, Uniview, TP-Link và ONVIF Đa Hãng, `1–32` trên
+  Hikvision/EZVIZ).
 
-### 14 Công cụ Mở rộng NVR / SmartPSS (Dahua / KBVision / Imou, TVT Digital & Xiongmai / XMEye)
+### 14 Công cụ Mở rộng NVR / SmartPSS (Đa hãng)
 
-Cả 14 công cụ siêu quyền NVR dưới đây nay cũng hỗ trợ cho **TVT Digital
-(`vendor: "tvt"`)** và **Xiongmai / XMEye (`vendor: "xiongmai"`)** bên cạnh
-**Dahua / KBVision / Imou**:
+Bộ 14 công cụ siêu quyền NVR dưới đây hỗ trợ trên **Dahua / KBVision / Imou**,
+**TVT Digital**, **Xiongmai / XMEye**, đồng thời mở rộng cho **Tiandy**,
+**Raysharp**, **Uniview / Uniarch**, **TP-Link VIGI / Tapo** và **ONVIF Đa
+Hãng** theo đúng phần cứng thiết bị hỗ trợ (mục không có trả `ErrUnsupported`,
+thiếu quyền trả `ErrAuthorityDenied`):
 
 | Công cụ MCP | Tham số chính | Chức năng & Phạm vi hãng |
 |---|---|---|
@@ -167,3 +195,8 @@ Cả 14 công cụ siêu quyền NVR dưới đây nay cũng hỗ trợ cho **TV
 - Luôn ưu tiên dùng các công cụ đọc (`kspcam_get_*`) để kiểm tra trạng thái thực
   tế trước khi gọi các công cụ thay đổi cấu hình (`kspcam_set_*`,
   `kspcam_manage_nvr_channel`, `kspcam_kick_session`).
+- Với 5 hãng mới ([Tiandy](#help/tiandy), [Raysharp](#help/raysharp),
+  [Uniview](#help/uniview), [TP-Link VIGI / Tapo](#help/tplink-vigi-tapo)
+  và [ONVIF Đa Hãng](#help/onvif-da-hang)), công cụ luôn trả về thông báo
+  không hỗ trợ hoặc giới hạn quyền rõ ràng cho những tính năng model không có,
+  và dừng thử ngay khi thiết bị báo khóa tài khoản tạm thời.

@@ -10,6 +10,7 @@ import { store } from '../core/store.js';
 import { escapeHtml } from '../core/dom.js';
 import { showToast } from '../components/toast.js';
 import { createLivePreview, supportsLive } from '../components/live-preview.js';
+import { VENDOR_IDS, isKnownVendor, normVendor } from '../core/vendors.js';
 import * as osd from './detail/osd.js';
 import * as picture from './detail/picture.js';
 import * as media from './detail/media.js';
@@ -137,28 +138,36 @@ function toggleFullscreen() {
 
 // applyCapabilities disables tabs the vendor can't serve — and says why.
 function applyCapabilities(cam) {
-  const isDahua = cam.vendor === 'dahua';
-  const isFull = isDahua || cam.vendor === 'raysharp';
-  const isHik = cam.vendor === 'hikvision';
-  const isSeetong = cam.vendor === 'seetong';
-  const isTVT = cam.vendor === 'tvt';
-  const isXiongmai = cam.vendor === 'xiongmai';
-  const supportsPicture = isFull || isHik || isSeetong || isTVT || isXiongmai;
-  const supportsPTZ = isFull || isXiongmai || isHik || isSeetong || isTVT;
-  const supportsAudio = isFull || isHik || isSeetong || isTVT || isXiongmai;
-  const supportsAI = cam.vendor === 'raysharp' || isHik || isDahua || isSeetong || isTVT || isXiongmai;
-  const supportsMaint = isFull || isXiongmai || isHik || isSeetong || isTVT;
-  const picAudioOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ, Raysharp, TVT/Secuvision, Xiongmai/XMEye và Seetong/Topsee hỗ trợ — camera này là ${cam.vendor}.`;
-  const ptzMaintOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ (cổng 8000), Raysharp, TVT/Secuvision, Xiongmai/XMEye và Seetong/Topsee hỗ trợ — camera này là ${cam.vendor}.`;
-  const aiOnly = `Chỉ Dahua/KBVision/Imou, Hikvision/EZVIZ (Chuyển động & Cảnh báo), TVT/Secuvision, Xiongmai/XMEye (Chuyển động & SMD), Seetong/Topsee (Chuyển động) và Raysharp AI hỗ trợ — camera này là ${cam.vendor}.`;
+  const v = normVendor(cam.vendor);
+  const isDahua = v === 'dahua';
+  const isRaysharp = v === 'raysharp';
+  const isFull = isDahua || isRaysharp;
+  const isHik = v === 'hikvision';
+  const isSeetong = v === 'seetong';
+  const isTVT = v === 'tvt';
+  const isXiongmai = v === 'xiongmai';
+  const isTiandy = v === 'tiandy';
+  const isUniview = v === 'uniview';
+  const isTPLink = v === 'tplink';
+  const isONVIF = v === 'onvif';
+  const known = isKnownVendor(v);
+  const supportsPicture = known;
+  const supportsPTZ = known;
+  const supportsAudio = known;
+  const supportsAI = known;
+  const supportsMaint = known;
+  const vendorListLabel = 'Dahua/KBVision/Imou, Hikvision/EZVIZ, Tiandy, Raysharp, TVT/Secuvision, Xiongmai/XMEye, Seetong/Topsee, Uniview/Uniarch, TP-Link VIGI/Tapo và ONVIF đa hãng';
+  const picAudioOnly = `Chỉ ${vendorListLabel} hỗ trợ — camera này là ${cam.vendor}.`;
+  const ptzMaintOnly = `Chỉ ${vendorListLabel} hỗ trợ — camera này là ${cam.vendor}.`;
+  const aiOnly = `Chỉ ${vendorListLabel} hỗ trợ — camera này là ${cam.vendor}.`;
   const caps = {
     picture: [supportsPicture, picAudioOnly],
     ptz: [supportsPTZ, ptzMaintOnly],
     audio: [supportsAudio, picAudioOnly],
     ai: [supportsAI, aiOnly],
     maint: [supportsMaint, ptzMaintOnly],
-    video: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt', 'seetong'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mã hoá cho ${cam.vendor}.`],
-    network: [['dahua', 'hikvision', 'tiandy', 'raysharp', 'xiongmai', 'tvt', 'seetong'].includes(cam.vendor), `Chưa hỗ trợ đọc/ghi cấu hình mạng cho ${cam.vendor}.`],
+    video: [VENDOR_IDS.includes(v), `Chưa hỗ trợ đọc/ghi cấu hình mã hoá cho ${cam.vendor}.`],
+    network: [VENDOR_IDS.includes(v), `Chưa hỗ trợ đọc/ghi cấu hình mạng cho ${cam.vendor}.`],
   };
   Object.entries(caps).forEach(([tab, [ok, why]]) => {
     const btn = $('ce-tab-btn-' + tab);
@@ -170,8 +179,9 @@ function applyCapabilities(cam) {
   const aiBtn = $('ce-tab-btn-ai');
   if (aiBtn) {
     if (isHik) aiBtn.textContent = '🔔 Chuyển động & Cảnh báo';
-    else if (isDahua || isTVT || isXiongmai) aiBtn.textContent = '🔔 Chuyển động & SMD';
+    else if (isDahua || isTVT || isXiongmai || isTiandy || isUniview || isTPLink) aiBtn.textContent = '🔔 Chuyển động & SMD';
     else if (isSeetong) aiBtn.textContent = '🔔 Chuyển động';
+    else if (isONVIF) aiBtn.textContent = '🔔 Sự kiện & ONVIF';
     else aiBtn.textContent = '🧠 AI & Sự kiện';
   }
   const start = $('cd-live-start');
@@ -195,7 +205,7 @@ async function populateChannels(cam) {
     const res = await api.get('api/nvr/channels', { id: cam.id, timeoutSeconds: store.timeoutSec() });
     chans = (res && Array.isArray(res.channels)) ? res.channels : [];
   } catch (_) { /* try live NVR fallback below if applicable */ }
-  if (!chans.length && cam.isNvr && (cam.vendor === 'tvt' || cam.vendor === 'xiongmai')) {
+  if (!chans.length && cam.isNvr && ['tvt', 'xiongmai', 'tiandy', 'raysharp', 'uniview', 'tplink', 'onvif'].includes(normVendor(cam.vendor))) {
     try {
       const liveRes = await api.get('api/nvr/channels/live', { id: cam.id, timeoutSeconds: store.timeoutSec() });
       chans = (liveRes && Array.isArray(liveRes.channels)) ? liveRes.channels : [];

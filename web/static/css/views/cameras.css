@@ -191,3 +191,59 @@
   color: #fb923c;
   border-color: rgba(251, 146, 60, 0.45);
 }
+
+/* Wave 1 pure-Go vendors: grid-card badges sit on a dark glass overlay in both
+   themes, so bright foregrounds keep >= 4.5:1 contrast. */
+.cam-card-vendor-badge.vendor-tiandy {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.45);
+}
+.cam-card-vendor-badge.vendor-uniview {
+  color: #a5b4fc;
+  border-color: rgba(165, 180, 252, 0.5);
+}
+.cam-card-vendor-badge.vendor-tplink {
+  color: #5eead4;
+  border-color: rgba(94, 234, 212, 0.45);
+}
+.cam-card-vendor-badge.vendor-onvif {
+  color: #bef264;
+  border-color: rgba(190, 242, 100, 0.45);
+}
+.cam-card-vendor-badge.vendor-unknown {
+  color: #e2e8f0;
+  border-color: rgba(226, 232, 240, 0.35);
+}
+
+/* Vendor chips in the camera table / mobile meta line (theme-aware). */
+.vendor-chip {
+  --vc: #94a3b8;
+  --vc-strong: #475569;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--vc);
+  background: color-mix(in srgb, var(--vc) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--vc) 45%, transparent);
+}
+:root[data-theme="light"] .vendor-chip {
+  color: var(--vc-strong);
+  background: color-mix(in srgb, var(--vc-strong) 10%, transparent);
+  border-color: color-mix(in srgb, var(--vc-strong) 40%, transparent);
+}
+.vendor-chip.vendor-dahua { --vc: #38bdf8; --vc-strong: #0369a1; }
+.vendor-chip.vendor-hikvision { --vc: #f87171; --vc-strong: #b91c1c; }
+.vendor-chip.vendor-tiandy { --vc: #34d399; --vc-strong: #047857; }
+.vendor-chip.vendor-raysharp { --vc: #c084fc; --vc-strong: #7e22ce; }
+.vendor-chip.vendor-xiongmai { --vc: #22d3ee; --vc-strong: #0e7490; }
+.vendor-chip.vendor-tvt { --vc: #f59e0b; --vc-strong: #b45309; }
+.vendor-chip.vendor-seetong { --vc: #fb923c; --vc-strong: #c2410c; }
+.vendor-chip.vendor-uniview { --vc: #a5b4fc; --vc-strong: #4338ca; }
+.vendor-chip.vendor-tplink { --vc: #5eead4; --vc-strong: #0f766e; }
+.vendor-chip.vendor-onvif { --vc: #bef264; --vc-strong: #4d7c0f; }

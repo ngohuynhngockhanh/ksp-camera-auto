@@ -1,28 +1,33 @@
 ---
 id: wifi
-title: "Cấu hình Wi-Fi (Dahua/KBVision, Hikvision/EZVIZ & Xiongmai/XMEye)"
+title: "Cấu hình Wi-Fi (Dahua, Hikvision/EZVIZ, Xiongmai, Uniview & TP-Link)"
 section: dahua
 order: 30
-keywords: [wifi, wi-fi, wf, sóng, mạng không dây, SSID, tên wifi, mật khẩu wifi, pass wifi, quét wifi, dò wifi, kết nối wifi, camera không dây, hikvision, ezviz, xiongmai, xmeye, icsee, NetWork.Wifi]
+keywords: [wifi, wi-fi, wf, sóng, mạng không dây, SSID, tên wifi, mật khẩu wifi, pass wifi, quét wifi, dò wifi, kết nối wifi, camera không dây, hikvision, ezviz, xiongmai, xmeye, icsee, NetWork.Wifi, uniview, uniarch, lapi, tp-link, tplink, vigi, tapo, 443]
 ui: "#cameras"
 covers: ["/api/wifi", "/api/wifi-scan"]
-related: [mang-ip-tinh, kho-camera, loi-thuong-gap]
+related: [mang-ip-tinh, kho-camera, loi-thuong-gap, uniview, tplink-vigi-tapo]
 ---
 ## Mục đích
 
 Đọc và đổi cấu hình **Wi-Fi** cho camera có ăng-ten không dây (**Dahua/KBVision**,
-**Hikvision/EZVIZ** qua cổng `8000`/`8443` và **Xiongmai / XMEye / iCSee** qua
-cổng `34567`/`80`): xem **trạng thái kết nối**, **SSID** hiện tại, **quét** các
-mạng Wi-Fi xung quanh kèm cường độ sóng (khi thiết bị hỗ trợ), rồi đặt **SSID +
-mật khẩu** mới cho camera.
+**Hikvision/EZVIZ** qua cổng `8000`/`8443`, **Xiongmai / XMEye / iCSee** qua
+cổng `34567`/`80`, **Uniview / Uniarch** qua LAPI cổng `80` và **TP-Link Tapo /
+VIGI Wi-Fi** qua HTTPS cổng `443`): xem **trạng thái kết nối**, **SSID** hiện
+tại, **quét** các mạng Wi-Fi xung quanh kèm cường độ sóng (khi thiết bị hỗ trợ),
+rồi đặt **SSID + mật khẩu** mới cho camera.
 
 > **Lưu ý:** tính năng Wi-Fi hỗ trợ **Dahua/KBVision** (DVRIP),
 > **Hikvision/EZVIZ** (giao thức cổng `8000`/`8443`, ví dụ EZVIZ H6c/C6N —
-> không cần mở HTTP cổng `80`) và **Xiongmai / XMEye / iCSee** (bảng
-> `NetWork.Wifi`, bảo mật ghi-một-chiều không đọc ngược mật khẩu). Đầu ghi NVR
-> có dây (**TVT**, **Xiongmai NVR**, Dahua NVR), camera Hikvision chỉ kết nối
-> HTTP cổng `80` hoặc camera có dây (không có Wi-Fi) sẽ tự ẩn khung sửa Wi-Fi
-> và vẫn giữ phần đổi IP tĩnh bình thường.
+> không cần mở HTTP cổng `80`), **Xiongmai / XMEye / iCSee** (bảng
+> `NetWork.Wifi`), **Uniview / Uniarch** (LAPI cổng `80`, kèm quét danh sách
+> sóng Wi-Fi trên model có Wi-Fi) và **TP-Link Tapo / VIGI** (HTTPS cổng `443`,
+> hỗ trợ quét và tắt Wi-Fi khi đã cắm LAN; nếu đang dùng dự phòng ONVIF `:2020`
+> thì không chỉnh được Wi-Fi). Mật khẩu Wi-Fi luôn là trường ghi-một-chiều,
+> không đọc ngược ra giao diện. Đầu ghi NVR có dây (**TVT**, **Xiongmai NVR**,
+> **Dahua NVR**, **Tiandy**, **Raysharp**, **VIGI NVR**), camera không có
+> Wi-Fi hoặc **ONVIF Đa Hãng** sẽ tự ẩn khung sửa Wi-Fi và vẫn giữ phần đổi IP
+> tĩnh bình thường.
 
 ## Cách dùng
 
@@ -36,9 +41,9 @@ mật khẩu** mới cho camera.
 5. Tick ô xác nhận **"Tôi hiểu đổi Wi-Fi sai có thể khiến camera mất kết nối."**
    — chỉ khi tick thì nút lưu mới bật.
 6. Bấm **Lưu Wi-Fi** và xác nhận ở hộp thoại hiện lên.
-7. Tùy chọn (chỉ dùng trên **Hikvision/EZVIZ đã cắm dây mạng LAN**): bấm
-   **Tắt Wi-Fi** và xác nhận để tắt hoàn toàn bộ thu phát Wi-Fi khi không sử
-   dụng.
+7. Tùy chọn (trên **Hikvision/EZVIZ** và **TP-Link Tapo** khi đã cắm dây mạng
+   LAN): bấm **Tắt Wi-Fi** và xác nhận để tắt hoàn toàn bộ thu phát Wi-Fi khi
+   không sử dụng.
 
 ## Lưu ý
 

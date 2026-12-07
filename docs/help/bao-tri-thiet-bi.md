@@ -3,10 +3,10 @@ id: bao-tri-thiet-bi
 title: "Thiết bị, Ổ cứng S.M.A.R.T., Lịch ghi hình, Nhật ký & Bảo trì"
 section: cameras
 order: 40
-keywords: [thiết bị, bảo trì, khởi động lại, reboot, thẻ nhớ, ổ cứng, lưu trữ, NO_LOCAL_STOARGE, không có thẻ nhớ, format, tự khởi động, maintain, auto-maintenance, lịch ghi hình, ghi 24/7, ghi liên tục, ghi sự kiện, ghi đè, recycle, quota, chỉ đọc, dự phòng, redundant, RAID, DiskMode, DirverType, workstate, đang ghi, múi giờ, 720+offset, 1140, timeMin, DST, NTP, bảo mật, telnet, ssh, onvif, cgi, access filter, khóa đăng nhập, mã hóa luồng, khả năng thiết bị, capabilities, H.265+, SMART, smartSupported, nhiệt độ ổ cứng, quá nhiệt, bad sector, tài nguyên, CPU, RAM, uptime, nhật ký, audit log, OPLogQuery, tài khoản, phiên đăng nhập, online session, kick session, ngắt phiên, authorityLimited, onvif-only, 403, sao lưu, backup, websocket backup, khôi phục an toàn, restore, OPDefaultConfig, RESTORE_EXCEPT_NETWORK, dahua, kbvision, imou, ezviz, hikvision, tvt, secuvision, nvms, xiongmai, xmeye, icsee, 34567, seetong, topsee, 8091]
+keywords: [thiết bị, bảo trì, khởi động lại, reboot, thẻ nhớ, ổ cứng, lưu trữ, NO_LOCAL_STOARGE, không có thẻ nhớ, format, tự khởi động, maintain, auto-maintenance, lịch ghi hình, ghi 24/7, ghi liên tục, ghi sự kiện, ghi đè, recycle, quota, chỉ đọc, dự phòng, redundant, RAID, DiskMode, DirverType, workstate, đang ghi, múi giờ, 720+offset, 1140, timeMin, DST, NTP, bảo mật, telnet, ssh, onvif, cgi, access filter, khóa đăng nhập, mã hóa luồng, khả năng thiết bị, capabilities, H.265+, SMART, smartSupported, nhiệt độ ổ cứng, quá nhiệt, bad sector, tài nguyên, CPU, RAM, uptime, nhật ký, audit log, OPLogQuery, tài khoản, phiên đăng nhập, online session, kick session, ngắt phiên, authorityLimited, onvif-only, 403, 501, sao lưu, backup, websocket backup, khôi phục an toàn, restore, OPDefaultConfig, RESTORE_EXCEPT_NETWORK, dahua, kbvision, imou, ezviz, hikvision, tvt, secuvision, nvms, xiongmai, xmeye, icsee, 34567, seetong, topsee, 8091, tiandy, raysharp, transkey, uniview, uniarch, tp-link, vigi, tapo, microsd]
 ui: "#cameras"
 covers: ["/api/reboot", "/api/storage", "/api/storage/property", "/api/storage/mode", "/api/storage/smart", "/api/record-schedule", "/api/autoreboot", "/api/device-time", "/api/security", "/api/capabilities", "/api/system/telemetry", "/api/device-logs", "/api/users-sessions", "/api/users-sessions/kick", "/api/users-sessions/user", "/api/config/backup", "/api/config/restore-safe", "/api/nvr/health", "/api/nvr/health/check", "/api/nvr/watchdog"]
-related: [kho-camera, mang-ip-tinh, wifi, xem-lai, am-thanh-chuyen-dong, nvr-bridge, tvt-nvms, xiongmai-dvrip]
+related: [kho-camera, mang-ip-tinh, wifi, xem-lai, am-thanh-chuyen-dong, nvr-bridge, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
@@ -20,8 +20,10 @@ của trang chi tiết camera và đầu ghi. Hỗ trợ đầy đủ **Dahua / 
 (cổng DVRIP `37777`/`8888`, không cần mở HTTP cổng `80`), **Hikvision / EZVIZ**
 (cổng `8000`/`8443`), **TVT / Secuvision** (cổng `80`, song tầng NVMS-9000 XML +
 ONVIF 19.6), **Xiongmai / XMEye** (cổng `34567`/`80`, tự đàm phán Sofia TCP &
-HTTP CGI), và **Seetong / Topsee** (cổng TCP `8091` cho Khởi động lại, Tự khởi
-động lại, Ngày giờ/NTP/Múi giờ, Lưu trữ và Khả năng thiết bị).
+HTTP CGI), **Seetong / Topsee** (cổng TCP `8091`), **Tiandy** (`80`/`8081`),
+**Raysharp / Advantech** (`80`), **Uniview / Uniarch** (LAPI `80`), **TP-Link
+VIGI / Tapo** (HTTPS `443` / ONVIF `2020`) và **ONVIF Đa Hãng** (`80` — khởi
+động lại, ngày giờ/NTP, tài khoản, thông số khả năng).
 
 ## Cách dùng
 
@@ -36,7 +38,10 @@ HTTP CGI), và **Seetong / Topsee** (cổng TCP `8091` cho Khởi động lại,
      đọc (ReadOnly)** và **Dự phòng (Redundant)** trên **Dahua/KBVision**,
      **Hikvision/EZVIZ**, **TVT / Secuvision** (hỗ trợ **RAID / DiskMode** khi
      đăng nhập tài khoản Web Admin) và **Xiongmai / XMEye** (đọc chuẩn trường
-     `DirverType`, hỗ trợ thêm chế độ **Ảnh chụp / Snapshot**).
+     `DirverType`, hỗ trợ thêm chế độ **Ảnh chụp / Snapshot**), cùng **Tiandy**
+     (ổ cứng/thẻ nhớ), **Raysharp** (định dạng ổ đĩa được bảo vệ bằng mã hóa
+     **TransKey**), **Uniview / Uniarch** (lưu trữ LAPI) và **TP-Link** (**thẻ
+     nhớ microSD** trên Tapo, **ổ cứng HDD** trên đầu ghi VIGI).
    - Bấm **Format thẻ nhớ / ổ cứng** (yêu cầu xác nhận) để định dạng thẻ/ổ mới
      hoặc xử lý lỗi lưu trữ.
 3. **Lịch ghi hình & Trạng thái ghi trực tiếp**:
@@ -79,10 +84,10 @@ HTTP CGI), và **Seetong / Topsee** (cổng TCP `8091` cho Khởi động lại,
      (`H.264 / H.265 / H.265+` SmartCodec), âm thanh, giới hạn PTZ Preset và
      các tính năng AI/lưu trữ thực tế thiết bị hỗ trợ.
 
-### Giám sát Sức khỏe Ổ cứng S.M.A.R.T. & Tài nguyên Hệ thống (Dahua, TVT & Xiongmai)
+### Giám sát Sức khỏe Ổ cứng S.M.A.R.T. & Tài nguyên Hệ thống
 
 1. Cuộn tới thẻ **Sức khỏe Ổ cứng & Thẻ nhớ (HDD S.M.A.R.T.)** trong tab **Bảo trì**:
-   - **Dahua / KBVision / Imou & TVT / Secuvision (tài khoản Web Admin)**:
+   - **Dahua / KBVision / Imou, TVT / Secuvision (Web Admin), Tiandy & Uniview / Uniarch**:
      - Xem tên ổ đĩa (`/dev/sda`, `SATA-1` hoặc khe thẻ nhớ), mã model, số
        serial, dung lượng, số giờ chạy (**Power-On Hours**), số sector lỗi
        (**Reallocated / Pending / Uncorrectable**) và lỗi cáp SATA (**CRC Errors**).
@@ -143,7 +148,7 @@ HTTP CGI), và **Seetong / Topsee** (cổng TCP `8091` cho Khởi động lại,
    - Mở khung **Khả năng thiết bị** để xem đúng chuẩn nén video/âm thanh, độ
      phân giải tối đa, hỗ trợ WDR, SMD, Răn đe chủ động, PTZ Preset và số kênh.
 
-### Sao lưu & Khôi phục An toàn (Dahua, TVT & Xiongmai)
+### Sao lưu & Khôi phục An toàn (Dahua, TVT, Xiongmai, Tiandy, Raysharp & Uniview)
 
 1. Cuộn tới thẻ **Sao lưu & Khôi phục An toàn** trong tab **Bảo trì**:
    - Bấm **Sao lưu cấu hình** để xuất gói cấu hình trên thiết bị và nhận biên
@@ -167,11 +172,15 @@ HTTP CGI), và **Seetong / Topsee** (cổng TCP `8091` cho Khởi động lại,
        (`exceptNetworkConfigSwitch = true`) để bảo toàn IP, gateway, DNS và cổng.
      - **Xiongmai / XMEye**: gọi lệnh **`OPDefaultConfig`** luôn khóa giữ
        nguyên cấu hình mạng (`NetCommon`, `NetServer`) và tài khoản (`Account`).
+     - **Tiandy, Raysharp & Uniview**: đều hỗ trợ **khôi phục an toàn giữ nguyên
+       mạng** (IP, cổng, tài khoản được bảo toàn để không mất kết nối từ xa; trên
+       Raysharp thao tác sao lưu/khôi phục dùng xác thực mã hóa **TransKey**).
 
-> **Lưu ý:** đối với đầu ghi NVR/XVR **Dahua/KBVision**, **TVT / Secuvision** và
-> **Xiongmai / XMEye**, tab **Bảo trì** còn hiển thị thẻ **Kênh NVR Trực tiếp
-> & Quản lý** (quét camera LAN từ đầu ghi, thêm / sửa / xóa kênh). Xem hướng dẫn
-> chi tiết tại [Cầu nối & Quản lý Kênh NVR](#help/nvr-bridge).
+> **Lưu ý:** đối với đầu ghi NVR/XVR **Dahua/KBVision**, **TVT / Secuvision**,
+> **Xiongmai / XMEye**, **Tiandy**, **Raysharp**, **Uniview / Uniarch**,
+> **TP-Link VIGI** và **ONVIF Đa Hãng** (chỉ xem), tab **Bảo trì** còn hiển thị
+> thẻ **Kênh NVR Trực tiếp & Quản lý**. Xem hướng dẫn chi tiết tại
+> [Cầu nối & Quản lý Kênh NVR](#help/nvr-bridge).
 
 ## Lưu ý
 
@@ -193,7 +202,11 @@ HTTP CGI), và **Seetong / Topsee** (cổng TCP `8091` cho Khởi động lại,
   cố ý không được mở cho Seetong để bảo vệ an toàn thiết bị.
 - **Khôi phục an toàn (`RESTORE_EXCEPT_NETWORK`)** luôn bảo toàn cấu hình mạng
   (IP, gateway, DNS, cổng dịch vụ) và tránh ngắt kết nối điều khiển từ xa trên
-  cả Dahua, TVT và Xiongmai.
+  Dahua, TVT, Xiongmai, Tiandy, Raysharp và Uniview.
+- **Camera IP nhỏ Raysharp, TP-Link (qua dự phòng ONVIF `:2020`) & ONVIF Đa
+  Hãng**: những thẻ không có trên phần cứng/giao thức (như HDD S.M.A.R.T., nhật
+  ký, sao lưu) sẽ hiện thông báo **"Thiết bị không hỗ trợ"** (`501`) hoặc
+  **"không đủ quyền"** (`403`) nhẹ nhàng thay vì gây lỗi trang.
 - **Mặc định xuất xưởng của EZVIZ là ghi theo sự kiện**: nếu bạn cần xem lại
   liên tục 24/7 trên thẻ nhớ, hãy chọn **Ghi 24/7 Liên tục** và bật **Ghi đè tự
   động khi đầy**.

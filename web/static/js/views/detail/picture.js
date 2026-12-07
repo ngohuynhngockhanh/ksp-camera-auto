@@ -10,6 +10,7 @@ import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
 import { escapeHtml, setBusy } from '../../core/dom.js';
 import { showToast } from '../../components/toast.js';
+import { isSuiteVendor, isAuthorityErr, isDegradedErr } from '../../core/vendors.js';
 
 const $ = id => document.getElementById(id);
 
@@ -196,32 +197,43 @@ function isXiongmai() {
   return (ctx?.cam?.()?.vendor || '').toLowerCase() === 'xiongmai';
 }
 
+function usesDegradedPictureNotice() {
+  const v = (ctx?.cam?.()?.vendor || '').toLowerCase();
+  return v === 'tvt' || v === 'xiongmai' || isSuiteVendor(v);
+}
+
 function isAuthorityDeniedErr(err) {
+  if (isAuthorityErr(err)) return true;
   const m = String(err?.message || err || '').toLowerCase();
-  return (
-    m.includes('lacks required privileges') ||
-    m.includes('authority') ||
-    m.includes('forbidden') ||
-    m.includes('403') ||
-    m.includes('ret=107') ||
-    m.includes('không đủ quyền')
-  );
+  return m.includes('ret=107');
 }
 
 function isUnsupportedPictureErr(err) {
+  if (Number(err?.status || 0) === 501) return true;
   const m = String(err?.message || err || '').toLowerCase();
   return (
     m.includes('unsupported capability') ||
     m.includes('not implemented') ||
     m.includes('501') ||
     m.includes('ret=607') ||
-    m.includes('does not exist')
+    m.includes('does not exist') ||
+    m.includes('không hỗ trợ')
   );
 }
 
 function isHikvisionPicture(color = {}, options = {}) {
   const vendor = (ctx?.cam?.()?.vendor || '').toLowerCase();
-  if (vendor === 'hikvision' || vendor === 'ezviz' || vendor === 'seetong' || vendor === 'tvt' || vendor === 'xiongmai') return true;
+  if (
+    vendor === 'hikvision' ||
+    vendor === 'ezviz' ||
+    vendor === 'seetong' ||
+    vendor === 'tvt' ||
+    vendor === 'xiongmai' ||
+    vendor === 'tiandy' ||
+    vendor === 'uniview' ||
+    vendor === 'tplink' ||
+    vendor === 'onvif'
+  ) return true;
   if (vendor === 'dahua' || vendor === 'raysharp') return false;
   return (
     'WDREnable' in options ||
@@ -821,12 +833,12 @@ export async function load(tile) {
   } catch (e) {
     if (!ctx || ctx.tile !== tile) return;
     body.innerHTML = '';
-    if ((isTVT() || isXiongmai()) && isAuthorityDeniedErr(e)) {
+    if (usesDegradedPictureNotice() && isAuthorityDeniedErr(e)) {
       liteBody.innerHTML = `<div class="ivms-warn-banner" data-testid="picture-authority-notice"><span aria-hidden="true">🔒</span><div><b>Chỉnh màu &amp; Hình ảnh:</b> Tài khoản hiện tại không đủ quyền quản trị cho mục này.</div></div>`;
       setMsg('');
       return;
     }
-    if ((isTVT() || isXiongmai()) && isUnsupportedPictureErr(e)) {
+    if (usesDegradedPictureNotice() && (isUnsupportedPictureErr(e) || isDegradedErr(e))) {
       liteBody.innerHTML = `<div class="ivms-warn-banner" data-testid="picture-unsupported-notice"><span aria-hidden="true">ℹ️</span><div><b>Chỉnh màu &amp; Hình ảnh:</b> Kênh này chưa có camera kết nối hoặc thiết bị không mở bảng chỉnh màu cho kênh đang chọn.</div></div>`;
       setMsg('');
       return;

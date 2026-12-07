@@ -8,6 +8,7 @@ import { buildApiUrl } from '../core/url.js';
 import { store } from '../core/store.js';
 import { escapeHtml, cssEscape, setBusy, showConfirm } from '../core/dom.js';
 import { showToast } from '../components/toast.js';
+import { vendorBadgeClass, vendorLabel } from '../core/vendors.js';
 import {
   setCameraModalBridge,
   initCameraModals,
@@ -81,7 +82,7 @@ export function sortedCameras() {
 }
 
 function cameraSerialHtml(c) {
-  if (!['dahua', 'hikvision', 'raysharp', 'xiongmai', 'tvt', 'seetong'].includes(c.vendor)) return '<span class="muted">–</span>';
+  if (!['dahua', 'hikvision', 'raysharp', 'xiongmai', 'tvt', 'seetong', 'tiandy', 'uniview', 'tplink', 'onvif'].includes(c.vendor)) return '<span class="muted">–</span>';
   if (!c.serialNumber) return '<span class="muted">chưa dò SN</span>';
   return `<div class="camera-serial">` +
     `<button type="button" class="cam-sn-btn mono" data-action="open-sn-qr" data-id="${escapeHtml(c.id)}" title="Phóng to mã QR">${escapeHtml(c.serialNumber)}</button>` +
@@ -283,11 +284,11 @@ export function renderCameras() {
         ${(c.noStorage && c.nvrId) ? `<span class="badge ok" title="Xem lại/tải lấy từ đầu ghi, kênh ${c.nvrChannel || '?'}">⛁ đầu ghi</span>` : ''}
         <button type="button" class="btn-icon" data-action="rename-inline" data-id="${escapeHtml(c.id)}" title="Sửa nhanh tên trong kho" aria-label="Sửa tên">${EDIT_ICON}</button>
         <button type="button" class="btn-icon cam-expand-toggle" data-action="toggle-expand" data-id="${escapeHtml(c.id)}" aria-expanded="${isExp ? 'true' : 'false'}" aria-label="Mở rộng chi tiết">${isExp ? '▴' : '▾'}</button>
-        <span class="mobile-meta-line"><span class="mono">${escapeHtml(c.host)}:${c.port}</span> · <span class="badge">${escapeHtml(c.vendor)}</span></span>
+        <span class="mobile-meta-line"><span class="mono">${escapeHtml(c.host)}:${c.port}</span> · <span class="badge vendor-chip ${vendorBadgeClass(c.vendor)}" data-testid="camera-vendor-chip" title="${escapeHtml(vendorLabel(c.vendor))}">${escapeHtml(c.vendor)}</span></span>
       </td>
       <td class="cam-sec-cell" data-label="Host">${escapeHtml(c.host)}</td>
       <td class="cam-sec-cell" data-label="Cổng">${c.port}</td>
-      <td class="cam-sec-cell" data-label="Hãng">${escapeHtml(c.vendor)}</td>
+      <td class="cam-sec-cell" data-label="Hãng"><span class="vendor-chip ${vendorBadgeClass(c.vendor)}" title="${escapeHtml(vendorLabel(c.vendor))}">${escapeHtml(c.vendor)}</span></td>
       <td class="cam-sec-cell" data-label="SN / QR">${cameraSerialHtml(c)}</td>
       <td class="cam-sec-cell" data-label="Tài khoản">${escapeHtml(c.username || '')}</td>
       <td class="cam-sec-cell" data-label="Mật khẩu"><span class="password-cell"><code data-password-for="${escapeHtml(c.id)}">••••••••</code><button type="button" class="btn-icon password-toggle" data-action="reveal-pass" data-id="${escapeHtml(c.id)}" aria-label="Hiện mật khẩu">Hiện</button></span></td>
@@ -331,7 +332,7 @@ export function renderCameras() {
           <img class="cam-card-thumb" data-snap-src="${snapUrl}" data-cam-host="${escapeHtml(c.host)}" alt="${escapeHtml(c.name || c.host)}">
           <div class="cam-card-badge-overlay">
             <label class="cam-card-check" title="Chọn camera"><input type="checkbox" class="cam-card-cb" value="${escapeHtml(c.id)}" ${isChecked ? 'checked' : ''}></label>
-            <span class="cam-card-vendor-badge vendor-${escapeHtml(c.vendor || 'dahua')}">${escapeHtml(c.vendor)}</span>
+            <span class="cam-card-vendor-badge ${vendorBadgeClass(c.vendor)}" data-testid="camera-card-vendor" title="${escapeHtml(vendorLabel(c.vendor))}">${escapeHtml(c.vendor)}</span>
           </div>
         </div>
         <div class="cam-card-body">

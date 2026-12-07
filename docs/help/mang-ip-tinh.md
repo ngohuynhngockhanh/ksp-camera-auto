@@ -3,10 +3,10 @@ id: mang-ip-tinh
 title: "Mạng IP tĩnh, Cổng dịch vụ, UPnP, Bảo mật & Đám mây P2P"
 section: dahua
 order: 20
-keywords: [mạng, IP tĩnh, đổi IP, IP, DHCP, gateway, cổng vào, DNS, subnet, subnet mask, địa chỉ IP, interface, đổi địa chỉ, cấu hình mạng, cổng RTSP, cổng HTTP, cổng HTTPS, cổng SDK, cổng DVRIP, NetPort, 37777, 8888, 8091, 34567, 6036, 1470, MTU, UPnP, NAT, ánh xạ cổng, đám mây EZVIZ, Hik-Connect, đám mây Dahua, DMSS, Easy4ip, Imou Cloud, TVT P2P, NAT1, NAT2, XMEye P2P, iCSee Cloud, Seetong P2P Cloud, tvt, secuvision, nvms, xiongmai, xmeye, icsee, NetCommon, NetIPFilter, BlackWhiteList, danh sách đen trắng, chính sách mật khẩu, wifi, seetong, topsee, P2P, tắt cloud, mạng nội bộ, ONVIF, CGI, SSH, Telnet, AccessFilter, hikvision, ezviz, dahua, kbvision, imou]
+keywords: [mạng, IP tĩnh, đổi IP, IP, DHCP, gateway, cổng vào, DNS, subnet, subnet mask, địa chỉ IP, interface, đổi địa chỉ, cấu hình mạng, cổng RTSP, cổng HTTP, cổng HTTPS, cổng SDK, cổng DVRIP, NetPort, 37777, 8888, 8091, 34567, 6036, 1470, MTU, UPnP, NAT, ánh xạ cổng, đám mây EZVIZ, Hik-Connect, đám mây Dahua, DMSS, Easy4ip, Imou Cloud, TVT P2P, NAT1, NAT2, XMEye P2P, iCSee Cloud, Seetong P2P Cloud, tvt, secuvision, nvms, xiongmai, xmeye, icsee, NetCommon, NetIPFilter, BlackWhiteList, danh sách đen trắng, chính sách mật khẩu, wifi, seetong, topsee, tiandy, raysharp, uniview, uniarch, ezcloud, tp-link, vigi, tapo, onvif, P2P, tắt cloud, mạng nội bộ, ONVIF, CGI, SSH, Telnet, AccessFilter, hikvision, ezviz, dahua, kbvision, imou]
 ui: "#cameras"
 covers: ["/api/network", "/api/network-advanced", "/api/ezviz-cloud", "/api/cloud-p2p", "/api/network/traffic/interfaces", "/api/network/traffic/snapshot", "/api/network/traffic/stream"]
-related: [kho-camera, wifi, bao-tri-thiet-bi, loi-thuong-gap, tvt-nvms, xiongmai-dvrip]
+related: [kho-camera, wifi, bao-tri-thiet-bi, loi-thuong-gap, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
@@ -20,8 +20,9 @@ mật khẩu), **Wi-Fi** (trên thiết bị không dây) và bật/tắt **Đá
 iCSee P2P Cloud` & `Seetong P2P Cloud`)** cho mô hình mạng nội bộ tách biệt
 (air-gapped LAN) trên **Dahua / KBVision / Imou** (cổng DVRIP `37777`/`8888`),
 **Hikvision / EZVIZ** (cổng `8000`/`8443`), **TVT / Secuvision** (cổng `80`),
-**Xiongmai / XMEye** (cổng `34567`/`80`) và **Seetong / Topsee** (cổng TCP
-`8091`).
+**Xiongmai / XMEye** (cổng `34567`/`80`), **Seetong / Topsee** (cổng TCP
+`8091`), **Tiandy** (`80`/`8081`), **Raysharp** (`80`), **Uniview / Uniarch**
+(`80`), **TP-Link VIGI / Tapo** (`443`/`2020`) và **ONVIF Đa Hãng** (`80`).
 
 > **Lưu ý:** hỗ trợ **Dahua / KBVision / Imou** (cổng DVRIP `37777`/`8888`,
 > hoạt động không cần mở HTTP cổng `80`), **Hikvision / EZVIZ** (HTTP ISAPI
@@ -32,7 +33,11 @@ iCSee P2P Cloud` & `Seetong P2P Cloud`)** cho mô hình mạng nội bộ tách 
 > Ethernet/DNS/GW và cổng HTTP/HTTPS/RTSP/MTU qua ONVIF trên tài khoản
 > ONVIF/RTSP), **Xiongmai / XMEye** (cổng `34567`/`80` — đầy đủ `NetCommon`,
 > `Upnp`, `RTSP`, XMEye/iCSee P2P Cloud, `NetIPFilter` và Wi-Fi trên camera
-> không dây), **Seetong / Topsee** (TCP `8091`), **Tiandy** và **Raysharp**.
+> không dây), **Seetong / Topsee** (TCP `8091`), **Tiandy** (`80`/`8081`),
+> **Raysharp** (`80` — IP, cổng, UPnP, P2P, IPFilter), **Uniview / Uniarch**
+> (`80` — IP, cổng, UPnP, EZCloud, IPFilter, Wi-Fi), **TP-Link VIGI / Tapo**
+> (`443` — IP, Wi-Fi, bảo mật, Cloud; dự phòng ONVIF `2020`) và **ONVIF Đa
+> Hãng** (`80` — IP/DNS/Gateway và cổng HTTP/HTTPS/RTSP/MTU).
 
 ## Cách dùng
 
@@ -52,11 +57,12 @@ iCSee P2P Cloud` & `Seetong P2P Cloud`)** cho mô hình mạng nội bộ tách 
    bật lên.
 6. Bấm **Lưu cấu hình mạng** và xác nhận trong hộp thoại.
 
-### Quản lý Đám mây / P2P (Dahua / Imou, EZVIZ / Hik-Connect, TVT P2P, XMEye / iCSee & Seetong)
+### Quản lý Đám mây / P2P (Dahua, EZVIZ, TVT, XMEye, Seetong, Raysharp, Uniview EZCloud & TP-Link)
 
 1. Cuộn xuống khung Đám mây / P2P tương ứng trong tab **Mạng** (**Dahua / Imou
    P2P Cloud**, **Đám mây EZVIZ / Hik-Connect**, **TVT P2P / NAT**, **XMEye /
-   iCSee P2P Cloud** hoặc **Seetong P2P Cloud**).
+   iCSee P2P Cloud**, **Seetong P2P Cloud**, **Raysharp P2P**, **Uniview
+   EZCloud** hoặc **TP-Link Cloud**).
 2. Xem trạng thái kết nối (**Online** / **Offline**), máy chủ đám mây đang dùng
    (ví dụ `Easy4ip` / `Imou`, `EZVIZ`, `NAT1_0` / `NAT2_0` của TVT, máy chủ NAT
    XMEye/iCSee hoặc `Seetong P2P`).
@@ -99,6 +105,12 @@ iCSee P2P Cloud` & `Seetong P2P Cloud`)** cho mô hình mạng nội bộ tách 
      **Cổng điều khiển Seetong** (`8091`) và **MTU** (`576–1500`, mặc định
      `1470`). Hệ thống kiểm tra chặt định dạng IPv4 chuẩn và subnet mask liên
      tục trước khi gửi lệnh xuống camera.
+   - **Tiandy (`80`/`8081`), Raysharp (`80`), Uniview (`80`), TP-Link VIGI /
+     Tapo (`443`/`2020`) & ONVIF Đa Hãng (`80`)**: chỉnh cổng HTTP/HTTPS/RTSP,
+     MTU và UPnP theo khả năng thiết bị (riêng **Uniview** và **TP-Link** hỗ
+     trợ thêm **Wi-Fi** trên camera không dây — xem [Cấu hình
+     Wi-Fi](#help/wifi); trên **ONVIF Đa Hãng**, các mục ngoài chuẩn ONVIF như
+     UPnP/Cloud sẽ báo **"Thiết bị không hỗ trợ"** `501`).
 3. Bấm **Lưu cổng & NAT**. Nếu bạn có thay đổi số cổng, hệ thống sẽ khuyến nghị
    **khởi động lại thiết bị** trong tab **Bảo trì** và cập nhật lại số cổng
    trong [Kho camera](#cameras).
@@ -111,6 +123,9 @@ iCSee P2P Cloud` & `Seetong P2P Cloud`)** cho mô hình mạng nội bộ tách 
      quyền**; cần tài khoản Web Admin để lưu thay đổi).
    - **Xiongmai / XMEye**: quản lý tên thiết bị, tự đăng xuất và **Bộ lọc IP
      (`NetIPFilter` — Danh sách IP Tin cậy / Bị chặn)**.
+   - **Raysharp, Uniview, Tiandy & TP-Link**: hỗ trợ bật/tắt dịch vụ và bộ lọc
+     IP (`IPFilter`) / khóa đăng nhập sai theo model; **ONVIF Đa Hãng** đọc
+     tên máy và trạng thái ONVIF ở chế độ chỉ xem (**Giới hạn quyền**).
    - Nếu thấy huy hiệu **Giới hạn quyền**, một số mục nhạy cảm bị khóa vì tài
      khoản đang dùng không phải nhóm quản trị (`admin`).
 

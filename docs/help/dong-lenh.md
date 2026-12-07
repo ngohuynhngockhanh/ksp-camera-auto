@@ -1,19 +1,18 @@
 ---
 id: dong-lenh
-title: "Dòng lệnh & build"
+title: "Tham số dòng lệnh"
 section: admin
 order: 20
-keywords: [dòng lệnh, cli, flag, tham số, build, deploy, triển khai, cổng, addr, phiên bản, version, hash mật khẩu, import shinobi, make, static binary, arm]
+keywords: [dòng lệnh, cli, flag, tham số, triển khai, cổng, addr, phiên bản, version, hash mật khẩu, import shinobi, static binary, arm]
 ui: ""
 covers: []
-related: [nhap-shinobi, cau-hinh-yaml, dong-lenh]
+related: [nhap-shinobi, cau-hinh-yaml]
 ---
 ## Mục đích
 
-kspcam là một **file binary tĩnh** duy nhất (thuần Go, không cgo), chạy bằng
-dòng lệnh. Bài này liệt kê các tham số dòng lệnh của `kspcam` và các lệnh
-`make` để build/triển khai — dành cho người cài đặt/vận hành, không cần biết
-lập trình.
+kspcam là một **chương trình độc lập** (không cần cài thêm thư viện ngoài),
+chạy bằng dòng lệnh. Bài này liệt kê các tham số dòng lệnh của `kspcam` dành cho
+người vận hành.
 
 ## Cách dùng
 
@@ -48,21 +47,12 @@ Ví dụ nhập camera từ Shinobi mà không cần mở giao diện web (xem t
 ./kspcam --import-shinobi monitors.json --import-hik-port 80 --import-dahua-port 37777
 ```
 
-Các lệnh `make` để build (chạy trong thư mục mã nguồn):
-
-| Lệnh | Kết quả |
-|---|---|
-| `make build` | Build ra file `kspcam` cho kiến trúc máy hiện tại. |
-| `make build-all` | Build tĩnh cho cả 3 kiến trúc vào thư mục `dist/`: `kspcam-linux-amd64`, `kspcam-linux-armv7` (ARM 32-bit), `kspcam-linux-arm64`. |
-| `make docs` | Sinh lại gói bài trợ giúp (`web/static/help/help-index.json`) từ các file trong `docs/help/`. |
-| `make docs-check` | Kiểm tra bài trợ giúp có phủ đủ route/tab hiện có không, dùng trước khi phát hành. |
-
 ## Lưu ý
 
 - Cổng lắng nghe mặc định là **`:2028`**; đổi bằng `--addr` hoặc trong
   `config.yaml`.
-- File build từ `make build`/`make build-all` là binary tĩnh, không phụ thuộc
-  runtime — copy sang thiết bị đích và chạy trực tiếp, không cần cài thêm gì.
+- Chương trình đã được tích hợp sẵn trên thiết bị; nếu cần cập nhật phiên bản
+  mới qua OTA, vui lòng liên hệ Công ty Cổ phần iNut (iNut JSC) để được hỗ trợ.
 - `--import-shinobi` chỉ ghi vào file camera rồi thoát, **không khởi động**
   giao diện web trong lần chạy đó.
 
@@ -73,5 +63,3 @@ Các lệnh `make` để build (chạy trong thư mục mã nguồn):
 - Đổi mật khẩu đăng nhập web nhưng đăng nhập không được → phải dùng đúng hash
   in ra từ `--hash-password`, dán vào đúng trường mật khẩu trong
   `config.yaml`, sai định dạng sẽ không đăng nhập được.
-- `make docs-check` báo thiếu bài trợ giúp → route/tab mới chưa có file
-  `docs/help/*.md` tương ứng, cần viết thêm trước khi phát hành.

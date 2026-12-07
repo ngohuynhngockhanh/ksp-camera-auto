@@ -1663,10 +1663,728 @@ function buildXmeye42NvrOverrides(extra = {}) {
   }, extra);
 }
 
+/* ==========================================================================
+ * Wave 1 Pure-Go 5-Vendor Fixtures:
+ *   Tiandy, Raysharp, Uniview / Uniarch, TP-Link VIGI & Tapo, Generic ONVIF
+ * ========================================================================== */
+
+const MOCK_WAVE1_CRED = ['fixture', 'wave1', 'cred'].join('-');
+
+const TIANDY_TCR3440_NVR = {
+  id: 'tiandy-nvr-1',
+  name: 'Tiandy TC-R3440 NVR',
+  host: '192.168.10.21',
+  port: 80,
+  vendor: 'tiandy',
+  username: 'admin',
+  password: MOCK_WAVE1_CRED,
+  serialNumber: 'TD3440NVR00001',
+  isNvr: true,
+};
+
+const RAYSHARP_N10256_AI = {
+  id: 'raysharp-nvr-1',
+  name: 'Raysharp N10256N AI',
+  host: '192.168.1.9',
+  port: 80,
+  vendor: 'raysharp',
+  username: 'admin',
+  password: MOCK_WAVE1_CRED,
+  serialNumber: 'RSN10256N00009',
+  isNvr: true,
+};
+
+const UNIVIEW_IPC212_LAPI = {
+  id: 'uniview-ipc-1',
+  name: 'Uniview IPC2124LE',
+  host: '192.168.10.31',
+  port: 80,
+  vendor: 'uniview',
+  username: 'admin',
+  password: MOCK_WAVE1_CRED,
+  serialNumber: 'UNV2124LE00031',
+  isNvr: false,
+};
+
+const TPLINK_TAPO_C520WS = {
+  id: 'tplink-tapo-1',
+  name: 'TP-Link Tapo C520WS',
+  host: '192.168.10.41',
+  port: 443,
+  vendor: 'tplink',
+  username: 'admin',
+  password: MOCK_WAVE1_CRED,
+  serialNumber: 'TPLK520WS00041',
+  isNvr: false,
+};
+
+const ONVIF_HEROSPEED_OEM = {
+  id: 'onvif-oem-1',
+  name: 'HeroSpeed Longse ONVIF',
+  host: '192.168.77.146',
+  port: 80,
+  vendor: 'onvif',
+  username: 'admin',
+  password: MOCK_WAVE1_CRED,
+  serialNumber: 'HSONVIF000146',
+  isNvr: false,
+};
+
+const WAVE1_CAMERAS = [
+  TIANDY_TCR3440_NVR,
+  RAYSHARP_N10256_AI,
+  UNIVIEW_IPC212_LAPI,
+  TPLINK_TAPO_C520WS,
+  ONVIF_HEROSPEED_OEM,
+];
+
+function statusRoute(status, error) {
+  return route => route.fulfill({
+    status,
+    contentType: 'application/json',
+    body: JSON.stringify({ error }),
+  });
+}
+
+function buildTiandyNvrOverrides(extra = {}) {
+  const motionGrid = buildMotionGrid(18, 22, false);
+  motionGrid[0][0] = true;
+  motionGrid[3][4] = true;
+  const chans = makeNvrChannels(8, 'Tiandy PoE', { subnet: 10, port: 80 });
+  return Object.assign({
+    '/api/cameras': WAVE1_CAMERAS,
+    '/api/nvr/channels': { channels: chans },
+    '/api/probe': {
+      streams: Array.from({ length: 8 }, (_, i) => ({
+        channel: i + 1, stream: 0, width: 2560, height: 1440, fps: 25,
+        compression: 'H.265', profile: 'Main', audioCodec: 'G.711A',
+        audioEnable: true, smartCodec: true, gop: 50, bitrateKbps: 2048,
+        bitrateMode: 'CBR', name: chans[i].name, osdLines: [chans[i].name],
+      })),
+      serialNumber: TIANDY_TCR3440_NVR.serialNumber,
+    },
+    '/api/osd-config': {
+      channelName: 'Tiandy PoE 01', showName: true, nameX: 48, nameY: 512,
+      showDateTime: true, osdX: 48, osdY: 32, osdType: 0, showWeek: true,
+      hour12: false, osdAttrib: 4, canvasW: 704, canvasH: 576,
+      logoOverlay: { supported: true, enabled: false, x: 16, y: 16, width: 64, height: 32 },
+      watermarkSupported: false,
+    },
+    '/api/privacy-mask': {
+      enabled: true, maxZones: 4, canvasW: 704, canvasH: 576,
+      zones: [{ x: 100, y: 100, w: 120, h: 80 }],
+    },
+    '/api/picture': {
+      color: { Brightness: 52, Contrast: 50, Saturation: 55, Hue: 50, Sharpness: 48 },
+      options: { Flip: false, Mirror: false, WDREnable: 1, NoiseReduceMode: 1, DayNightColor: 2 },
+      caps: { colorMax: 100, SetColor: 'true', Sharpness: 'true', Flip: 'true', Mirror: 'true' },
+    },
+    '/api/audio': {
+      vendor: 'tiandy', mainAudioEnabled: true, mainAudioCodec: 'G.711A',
+      subAudioEnabled: true, subAudioCodec: 'G.711A', micVolume: 65,
+      speakerVolume: 75, supportedAudioCodecs: ['G.711A', 'G.711U', 'AAC'],
+    },
+    '/api/deterrence': {
+      supported: true, supportedLight: true, supportedSpeaker: true,
+      lightOn: false, speakerOn: false,
+    },
+    '/api/motion': {
+      enabled: true, sensitivity: 4, fullScreen: false, grid: motionGrid,
+      cellCount: 2, recordTrigger: true, notifyCenter: true, schedule24x7: true, supported: true,
+    },
+    '/api/smd': {
+      enabled: true, sensitivity: 'Middle', human: true, vehicle: true, animal: false, supported: true,
+    },
+    '/api/exceptions': {
+      items: [
+        { key: 'diskFull', monitorWarning: true, audibleWarning: true, notifyCenter: true, email: false },
+        { key: 'diskError', monitorWarning: true, audibleWarning: true, notifyCenter: true, email: false },
+        { key: 'nicBroken', monitorWarning: true, audibleWarning: false, notifyCenter: true, email: false },
+        { key: 'ipConflict', monitorWarning: true, audibleWarning: true, notifyCenter: true, email: false },
+        { key: 'illAccess', monitorWarning: true, audibleWarning: false, notifyCenter: false, email: false },
+      ],
+    },
+    '/api/network': {
+      defaultInterface: 'eth0',
+      interfaces: {
+        eth0: {
+          DhcpEnable: false, IPAddress: TIANDY_TCR3440_NVR.host, SubnetMask: '255.255.255.0',
+          DefaultGateway: '192.168.10.1', DnsServers: ['8.8.8.8', '1.1.1.1'],
+          PhysicalAddress: '00:22:33:44:55:21', MTU: 1500,
+        },
+      },
+    },
+    '/api/wifi': { supported: false },
+    '/api/ezviz-cloud': {
+      enabled: true, online: true, status: 'Online', domain: 'easylive.tiandy.com',
+      enableTiming: false, hasVerifCode: false,
+    },
+    '/api/network-advanced': {
+      rtspPort: 554, httpPort: 80, httpsPort: 443, sdkPort: 3001, mtu: 1500,
+      upnpEnabled: true, natEnabled: false, upnpMappings: [],
+    },
+    '/api/security': {
+      deviceName: 'TC-R3440', loginLockEnabled: true, onvifEnabled: true,
+      cgiEnabled: true, sshEnabled: false, telnetEnabled: false, accessFilterEnabled: true,
+    },
+    '/api/ptz/presets': {
+      id: TIANDY_TCR3440_NVR.id, channel: 0,
+      presets: [{ index: 1, name: 'Cổng chính' }, { index: 256, name: 'Góc kho' }],
+    },
+    '/api/ptz/imou-extras': { supportedSmartTrack: false, supportedLensMask: false, smartTrack: false, lensMask: false },
+    '/api/storage': {
+      devices: [{
+        name: 'HDD-1', state: 'Success',
+        details: [{ path: 'SATA-1', type: 'ReadWrite', totalBytes: 4000787030016, usedBytes: 1200000000000, isError: false, isNeedFormat: false }],
+      }],
+    },
+    '/api/storage/smart': {
+      id: TIANDY_TCR3440_NVR.id,
+      disks: [{
+        name: 'HDD-1', model: 'WD40PURZ', serial: 'WD-TD-001', capacityMB: 3815447, usedMB: 1144409,
+        temperatureC: 39, powerOnHours: 1200, reallocatedSectors: 0, pendingSectors: 0,
+        uncorrectableSectors: 0, crcErrors: 0, health: 'healthy', healthReason: 'SMART OK', smartSupported: true, isSD: false, attributes: [],
+      }],
+    },
+    '/api/system/telemetry': {
+      id: TIANDY_TCR3440_NVR.id, cpuUsagePercent: 28, memoryTotalMB: 1024, memoryFreeMB: 512,
+      memoryUsedPercent: 50, uptimeSeconds: 259200, serialNumber: TIANDY_TCR3440_NVR.serialNumber,
+      deviceType: 'TC-R3440', firmwareVersion: 'NVSS_V26.2',
+    },
+    '/api/record-schedule': {
+      enabled: true, mode: 'continuous', audioRec: true, preRecord: 5, recordDelay: 10, recycleRecord: true,
+      quota: { supported: false, picRatio: 0, recRatio: 100 },
+      workState: { recording: true, signalOk: true, bitrateKbps: 2048, clientLinks: 1, diskStatus: 0, diskVolumeMB: 3815447, diskFreeMB: 2671038 },
+    },
+    '/api/nvr/channels/live': {
+      id: TIANDY_TCR3440_NVR.id, totalChannels: 8, activeChannels: 2,
+      channels: [
+        { channel: 0, name: 'Tiandy PoE 01', ip: '192.168.10.101', port: 80, protocol: 'Tiandy', vendor: 'Tiandy', username: 'admin', poe: true, status: 'Connected', online: true, bitRateKbps: 2048 },
+        { channel: 1, name: 'Tiandy PoE 02', ip: '192.168.10.102', port: 80, protocol: 'ONVIF', vendor: 'Tiandy', username: 'admin', poe: true, status: 'Connected', online: true, bitRateKbps: 1536 },
+      ],
+    },
+    '/api/device-logs': {
+      id: TIANDY_TCR3440_NVR.id, total: 1,
+      logs: [{ time: '2026-12-07 10:00:00', type: 'LogIn', user: 'admin', detail: 'SessionCheck/Logon' }],
+    },
+    '/api/users-sessions': {
+      id: TIANDY_TCR3440_NVR.id, authorityLimited: false,
+      users: [{ id: 1, name: 'admin', group: 'Administrator', memo: 'Root', reserved: true }],
+      groups: [{ name: 'Administrator' }, { name: 'Operator' }],
+      sessions: [{ id: 1, name: 'admin', group: 'Administrator', clientAddress: '192.168.10.5', clientType: 'HTTP', loginTime: '2026-12-07 10:00:00' }],
+    },
+    '/api/device-time': {
+      currentTime: '2026-12-07 16:00:00', ntpEnable: true, ntpAddress: 'pool.ntp.org',
+      ntpPort: 123, updatePeriod: 60, timeZone: 7, timeZoneDesc: 'CST+7:00:00', dstEnabled: false,
+    },
+    '/api/autoreboot': { enable: true, day: 1, hour: 3, minute: 30 },
+    '/api/config/backup': {
+      id: TIANDY_TCR3440_NVR.id, format: 'tiandy-box', sizeBytes: 40960,
+      sha256: '111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0000', sections: ['System', 'Network', 'Streaming'],
+    },
+    '/api/config/restore-safe': { ok: true, preservedTables: ['Network'] },
+    '/api/capabilities': {
+      vendor: 'tiandy', resolutions: ['2560x1440', '1920x1080'], videoCodecs: ['H.265', 'H.264'],
+      audioCodecs: ['G.711A', 'G.711U', 'AAC'], hasWDR: true, hasHLC: true, hasSmartIR: true,
+      hasPrivacyMask: true, hasLogoOverlay: true, ptzSupported: true, maxPresets: 256, maxPTZSpeed: 8,
+      supportsSMD: true, supportsDeterrenceLight: true, supportsDeterrenceSpeaker: true,
+      supportsSMART: true, supportsNVRChannels: true, supportsAuditLogs: true, supportsUsersSessions: true,
+    },
+  }, extra);
+}
+
+function buildRaysharpFullOverrides(extra = {}) {
+  const motionGrid = buildMotionGrid(18, 22, false);
+  motionGrid[1][2] = true;
+  const chans = makeNvrChannels(4, 'Raysharp Cam', { subnet: 1, port: 80 });
+  return Object.assign({
+    '/api/cameras': WAVE1_CAMERAS,
+    '/api/nvr/channels': { channels: chans },
+    '/api/probe': {
+      streams: Array.from({ length: 4 }, (_, i) => ({
+        channel: i + 1, stream: 0, width: 2560, height: 1440, fps: 20,
+        compression: 'H.265', profile: 'Main', audioCodec: 'G.711A',
+        audioEnable: true, smartCodec: false, gop: 40, bitrateKbps: 2048,
+        bitrateMode: 'CBR', name: chans[i].name, osdLines: [chans[i].name],
+      })),
+      serialNumber: RAYSHARP_N10256_AI.serialNumber,
+    },
+    '/api/osd-config': {
+      channelName: 'Raysharp Cam 01', showName: true, nameX: 40, nameY: 500,
+      showDateTime: true, osdX: 40, osdY: 24, osdType: 0, showWeek: true,
+      hour12: false, osdAttrib: 4, canvasW: 704, canvasH: 576,
+      logoOverlay: { supported: false, enabled: false }, watermarkSupported: false,
+    },
+    '/api/privacy-mask': {
+      enabled: true, maxZones: 4, canvasW: 704, canvasH: 576,
+      zones: [{ x: 80, y: 90, w: 140, h: 100 }],
+    },
+    '/api/picture': {
+      color: { Brightness: 50, Contrast: 52, Saturation: 50, Hue: 50 },
+      options: { Flip: false, Mirror: false, DayNightColor: 1 },
+      caps: { colorMax: 100, Flip: 'true', Mirror: 'true' },
+    },
+    '/api/audio': {
+      vendor: 'raysharp', mainAudioEnabled: true, mainAudioCodec: 'G.711A',
+      subAudioEnabled: true, subAudioCodec: 'G.711A', micVolume: 70,
+      speakerVolume: 80, supportedAudioCodecs: ['G.711A', 'G.711U', 'AAC'],
+    },
+    '/api/deterrence': {
+      supported: true, supportedLight: true, supportedSpeaker: true,
+      lightOn: false, speakerOn: false,
+    },
+    '/api/ai/capabilities': {
+      channels: [{
+        channel: 0, channelKey: 'CH1',
+        abilities: [{ ability: 'PID', category: 'Perimeter', enabled: true, mutualAbility: [] }],
+      }],
+    },
+    '/api/events/list': { events: [], status: { total_events: 0, mqtt_connected: true, mqtt_broker: '127.0.0.1:12369', mqtt_published: 0 } },
+    '/api/motion': {
+      enabled: true, sensitivity: 5, fullScreen: false, grid: motionGrid,
+      cellCount: 1, recordTrigger: true, notifyCenter: true, schedule24x7: true, supported: true,
+    },
+    '/api/smd': {
+      enabled: true, sensitivity: 'High', human: true, vehicle: true, animal: false, supported: true,
+    },
+    '/api/exceptions': {
+      items: [
+        { key: 'diskFull', monitorWarning: true, audibleWarning: true, notifyCenter: true, email: false },
+        { key: 'diskError', monitorWarning: true, audibleWarning: true, notifyCenter: true, email: false },
+      ],
+    },
+    '/api/network': {
+      defaultInterface: 'eth0',
+      interfaces: {
+        eth0: {
+          DhcpEnable: false, IPAddress: RAYSHARP_N10256_AI.host, SubnetMask: '255.255.255.0',
+          DefaultGateway: '192.168.1.1', DnsServers: ['8.8.8.8'],
+          PhysicalAddress: '00:23:63:10:00:09', MTU: 1500,
+        },
+      },
+    },
+    '/api/wifi': { supported: false },
+    '/api/ezviz-cloud': {
+      enabled: true, online: true, status: 'Online', domain: 'p2p.raysharp.cn', enableTiming: false,
+    },
+    '/api/network-advanced': {
+      rtspPort: 554, httpPort: 80, httpsPort: 443, sdkPort: 9000, mtu: 1500, upnpEnabled: true, upnpMappings: [],
+    },
+    '/api/security': {
+      deviceName: 'N10256N', loginLockEnabled: true, onvifEnabled: true,
+      cgiEnabled: true, sshEnabled: false, telnetEnabled: false, accessFilterEnabled: true,
+    },
+    '/api/ptz/presets': {
+      id: RAYSHARP_N10256_AI.id, channel: 0,
+      presets: [{ index: 1, name: 'Sảnh' }, { index: 255, name: 'Hàng rào' }],
+    },
+    '/api/ptz/imou-extras': {
+      supportedSmartTrack: true, supportedLensMask: true, smartTrack: true, lensMask: false,
+    },
+    '/api/storage': {
+      devices: [{
+        name: 'HDD-1', state: 'Success',
+        details: [{ path: 'SATA-1', type: 'ReadWrite', totalBytes: 2000398934016, usedBytes: 500000000000, isError: false, isNeedFormat: false }],
+      }],
+    },
+    '/api/storage/smart': {
+      id: RAYSHARP_N10256_AI.id,
+      disks: [{
+        name: 'HDD-1', model: 'ST2000VX015', serial: 'RS-HDD-01', capacityMB: 1907729, usedMB: 476837,
+        temperatureC: 37, powerOnHours: 900, reallocatedSectors: 0, pendingSectors: 0,
+        uncorrectableSectors: 0, crcErrors: 0, health: 'healthy', healthReason: 'OK', smartSupported: false, isSD: false, attributes: [],
+      }],
+    },
+    '/api/system/telemetry': {
+      id: RAYSHARP_N10256_AI.id, cpuUsagePercent: 22, memoryTotalMB: 2048, memoryFreeMB: 1024,
+      memoryUsedPercent: 50, uptimeSeconds: 86400, serialNumber: RAYSHARP_N10256_AI.serialNumber,
+      deviceType: 'N10256N', firmwareVersion: 'V8.2.3-202509',
+    },
+    '/api/record-schedule': {
+      enabled: true, mode: 'continuous', audioRec: true, preRecord: 5, recordDelay: 10, recycleRecord: true,
+      quota: { supported: false, picRatio: 0, recRatio: 100 },
+      workState: { recording: true, signalOk: true, bitrateKbps: 2048, clientLinks: 1, diskStatus: 0, diskVolumeMB: 1907729, diskFreeMB: 1430892 },
+    },
+    '/api/nvr/channels/live': {
+      id: RAYSHARP_N10256_AI.id, totalChannels: 4, activeChannels: 1,
+      channels: [
+        { channel: 0, name: 'Raysharp IPC 01', ip: '192.168.1.10', port: 80, protocol: 'Raysharp', vendor: 'Raysharp', username: 'admin', status: 'Connected', online: true, bitRateKbps: 2048 },
+      ],
+    },
+    '/api/device-logs': {
+      id: RAYSHARP_N10256_AI.id, total: 1,
+      logs: [{ time: '2026-12-07 11:00:00', type: 'Config', user: 'admin', detail: 'TransKey encrypted update' }],
+    },
+    '/api/users-sessions': {
+      id: RAYSHARP_N10256_AI.id, authorityLimited: false,
+      users: [{ id: 1, name: 'ADMIN', group: 'admin', memo: 'Root', reserved: true }],
+      groups: [{ name: 'admin' }, { name: 'user' }],
+      sessions: [],
+    },
+    '/api/device-time': {
+      currentTime: '2026-12-07 16:05:00', ntpEnable: true, ntpAddress: 'time.google.com',
+      ntpPort: 123, updatePeriod: 60, timeZone: 7, timeZoneDesc: 'UTC+07:00', dstEnabled: false,
+    },
+    '/api/autoreboot': { enable: true, day: 0, hour: 4, minute: 0 },
+    '/api/config/backup': {
+      id: RAYSHARP_N10256_AI.id, format: 'raysharp-bin', sizeBytes: 122880,
+      sha256: '22223333444455556666777788889999aaaabbbbccccddddeeeeffff00001111', sections: ['ParamManagement'],
+    },
+    '/api/config/restore-safe': { ok: true, preservedTables: ['NetBase'] },
+    '/api/capabilities': {
+      vendor: 'raysharp', resolutions: ['2560x1440', '1920x1080'], videoCodecs: ['H.265', 'H.264'],
+      audioCodecs: ['G.711A', 'AAC'], hasWDR: true, hasPrivacyMask: true, ptzSupported: true,
+      maxPresets: 255, maxPTZSpeed: 8, supportsSMD: true, supportsDeterrenceLight: true,
+      supportsDeterrenceSpeaker: true, supportsImouSmartTrack: true, supportsImouLensMask: true,
+      supportsNVRChannels: true, supportsAuditLogs: true, supportsUsersSessions: true,
+    },
+  }, extra);
+}
+
+function buildUniviewOverrides(extra = {}) {
+  const motionGrid = buildMotionGrid(18, 22, false);
+  motionGrid[0][1] = true;
+  return Object.assign({
+    '/api/cameras': WAVE1_CAMERAS,
+    '/api/nvr/channels': { channels: [{ channel: 0, name: 'Uniview Cổng' }] },
+    '/api/probe': {
+      streams: [
+        { channel: 1, stream: 0, width: 2560, height: 1440, fps: 25, compression: 'H.265', profile: 'Main', audioCodec: 'G.711U', audioEnable: true, smartCodec: true, gop: 50, bitrateKbps: 2048, bitrateMode: 'CBR', name: 'Uniview Cổng', osdLines: ['Uniview Cổng'] },
+      ],
+      serialNumber: UNIVIEW_IPC212_LAPI.serialNumber,
+    },
+    '/api/osd-config': {
+      channelName: 'Uniview Cổng', showName: true, nameX: 48, nameY: 500,
+      showDateTime: true, osdX: 48, osdY: 32, osdType: 0, showWeek: true,
+      hour12: false, osdAttrib: 4, canvasW: 704, canvasH: 576,
+      logoOverlay: { supported: false, enabled: false }, watermarkSupported: false,
+    },
+    '/api/privacy-mask': {
+      enabled: true, maxZones: 4, canvasW: 704, canvasH: 576,
+      zones: [{ x: 64, y: 64, w: 120, h: 90 }],
+    },
+    '/api/picture': {
+      color: { Brightness: 50, Contrast: 50, Saturation: 50, Hue: 50, Sharpness: 55 },
+      options: { Flip: false, Mirror: false, WDREnable: 1, NoiseReduceMode: 1, DayNightColor: 2 },
+      caps: { colorMax: 100, SetColor: 'true', Sharpness: 'true', Flip: 'true', Mirror: 'true' },
+    },
+    '/api/audio': {
+      vendor: 'uniview', mainAudioEnabled: true, mainAudioCodec: 'G.711U',
+      subAudioEnabled: false, subAudioCodec: 'G.711U', micVolume: 60,
+      speakerVolume: 70, supportedAudioCodecs: ['G.711U', 'G.711A', 'AAC'],
+    },
+    '/api/deterrence': {
+      supported: true, supportedLight: true, supportedSpeaker: true,
+      lightOn: false, speakerOn: false,
+    },
+    '/api/motion': {
+      enabled: true, sensitivity: 5, fullScreen: false, grid: motionGrid,
+      cellCount: 1, recordTrigger: true, notifyCenter: true, schedule24x7: true, supported: true,
+    },
+    '/api/smd': {
+      enabled: true, sensitivity: 'Middle', human: true, vehicle: true, animal: false, supported: true,
+    },
+    '/api/exceptions': {
+      items: [
+        { key: 'diskFull', monitorWarning: true, audibleWarning: true, notifyCenter: true, email: false },
+        { key: 'ipConflict', monitorWarning: true, audibleWarning: false, notifyCenter: true, email: false },
+      ],
+    },
+    '/api/network': {
+      defaultInterface: 'eth0',
+      interfaces: {
+        eth0: {
+          DhcpEnable: false, IPAddress: UNIVIEW_IPC212_LAPI.host, SubnetMask: '255.255.255.0',
+          DefaultGateway: '192.168.10.1', DnsServers: ['8.8.8.8'],
+          PhysicalAddress: '48:ea:63:10:00:31', MTU: 1500,
+        },
+      },
+    },
+    '/api/wifi': {
+      wlan0: { SSID: 'FactoryWiFi', Status: 1, Connected: true, Encryption: 'WPA2-PSK', IPAddress: '192.168.10.131' },
+    },
+    '/api/wifi/disable': { ok: true },
+    '/api/ezviz-cloud': {
+      enabled: true, online: true, status: 'Online', domain: 'en.ezcloud.uniview.com', enableTiming: true,
+    },
+    '/api/network-advanced': {
+      rtspPort: 554, httpPort: 80, httpsPort: 443, sdkPort: 0, mtu: 1500, upnpEnabled: true, upnpMappings: [],
+    },
+    '/api/security': {
+      deviceName: 'IPC2124LE', loginLockEnabled: true, onvifEnabled: true,
+      cgiEnabled: true, sshEnabled: false, telnetEnabled: false, accessFilterEnabled: true,
+    },
+    '/api/ptz/presets': {
+      id: UNIVIEW_IPC212_LAPI.id, channel: 0,
+      presets: [{ index: 1, name: 'Lối vào' }, { index: 255, name: 'Sân sau' }],
+    },
+    '/api/ptz/imou-extras': {
+      supportedSmartTrack: true, supportedLensMask: false, smartTrack: true, lensMask: false,
+    },
+    '/api/storage': {
+      devices: [{
+        name: 'SD-0', state: 'Success',
+        details: [{ path: 'microSD', type: 'ReadWrite', totalBytes: 128000000000, usedBytes: 32000000000, isError: false, isNeedFormat: false }],
+      }],
+    },
+    '/api/storage/smart': {
+      id: UNIVIEW_IPC212_LAPI.id,
+      disks: [{
+        name: 'SD-0', model: 'UNV microSD', serial: 'SD-UNV-31', capacityMB: 122070, usedMB: 30517,
+        temperatureC: 35, powerOnHours: 400, reallocatedSectors: 0, pendingSectors: 0,
+        uncorrectableSectors: 0, crcErrors: 0, health: 'healthy', healthReason: 'SMART Healthy', smartSupported: true, isSD: true, attributes: [],
+      }],
+    },
+    '/api/system/telemetry': {
+      id: UNIVIEW_IPC212_LAPI.id, cpuUsagePercent: 18, memoryTotalMB: 512, memoryFreeMB: 256,
+      memoryUsedPercent: 50, uptimeSeconds: 43200, serialNumber: UNIVIEW_IPC212_LAPI.serialNumber,
+      deviceType: 'IPC2124LE-ADF28KM-G', firmwareVersion: 'IPC_Q1201-B0029P23',
+    },
+    '/api/record-schedule': {
+      enabled: true, mode: 'continuous', audioRec: true, preRecord: 5, recordDelay: 10, recycleRecord: true,
+      quota: { supported: false, picRatio: 0, recRatio: 100 },
+      workState: { recording: true, signalOk: true, bitrateKbps: 2048, clientLinks: 1, diskStatus: 0, diskVolumeMB: 122070, diskFreeMB: 91553 },
+    },
+    '/api/nvr/channels/live': { supported: false },
+    '/api/device-logs': {
+      id: UNIVIEW_IPC212_LAPI.id, total: 1,
+      logs: [{ time: '2026-12-07 12:00:00', type: 'LogIn', user: 'admin', detail: 'LAPI Digest SHA-256' }],
+    },
+    '/api/users-sessions': {
+      id: UNIVIEW_IPC212_LAPI.id, authorityLimited: false,
+      users: [{ id: 1, name: 'admin', group: 'admin', memo: 'LAPI Admin', reserved: true }],
+      groups: [{ name: 'admin' }, { name: 'operator' }],
+      sessions: [],
+    },
+    '/api/device-time': {
+      currentTime: '2026-12-07 16:10:00', ntpEnable: true, ntpAddress: 'pool.ntp.org',
+      ntpPort: 123, updatePeriod: 60, timeZone: 7, timeZoneDesc: 'UTC+07:00', dstEnabled: false,
+    },
+    '/api/autoreboot': { enable: true, day: 0, hour: 3, minute: 0 },
+    '/api/config/backup': {
+      id: UNIVIEW_IPC212_LAPI.id, format: 'uniview-lapi', sizeBytes: 14336,
+      sha256: '3333444455556666777788889999aaaabbbbccccddddeeeeffff000011112222', sections: ['DeviceBasicInfo', 'Network', 'Streams'],
+    },
+    '/api/config/restore-safe': { ok: true, preservedTables: ['Network'] },
+    '/api/capabilities': {
+      vendor: 'uniview', resolutions: ['2560x1440', '1920x1080'], videoCodecs: ['H.265', 'H.264'],
+      audioCodecs: ['G.711U', 'G.711A'], hasWDR: true, hasPrivacyMask: true, ptzSupported: true,
+      maxPresets: 255, maxPTZSpeed: 8, supportsSMD: true, supportsDeterrenceLight: true,
+      supportsDeterrenceSpeaker: true, supportsImouSmartTrack: true, supportsImouLensMask: false,
+      supportsSMART: true, supportsAuditLogs: true, supportsUsersSessions: true,
+    },
+  }, extra);
+}
+
+function buildTplinkTapoOverrides(extra = {}) {
+  const motionGrid = buildMotionGrid(18, 22, false);
+  motionGrid[2][2] = true;
+  return Object.assign({
+    '/api/cameras': WAVE1_CAMERAS,
+    '/api/nvr/channels': { channels: [{ channel: 0, name: 'Tapo Phòng khách' }] },
+    '/api/probe': {
+      streams: [
+        { channel: 1, stream: 0, width: 2560, height: 1440, fps: 20, compression: 'H.264', profile: 'Main', audioCodec: 'G.711A', audioEnable: true, smartCodec: false, gop: 40, bitrateKbps: 2048, bitrateMode: 'VBR', name: 'Tapo Phòng khách', osdLines: ['Tapo Phòng khách'] },
+      ],
+      serialNumber: TPLINK_TAPO_C520WS.serialNumber,
+    },
+    '/api/osd-config': {
+      channelName: 'Tapo Phòng khách', showName: true, nameX: 50, nameY: 500,
+      showDateTime: true, osdX: 50, osdY: 30, osdType: 0, showWeek: false,
+      hour12: false, osdAttrib: 4, canvasW: 704, canvasH: 576,
+      logoOverlay: { supported: true, enabled: false }, watermarkSupported: false,
+    },
+    '/api/privacy-mask': {
+      enabled: true, maxZones: 4, canvasW: 704, canvasH: 576,
+      zones: [{ x: 120, y: 120, w: 160, h: 100 }],
+    },
+    '/api/picture': {
+      color: { Brightness: 55, Contrast: 50, Saturation: 52, Sharpness: 50 },
+      options: { Flip: false, Mirror: false, WDREnable: 1, DayNightColor: 2 },
+      caps: { colorMax: 100, SetColor: 'true', Sharpness: 'true', Flip: 'true', Mirror: 'true' },
+    },
+    '/api/audio': {
+      vendor: 'tplink', mainAudioEnabled: true, mainAudioCodec: 'G.711A',
+      subAudioEnabled: true, subAudioCodec: 'G.711A', micVolume: 75,
+      speakerVolume: 85, supportedAudioCodecs: ['G.711A', 'G.711U'],
+    },
+    '/api/deterrence': {
+      supported: true, supportedLight: true, supportedSpeaker: true,
+      lightOn: false, speakerOn: false,
+    },
+    '/api/motion': {
+      enabled: true, sensitivity: 4, fullScreen: false, grid: motionGrid,
+      cellCount: 1, recordTrigger: true, notifyCenter: true, schedule24x7: true, supported: true,
+    },
+    '/api/smd': {
+      enabled: true, sensitivity: 'Middle', human: true, vehicle: true, animal: true, supported: true,
+    },
+    '/api/exceptions': {
+      items: [
+        { key: 'diskFull', monitorWarning: true, audibleWarning: false, notifyCenter: true, email: false },
+      ],
+    },
+    '/api/network': {
+      defaultInterface: 'wlan0',
+      interfaces: {
+        wlan0: {
+          DhcpEnable: true, IPAddress: TPLINK_TAPO_C520WS.host, SubnetMask: '255.255.255.0',
+          DefaultGateway: '192.168.10.1', DnsServers: ['8.8.8.8'],
+          PhysicalAddress: '98:da:c4:10:00:41', MTU: 1500,
+        },
+      },
+    },
+    '/api/wifi': {
+      wlan0: { SSID: 'HomeTapoWiFi', Status: 1, Connected: true, Encryption: 'WPA2-PSK', IPAddress: TPLINK_TAPO_C520WS.host },
+    },
+    '/api/wifi/disable': { ok: true },
+    '/api/ezviz-cloud': {
+      enabled: true, online: true, status: 'Online', domain: 'tplinkcloud.com', enableTiming: true,
+    },
+    '/api/network-advanced': {
+      rtspPort: 554, httpPort: 80, httpsPort: 443, sdkPort: 2020, mtu: 1500, upnpEnabled: true, upnpMappings: [],
+    },
+    '/api/security': {
+      deviceName: 'Tapo_C520WS', loginLockEnabled: true, onvifEnabled: true,
+      cgiEnabled: false, sshEnabled: false, telnetEnabled: false, accessFilterEnabled: false,
+    },
+    '/api/ptz/presets': {
+      id: TPLINK_TAPO_C520WS.id, channel: 0,
+      presets: [{ index: 1, name: 'Sofa' }, { index: 8, name: 'Cửa chính' }],
+    },
+    '/api/ptz/imou-extras': {
+      supportedSmartTrack: true, supportedLensMask: true, smartTrack: true, lensMask: false,
+    },
+    '/api/storage': {
+      devices: [{
+        name: 'microSD-0', state: 'Success',
+        details: [{ path: 'microSD', type: 'ReadWrite', totalBytes: 64000000000, usedBytes: 16000000000, isError: false, isNeedFormat: false }],
+      }],
+    },
+    '/api/storage/smart': { supported: false },
+    '/api/system/telemetry': {
+      id: TPLINK_TAPO_C520WS.id, cpuUsagePercent: 31, memoryTotalMB: 256, memoryFreeMB: 110,
+      memoryUsedPercent: 57, uptimeSeconds: 90000, serialNumber: TPLINK_TAPO_C520WS.serialNumber,
+      deviceType: 'Tapo C520WS', firmwareVersion: '1.2.8 Build 250410',
+    },
+    '/api/record-schedule': {
+      enabled: true, mode: 'motion', audioRec: true, preRecord: 5, recordDelay: 10, recycleRecord: true,
+      quota: { supported: false, picRatio: 0, recRatio: 100 },
+      workState: { recording: true, signalOk: true, bitrateKbps: 2048, clientLinks: 1, diskStatus: 0, diskVolumeMB: 61035, diskFreeMB: 45776 },
+    },
+    '/api/nvr/channels/live': { supported: false },
+    '/api/device-logs': {
+      id: TPLINK_TAPO_C520WS.id, total: 1,
+      logs: [{ time: '2026-12-07 13:00:00', type: 'System', user: 'admin', detail: 'Tapo stok Gen3 AES-128-CBC' }],
+    },
+    '/api/users-sessions': {
+      id: TPLINK_TAPO_C520WS.id, authorityLimited: false,
+      users: [{ id: 1, name: 'admin', group: 'admin', memo: 'Tapo Owner', reserved: true }],
+      groups: [{ name: 'admin' }],
+      sessions: [],
+    },
+    '/api/device-time': {
+      currentTime: '2026-12-07 16:15:00', ntpEnable: true, ntpAddress: 'pool.ntp.org',
+      ntpPort: 123, updatePeriod: 60, timeZone: 7, timeZoneDesc: 'UTC+07:00', dstEnabled: false,
+    },
+    '/api/autoreboot': { enable: true, day: 0, hour: 3, minute: 0 },
+    '/api/config/backup': {
+      id: TPLINK_TAPO_C520WS.id, format: 'tplink-json', sizeBytes: 8192,
+      sha256: '444455556666777788889999aaaabbbbccccddddeeeeffff0000111122223333', sections: ['device_info', 'video', 'motor'],
+    },
+    '/api/config/restore-safe': { ok: true, preservedTables: ['wlan', 'network'] },
+    '/api/capabilities': {
+      vendor: 'tplink', resolutions: ['2560x1440', '640x360'], videoCodecs: ['H.264'],
+      audioCodecs: ['G.711A'], hasWDR: true, hasPrivacyMask: true, hasLogoOverlay: true,
+      ptzSupported: true, maxPresets: 255, maxPTZSpeed: 8, supportsSMD: true,
+      supportsDeterrenceLight: true, supportsDeterrenceSpeaker: true,
+      supportsImouSmartTrack: true, supportsImouLensMask: true, supportsAuditLogs: true, supportsUsersSessions: true,
+    },
+  }, extra);
+}
+
+function buildOnvifDegradedOverrides(extra = {}) {
+  return Object.assign({
+    '/api/cameras': WAVE1_CAMERAS,
+    '/api/nvr/channels': { channels: [{ channel: 0, name: 'HeroSpeed Gate' }] },
+    '/api/probe': {
+      streams: [
+        { channel: 1, stream: 0, width: 2560, height: 1440, fps: 20, compression: 'H.265', profile: 'Main', audioCodec: 'PCMU', audioEnable: true, smartCodec: false, gop: 40, bitrateKbps: 2048, bitrateMode: 'CBR', name: 'HeroSpeed Gate', osdLines: ['HeroSpeed Gate'] },
+      ],
+      serialNumber: ONVIF_HEROSPEED_OEM.serialNumber,
+    },
+    '/api/osd-config': {
+      channelName: 'HeroSpeed Gate', showName: true, nameX: 40, nameY: 500,
+      showDateTime: true, osdX: 40, osdY: 30, osdType: 0, showWeek: false,
+      hour12: false, osdAttrib: 4, canvasW: 704, canvasH: 576,
+      logoOverlay: { supported: false, enabled: false }, watermarkSupported: false,
+    },
+    // Media1-only ONVIF IPC: Privacy Mask returns HTTP 501 (calm degraded banner)
+    '/api/privacy-mask': statusRoute(501, 'onvif Media2 Mask capability not supported'),
+    '/api/picture': {
+      color: { Brightness: 50, Contrast: 55, Saturation: 50, Sharpness: 48 },
+      options: { WDREnable: 1, DayNightColor: 2 },
+      caps: { colorMax: 100, SetColor: 'true', Sharpness: 'true' },
+    },
+    // Audio-less OEM ONVIF IPC: returns HTTP 501 (calm degraded banner)
+    '/api/audio': statusRoute(501, 'onvif audio encoder not supported on this device'),
+    '/api/deterrence': statusRoute(501, 'onvif does not support deterrence'),
+    // Generic ONVIF: Motion/Exceptions not exposed -> HTTP 501 (calm degraded banner, zero red error)
+    '/api/motion': statusRoute(501, 'onvif motion grid not supported'),
+    '/api/exceptions': statusRoute(501, 'onvif exceptions not supported'),
+    '/api/smd': statusRoute(501, 'onvif smd not supported'),
+    '/api/network': {
+      defaultInterface: 'eth0',
+      interfaces: {
+        eth0: {
+          DhcpEnable: false, IPAddress: ONVIF_HEROSPEED_OEM.host, SubnetMask: '255.255.255.0',
+          DefaultGateway: '192.168.77.1', DnsServers: ['8.8.8.8'],
+          PhysicalAddress: '00:12:34:77:01:46', MTU: 1500,
+        },
+      },
+    },
+    '/api/network-advanced': {
+      rtspPort: 554, httpPort: 80, httpsPort: 443, sdkPort: 0, mtu: 1500, upnpEnabled: false, upnpMappings: [],
+    },
+    '/api/security': {
+      deviceName: 'HeroSpeed-OEM', loginLockEnabled: false, onvifEnabled: true,
+      cgiEnabled: false, sshEnabled: false, telnetEnabled: false, accessFilterEnabled: false,
+    },
+    // Fixed-lens ONVIF IPC: PTZ presets returns HTTP 501; imou-extras MUST NEVER be called
+    '/api/ptz/presets': statusRoute(501, 'onvif PTZ service not available on fixed camera'),
+    '/api/ptz/imou-extras': statusRoute(501, 'onvif must not call imou-extras'),
+    // Profile S-only ONVIF IPC: Storage returns HTTP 501, Users returns HTTP 403 (authority denied!)
+    '/api/storage': statusRoute(501, 'onvif does not expose storage management'),
+    '/api/storage/smart': statusRoute(501, 'onvif does not support SMART'),
+    '/api/record-schedule': statusRoute(501, 'onvif does not support record schedule'),
+    '/api/nvr/channels/live': statusRoute(501, 'single-channel ONVIF IPC'),
+    '/api/device-logs': statusRoute(501, 'onvif does not expose device logs'),
+    '/api/users-sessions': statusRoute(403, 'HTTP 403: authority denied (ter:NotAuthorized)'),
+    '/api/system/telemetry': {
+      id: ONVIF_HEROSPEED_OEM.id, cpuUsagePercent: 0, memoryTotalMB: 0, memoryFreeMB: 0,
+      memoryUsedPercent: 0, uptimeSeconds: 0, serialNumber: ONVIF_HEROSPEED_OEM.serialNumber,
+      deviceType: 'HS-IPC-400', firmwareVersion: '9.1.51.5',
+    },
+    '/api/device-time': {
+      currentTime: '2026-12-07 16:20:00', ntpEnable: true, ntpAddress: 'time.google.com',
+      ntpPort: 123, updatePeriod: 60, timeZone: 7, timeZoneDesc: 'UTC+07:00', dstEnabled: false,
+    },
+    '/api/capabilities': {
+      vendor: 'onvif', resolutions: ['2560x1440', '640x480'], videoCodecs: ['H.265', 'H.264'],
+      audioCodecs: ['PCMU'], hasWDR: true, hasPrivacyMask: false, ptzSupported: false,
+      maxPresets: 0, maxPTZSpeed: 8, supportsUsersSessions: true,
+    },
+  }, extra);
+}
+
 module.exports = {
   CAMERAS, STREAM_INFO, DEFAULTS, PIXEL, mockApi, openApp, ndjson, applyStream,
   assertNoHorizontalOverflow, assertMinTapTarget,
   SEETONG_TR38Y22, SEETONG_TR38Y51, buildSeetongOverrides,
   TVT_CELESTIAL_FULL, TVT_CELESTIAL_ONVIF_ONLY, XMEYE_4_2_NVR,
   buildTvtCelestialFullOverrides, buildTvtCelestialOnvifOnlyOverrides, buildXmeye42NvrOverrides,
+  TIANDY_TCR3440_NVR, RAYSHARP_N10256_AI, UNIVIEW_IPC212_LAPI, TPLINK_TAPO_C520WS, ONVIF_HEROSPEED_OEM,
+  WAVE1_CAMERAS,
+  buildTiandyNvrOverrides, buildRaysharpFullOverrides, buildUniviewOverrides,
+  buildTplinkTapoOverrides, buildOnvifDegradedOverrides,
 };

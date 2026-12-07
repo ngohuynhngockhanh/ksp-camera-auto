@@ -21,6 +21,7 @@ import { store } from '../../core/store.js';
 import { escapeHtml, setBusy } from '../../core/dom.js';
 import { showToast } from '../../components/toast.js';
 import { runDeviceJob } from '../cameras-results.js';
+import { isSuiteVendor, isAuthorityErr, isDegradedErr, degradedBannerHtml } from '../../core/vendors.js';
 
 const bridge = () => window.__kspCamerasBridge || {};
 const $ = id => document.getElementById(id);
@@ -86,24 +87,23 @@ function isXiongmai() {
   return vendorLower() === 'xiongmai';
 }
 
+function isWave1Suite() {
+  return isSuiteVendor(vendorLower());
+}
+
 function supportsAdvancedAudio() {
-  return isHikvision() || isDahua() || isSeetong() || isTVT() || isXiongmai();
+  return isHikvision() || isDahua() || isSeetong() || isTVT() || isXiongmai() || isWave1Suite();
 }
 
 function supportsDeterrence() {
-  return isDahua() || isTVT() || isXiongmai();
+  const v = vendorLower();
+  return isDahua() || isTVT() || isXiongmai() || v === 'tiandy' || v === 'raysharp' || v === 'uniview' || v === 'tplink';
 }
 
 function isAuthorityDeniedErr(err) {
+  if (isAuthorityErr(err)) return true;
   const m = String(err?.message || err || '').toLowerCase();
-  return (
-    m.includes('lacks required privileges') ||
-    m.includes('authority') ||
-    m.includes('forbidden') ||
-    m.includes('403') ||
-    m.includes('ret=107') ||
-    m.includes('không đủ quyền')
-  );
+  return m.includes('ret=107');
 }
 
 function clampInt(v, min, max, fallback = min) {
@@ -319,8 +319,9 @@ function renderAdvancedAudio(tile, data, detData = null) {
   const seetong = isSeetong() || String(data.vendor || '').toLowerCase() === 'seetong';
   const tvt = !seetong && (isTVT() || String(data.vendor || '').toLowerCase() === 'tvt');
   const xiongmai = !seetong && !tvt && (isXiongmai() || String(data.vendor || '').toLowerCase() === 'xiongmai');
-  const dahua = !seetong && !tvt && !xiongmai && (isDahua() || String(data.vendor || '').toLowerCase() === 'dahua');
-  const hik = !dahua && !seetong && !tvt && !xiongmai && isHikvision();
+  const suite = !seetong && !tvt && !xiongmai && (isWave1Suite() || isSuiteVendor(data.vendor));
+  const dahua = !seetong && !tvt && !xiongmai && !suite && (isDahua() || String(data.vendor || '').toLowerCase() === 'dahua');
+  const hik = !dahua && !seetong && !tvt && !xiongmai && !suite && isHikvision();
 
   const resolvedNoise = data.noiseReduction !== undefined ? !!data.noiseReduction : !!data.noiseFilter;
   const resolvedInputType = data.inputType
@@ -332,12 +333,12 @@ function renderAdvancedAudio(tile, data, detData = null) {
   const showSubAudio = seetong
     ? (data.subAudioSupported === true || data.subAudioEnabled === true || Boolean(data.subAudioCodec))
     : data.subAudioSupported !== false;
-  const showMicInput = (seetong || tvt || xiongmai)
+  const showMicInput = (seetong || tvt || xiongmai || suite)
     ? (data.micInputSupported === true || Boolean(data.inputType))
     : data.micInputSupported !== false;
   const showNoiseFilter = (data.noiseFilterSupported === false || data.noiseReductionSupported === false)
     ? false
-    : ((seetong || tvt || xiongmai)
+    : ((seetong || tvt || xiongmai || suite)
       ? (data.noiseFilterSupported === true || data.noiseReduction !== undefined || data.noiseFilter === true)
       : true);
   const showSpeaker = data.hasPlay !== false && data.speakerSupported !== false;
@@ -787,14 +788,24 @@ export async function load(tile) {
 
       if (audRes.status === 'fulfilled' && audRes.value && typeof audRes.value === 'object' && audRes.value.supported !== false) {
         const v = audRes.value;
-        if (v.vendor === 'hikvision' || v.vendor === 'dahua' || v.vendor === 'seetong' || v.vendor === 'tvt' || v.vendor === 'xiongmai' || 'mainAudioEnabled' in v || 'micVolume' in v) {
+        if (v.vendor === 'hikvision' || v.vendor === 'dahua' || v.vendor === 'seetong' || v.vendor === 'tvt' || v.vendor === 'xiongmai' || isSuiteVendor(v.vendor) || 'mainAudioEnabled' in v || 'micVolume' in v) {
           renderAdvancedAudio(tile, v, detData);
           return;
         }
       }
 
-      if ((isTVT() || isXiongmai()) && audRes.status === 'rejected' && isAuthorityDeniedErr(audRes.reason)) {
-        body.innerHTML = `<div class="ivms-warn-banner" data-testid="audio-authority-notice"><span aria-hidden="true">🔒</span><div><b>Âm thanh (Audio):</b> Tài khoản hiện tại không đủ quyền XML quản trị cho mục này.</div></div><div id="ce-aud-deterrence-host" class="section-gap"></div>`;
+      if ((isTVT() || isXiongmai() || isWave1Suite()) && audRes.status === 'rejected' && isDegradedErr(audRes.reason)) {
+        const authDenied = isAuthorityDeniedErr(audRes.reason);
+        const banner = authDenied
+          ? `<div class="ivms-warn-banner" data-testid="audio-authority-notice"><span aria-hidden="true">🔒</span><div><b>Âm thanh (Audio):</b> Tài khoản hiện tại không đủ quyền quản trị cho mục này.</div></div>`
+          : degradedBannerHtml('Âm thanh (Audio)', 'unsupported', 'audio-unsupported-notice');
+        body.innerHTML = `${banner}<div id="ce-aud-deterrence-host" class="section-gap"></div>`;
+        if (detData) renderDeterrenceCard(tile, detData);
+        return;
+      }
+
+      if (isWave1Suite() && audRes.status === 'fulfilled' && audRes.value?.supported === false) {
+        body.innerHTML = `${degradedBannerHtml('Âm thanh (Audio)', 'unsupported', 'audio-unsupported-notice')}<div id="ce-aud-deterrence-host" class="section-gap"></div>`;
         if (detData) renderDeterrenceCard(tile, detData);
         return;
       }

@@ -10,15 +10,17 @@
  * - Seetong / Topsee (TCP :8091): Full Time/Title OSD via GET/POST
  *   api/osd-config + 4-Zone Privacy Mask (704×576 normalized) via GET/POST
  *   api/privacy-mask, hiding unsupported Hikvision logo & Dahua watermark.
- * - TVT / Secuvision (NVMS-9000 XML + ONVIF) & Xiongmai / XMEye (Sofia/CGI):
- *   Full OSD (pos, time format, dual watermark/logo) via GET/POST api/osd-config
- *   + 4-Zone Privacy Mask via GET/POST api/privacy-mask (gracefully handled on 403/501).
- * - Raysharp / others: Preserves existing channel-info / channel-name / osd flow.
+ * - TVT / Secuvision (NVMS-9000 XML + ONVIF), Xiongmai / XMEye (Sofia/CGI),
+ *   Tiandy, Raysharp, Uniview / Uniarch, TP-Link VIGI / Tapo, & Generic ONVIF:
+ *   Full OSD (pos, time format, watermark/logo when supported) via GET/POST
+ *   api/osd-config + Privacy Mask via GET/POST api/privacy-mask (gracefully
+ *   handled on HTTP 403/501).
  */
 import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
 import { escapeHtml, setBusy } from '../../core/dom.js';
 import { showToast } from '../../components/toast.js';
+import { isSuiteVendor, isAuthorityErr, isDegradedErr, degradedBannerHtml } from '../../core/vendors.js';
 
 const bridge = () => window.__kspCamerasBridge || {};
 const $ = id => document.getElementById(id);
@@ -75,19 +77,17 @@ function isXiongmai() {
 }
 
 function supportsFullOsd() {
-  return isHikvision() || isDahua() || isSeetong() || isTVT() || isXiongmai();
+  return isHikvision() || isDahua() || isSeetong() || isTVT() || isXiongmai() || isSuiteVendor(vendorLower());
+}
+
+function usesDegradedOsdNotice() {
+  return isTVT() || isXiongmai() || isSuiteVendor(vendorLower());
 }
 
 function isAuthorityDeniedErr(err) {
+  if (isAuthorityErr(err)) return true;
   const m = String(err?.message || err || '').toLowerCase();
-  return (
-    m.includes('lacks required privileges') ||
-    m.includes('authority') ||
-    m.includes('forbidden') ||
-    m.includes('403') ||
-    m.includes('ret=107') ||
-    m.includes('không đủ quyền')
-  );
+  return m.includes('ret=107');
 }
 
 function clampInt(v, min, max, fallback = min) {
@@ -180,11 +180,11 @@ function renderFullOsd(osd) {
 
   const logoTitle = isTVT()
     ? 'Logo Watermark (TVT)'
-    : (isXiongmai() ? 'Logo Watermark' : 'Logo Watermark "EZVIZ"');
-  const logoLabel = (isTVT() || isXiongmai())
+    : ((isXiongmai() || isSuiteVendor(vendorLower())) ? 'Logo Watermark' : 'Logo Watermark "EZVIZ"');
+  const logoLabel = (isTVT() || isXiongmai() || isSuiteVendor(vendorLower()))
     ? 'Hiện Logo Watermark trên hình'
     : 'Hiện Logo Watermark "EZVIZ" trên hình';
-  const logoHint = (isTVT() || isXiongmai())
+  const logoHint = (isTVT() || isXiongmai() || isSuiteVendor(vendorLower()))
     ? 'Tắt tùy chọn này để ẩn logo watermark góc màn hình.'
     : 'Tắt tùy chọn này để xóa chữ/logo EZVIZ góc màn hình.';
 
@@ -599,10 +599,13 @@ export async function load(tile) {
         renderFullOsd(osdRes.value);
         if (pmRes.status === 'fulfilled' && pmRes.value && typeof pmRes.value === 'object' && pmRes.value.supported !== false) {
           renderPrivacyMask(tile, pmRes.value);
-        } else if ((isTVT() || isXiongmai()) && pmRes.status === 'rejected' && isAuthorityDeniedErr(pmRes.reason)) {
+        } else if (usesDegradedOsdNotice() && pmRes.status === 'rejected' && isDegradedErr(pmRes.reason)) {
           const wrap = ensurePrivacyWrap();
           if (wrap) {
-            wrap.innerHTML = `<div class="ivms-warn-banner" data-testid="pm-authority-notice"><span aria-hidden="true">🔒</span><div><b>Che vùng riêng tư (Privacy Mask):</b> Tài khoản hiện tại không đủ quyền XML quản trị cho mục này.</div></div>`;
+            const authDenied = isAuthorityDeniedErr(pmRes.reason);
+            wrap.innerHTML = authDenied
+              ? `<div class="ivms-warn-banner" data-testid="pm-authority-notice"><span aria-hidden="true">🔒</span><div><b>Che vùng riêng tư (Privacy Mask):</b> Tài khoản hiện tại không đủ quyền quản trị cho mục này.</div></div>`
+              : degradedBannerHtml('Che vùng riêng tư (Privacy Mask)', 'unsupported', 'pm-unsupported-notice');
           }
         } else if (isHikvision()) {
           const wrap = ensurePrivacyWrap();
@@ -614,17 +617,33 @@ export async function load(tile) {
         return;
       }
 
-      if ((isTVT() || isXiongmai()) && osdRes.status === 'rejected' && isAuthorityDeniedErr(osdRes.reason)) {
-        osdFields.innerHTML = `<div class="ivms-warn-banner" data-testid="osd-authority-notice"><span aria-hidden="true">🔒</span><div><b>Cấu hình OSD:</b> Tài khoản hiện tại không đủ quyền XML quản trị cho mục này.</div></div>`;
+      if (usesDegradedOsdNotice() && osdRes.status === 'rejected' && isAuthorityDeniedErr(osdRes.reason)) {
+        osdFields.innerHTML = `<div class="ivms-warn-banner" data-testid="osd-authority-notice"><span aria-hidden="true">🔒</span><div><b>Cấu hình OSD:</b> Tài khoản hiện tại không đủ quyền quản trị cho mục này.</div></div>`;
         setMsg('');
         return;
       }
 
       // Graceful fallback when /api/osd-config returns 404/501 or is unavailable
-      await loadLegacyOsd(tile);
+      try {
+        await loadLegacyOsd(tile);
+      } catch (legacyErr) {
+        if (!ctx || ctx.tile !== tile) return;
+        if (usesDegradedOsdNotice() && (isDegradedErr(legacyErr) || (osdRes.status === 'rejected' && isDegradedErr(osdRes.reason)))) {
+          osdFields.innerHTML = degradedBannerHtml('Cấu hình OSD', isAuthorityDeniedErr(legacyErr) ? 'authority' : 'unsupported', 'osd-degraded-notice');
+          setMsg('');
+          return;
+        }
+        throw legacyErr;
+      }
       if (!ctx || ctx.tile !== tile) return;
       if (pmRes.status === 'fulfilled' && pmRes.value && typeof pmRes.value === 'object' && pmRes.value.supported !== false) {
         renderPrivacyMask(tile, pmRes.value);
+      } else if (usesDegradedOsdNotice() && pmRes.status === 'rejected' && isDegradedErr(pmRes.reason)) {
+        const wrap = ensurePrivacyWrap();
+        if (wrap) {
+          const authDenied = isAuthorityDeniedErr(pmRes.reason);
+          wrap.innerHTML = degradedBannerHtml('Che vùng riêng tư (Privacy Mask)', authDenied ? 'authority' : 'unsupported', authDenied ? 'pm-authority-notice' : 'pm-unsupported-notice');
+        }
       }
       setMsg('');
       return;

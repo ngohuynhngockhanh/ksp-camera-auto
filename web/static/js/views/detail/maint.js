@@ -7,7 +7,8 @@
  * - Device Time / NTP / ZONEANDDST
  * - Auto-Reboot schedule
  * - Security & Device Capabilities (Hikvision + Dahua)
- * - 6 SmartPSS / NVR Operations Cards (Dahua/KBVision/Imou, TVT/Secuvision, Xiongmai/XMEye):
+ * - 6 SmartPSS / NVR Operations Cards (Dahua/KBVision/Imou, TVT/Secuvision,
+ *   Xiongmai/XMEye, Tiandy, Raysharp, Uniview/Uniarch, TP-Link VIGI/Tapo, ONVIF):
  *   1. HDD / SD S.M.A.R.T. & Disk Health (/api/storage/smart)
  *   2. System Telemetry CPU / RAM / Uptime (/api/system/telemetry)
  *   3. NVR Channels Live, LAN Discover & Manage (/api/nvr/channels/{live,discover,manage})
@@ -21,6 +22,14 @@ import { store } from '../../core/store.js';
 import { copyText, escapeHtml, setBusy, showConfirm } from '../../core/dom.js';
 import { showToast } from '../../components/toast.js';
 import { checkNvrHealth, nvrStatusLabel } from '../nvr.js';
+import {
+  VENDOR_IDS,
+  defaultPortForVendor,
+  isSuiteVendor,
+  isAuthorityErr,
+  isDegradedErr,
+  degradedBannerHtml,
+} from '../../core/vendors.js';
 
 const $ = id => document.getElementById(id);
 
@@ -78,7 +87,7 @@ const DST_BIAS_OPTIONS = [
   [120, '120 phút'],
 ];
 
-const NVR_PROTOCOLS = ['Private', 'ONVIF', 'RTSP', 'TVT', 'NETIP'];
+const NVR_PROTOCOLS = ['Private', 'ONVIF', 'RTSP', 'TVT', 'NETIP', 'Tiandy', 'Uniview', 'VIGI', 'Raysharp'];
 
 let ctx = null;
 let deviceTimeRefreshTimer = null;
@@ -105,25 +114,47 @@ function isXiongmaiCam(c) {
   return (c?.vendor || '').toLowerCase() === 'xiongmai';
 }
 
+function isTiandyCam(c) {
+  return (c?.vendor || '').toLowerCase() === 'tiandy';
+}
+
+function isRaysharpCam(c) {
+  return (c?.vendor || '').toLowerCase() === 'raysharp';
+}
+
+function isUniviewCam(c) {
+  return (c?.vendor || '').toLowerCase() === 'uniview';
+}
+
+function isTPLinkCam(c) {
+  return (c?.vendor || '').toLowerCase() === 'tplink';
+}
+
+function isONVIFCam(c) {
+  return (c?.vendor || '').toLowerCase() === 'onvif';
+}
+
+function isWave1Cam(c) {
+  return isSuiteVendor(c?.vendor);
+}
+
+function isGracefulMaintVendor(c) {
+  return isTVTCam(c) || isXiongmaiCam(c) || isWave1Cam(c);
+}
+
 function isSmartpssVendor(c) {
-  return isDahuaCam(c) || isTVTCam(c) || isXiongmaiCam(c);
+  return isDahuaCam(c) || isTVTCam(c) || isXiongmaiCam(c) || isWave1Cam(c);
 }
 
 function isAuthorityDeniedErr(err) {
+  if (isAuthorityErr(err)) return true;
   const m = String(err?.message || err || '').toLowerCase();
-  return (
-    m.includes('lacks required privileges') ||
-    m.includes('authority') ||
-    m.includes('forbidden') ||
-    m.includes('403') ||
-    m.includes('ret=107') ||
-    m.includes('không đủ quyền')
-  );
+  return m.includes('ret=107');
 }
 
 function renderMaintAuthorityNotice(el, label, testId) {
   if (!el) return;
-  el.innerHTML = `<div class="ivms-warn-banner" data-testid="${escapeHtml(testId)}"><span aria-hidden="true">🔒</span><div><b>${escapeHtml(label)}:</b> Tài khoản hiện tại không đủ quyền XML quản trị cho mục này.</div></div>`;
+  el.innerHTML = `<div class="ivms-warn-banner" data-testid="${escapeHtml(testId)}"><span aria-hidden="true">🔒</span><div><b>${escapeHtml(label)}:</b> Tài khoản hiện tại không đủ quyền quản trị cho mục này.</div></div>`;
 }
 
 function clearTimeTimer() {
@@ -358,8 +389,14 @@ async function renderStorage(c) {
       )));
   } catch (e) {
     if (!isActiveCam(c)) return;
-    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+    if (isGracefulMaintVendor(c) && isAuthorityDeniedErr(e)) {
       renderMaintAuthorityNotice($('maint-storage'), 'Ổ cứng / Lưu trữ', 'storage-authority-notice');
+      return;
+    }
+    if (isGracefulMaintVendor(c) && isDegradedErr(e)) {
+      if ($('maint-storage')) {
+        $('maint-storage').innerHTML = degradedBannerHtml('Ổ cứng / Lưu trữ', 'unsupported', 'storage-unsupported-notice');
+      }
       return;
     }
     if ($('maint-storage')) $('maint-storage').innerHTML = `<p class="msg err">Lỗi đọc bộ nhớ: ${escapeHtml(e.message)}</p>`;
@@ -576,7 +613,7 @@ async function renderRecordSchedule(c) {
     renderRecordScheduleBody(c, data || {});
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-record-schedule')) return;
-    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+    if (isGracefulMaintVendor(c) && isAuthorityDeniedErr(e)) {
       renderMaintAuthorityNotice(el, 'Lịch ghi hình (Record Schedule)', 'record-schedule-authority-notice');
     } else if (isSmartpssVendor(c)) {
       el.innerHTML = '';
@@ -609,7 +646,19 @@ function renderSecurityBody(c, sec) {
     const accessFilter = !!(sec.accessFilterEnabled ?? sec.accessFilterEnable);
     const limited = !!sec.authorityLimited;
     const denied = Array.isArray(sec.deniedTables) ? sec.deniedTables : [];
-    const secBadgeText = isTVTCam(c) ? 'TVT Security' : (isXiongmaiCam(c) ? 'XMEye Security' : 'DVRIP Security');
+    const secBadgeText = isTVTCam(c)
+      ? 'TVT Security'
+      : (isXiongmaiCam(c)
+        ? 'XMEye Security'
+        : (isTiandyCam(c)
+          ? 'Tiandy Security'
+          : (isRaysharpCam(c)
+            ? 'Raysharp Security'
+            : (isUniviewCam(c)
+              ? 'Uniview Security'
+              : (isTPLinkCam(c)
+                ? 'TP-Link Security'
+                : (isONVIFCam(c) ? 'ONVIF Security' : 'DVRIP Security'))))));
 
     const badge = limited
       ? '<span class="badge warn" data-testid="maint-sec-authority-limited">🔒 Giới hạn quyền</span>'
@@ -893,7 +942,7 @@ async function renderSecurity(c) {
     renderSecurityBody(c, sec || {});
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-security')) return;
-    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+    if (isGracefulMaintVendor(c) && isAuthorityDeniedErr(e)) {
       renderMaintAuthorityNotice(el, 'Bảo mật & Tên thiết bị', 'maint-sec-authority-notice');
     } else if (isSmartpssVendor(c)) {
       el.innerHTML = '';
@@ -972,7 +1021,17 @@ async function renderCapabilities(c) {
 
     const smartpssLabel = isTVTCam(c)
       ? 'Tính năng TVT NVMS / ONVIF'
-      : (isXiongmaiCam(c) ? 'Tính năng Xiongmai / XMEye' : 'Tính năng SmartPSS DVRIP');
+      : (isXiongmaiCam(c)
+        ? 'Tính năng Xiongmai / XMEye'
+        : (isTiandyCam(c)
+          ? 'Tính năng Tiandy Dual-Auth'
+          : (isRaysharpCam(c)
+            ? 'Tính năng Raysharp HTTP JSON'
+            : (isUniviewCam(c)
+              ? 'Tính năng Uniview / Uniarch LAPI'
+              : (isTPLinkCam(c)
+                ? 'Tính năng TP-Link VIGI / Tapo'
+                : (isONVIFCam(c) ? 'Tính năng ONVIF Profile S/T/G' : 'Tính năng SmartPSS DVRIP'))))));
     const smartpssGroup = smartpssFlags.length
       ? `<div class="cap-group">
           <span class="cap-group-label">${escapeHtml(smartpssLabel)}</span>
@@ -1002,7 +1061,7 @@ async function renderCapabilities(c) {
     </details>`;
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-capabilities')) return;
-    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+    if (isGracefulMaintVendor(c) && isAuthorityDeniedErr(e)) {
       renderMaintAuthorityNotice(el, 'Khả năng Thiết bị (Capabilities)', 'capabilities-authority-notice');
     } else if (isSmartpssVendor(c) || isSeetongCam(c)) {
       el.innerHTML = '';
@@ -1164,7 +1223,7 @@ async function renderSmartpssSmart(c) {
     $('smartpss-smart-refresh')?.addEventListener('click', () => renderSmartpssSmart(c));
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-smartpss-smart')) return;
-    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+    if (isGracefulMaintVendor(c) && isAuthorityDeniedErr(e)) {
       renderMaintAuthorityNotice(el, 'Sức khỏe Ổ cứng (HDD S.M.A.R.T.)', 'smart-authority-notice');
     } else {
       el.innerHTML = '';
@@ -1194,7 +1253,7 @@ async function renderSmartpssTelemetry(c) {
     const memPct = Number.isFinite(Number(t.memoryUsedPercent))
       ? Math.max(0, Math.min(100, Math.round(Number(t.memoryUsedPercent))))
       : (memTotal > 0 ? Math.round((memUsed / memTotal) * 100) : 0);
-    const hideEmptyCpu = (isTVTCam(c) || isXiongmaiCam(c)) && cpu === 0 && memTotal === 0;
+    const hideEmptyCpu = isGracefulMaintVendor(c) && cpu === 0 && memTotal === 0;
 
     const barCls = pct => (pct >= 90 ? 'is-critical' : (pct >= 75 ? 'is-warning' : 'is-healthy'));
 
@@ -1207,7 +1266,17 @@ async function renderSmartpssTelemetry(c) {
 
     const teleSource = isTVTCam(c)
       ? 'Thông tin hệ thống TVT NVMS / ONVIF'
-      : (isXiongmaiCam(c) ? 'Thông tin hệ thống Xiongmai / Sofia' : 'Tài nguyên thời gian thực qua DVRIP');
+      : (isXiongmaiCam(c)
+        ? 'Thông tin hệ thống Xiongmai / Sofia'
+        : (isTiandyCam(c)
+          ? 'Thông tin hệ thống Tiandy Dual-Auth'
+          : (isRaysharpCam(c)
+            ? 'Thông tin hệ thống Raysharp HTTP JSON'
+            : (isUniviewCam(c)
+              ? 'Thông tin hệ thống Uniview LAPI'
+              : (isTPLinkCam(c)
+                ? 'Thông tin hệ thống TP-Link VIGI / Tapo'
+                : (isONVIFCam(c) ? 'Thông tin thiết bị ONVIF' : 'Tài nguyên thời gian thực qua DVRIP'))))));
     const authBadge = t.authorityLimited
       ? '<span class="badge warn" data-testid="telemetry-authority-limited">🔒 Giới hạn quyền</span>'
       : '';
@@ -1255,7 +1324,7 @@ async function renderSmartpssTelemetry(c) {
     $('smartpss-telemetry-refresh')?.addEventListener('click', () => renderSmartpssTelemetry(c));
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-smartpss-telemetry')) return;
-    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+    if (isGracefulMaintVendor(c) && isAuthorityDeniedErr(e)) {
       renderMaintAuthorityNotice(el, 'Tài nguyên Hệ thống (System Telemetry)', 'telemetry-authority-notice');
     } else {
       el.innerHTML = '';
@@ -1298,7 +1367,7 @@ async function renderSmartpssNvrChannels(c) {
 
     const zeroBased = channels.some(ch => Number(ch.channel) === 0);
     const displayChNum = chNum => (zeroBased ? Number(chNum) + 1 : Number(chNum));
-    const defaultPort = isTVTCam(c) ? 80 : (isXiongmaiCam(c) ? 34567 : 37777);
+    const defaultPort = defaultPortForVendor(c.vendor);
     const readOnly = !!res?.authorityLimited;
 
     const rows = channels.map((ch, i) => {
@@ -1609,7 +1678,7 @@ async function renderSmartpssNvrChannels(c) {
     });
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-smartpss-nvr-channels')) return;
-    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+    if (isGracefulMaintVendor(c) && isAuthorityDeniedErr(e)) {
       renderMaintAuthorityNotice(el, 'Kênh NVR Trực tiếp (NVR Channels)', 'nvr-ch-authority-notice');
     } else {
       el.innerHTML = '';
@@ -1740,7 +1809,7 @@ async function renderSmartpssLogs(c) {
     });
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-smartpss-logs')) return;
-    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+    if (isGracefulMaintVendor(c) && isAuthorityDeniedErr(e)) {
       renderMaintAuthorityNotice(el, 'Nhật ký Hệ thống (Device Audit Logs)', 'logs-authority-notice');
     } else {
       el.innerHTML = '';
@@ -1764,7 +1833,7 @@ async function renderSmartpssUsersSessions(c) {
     }
 
     const limited = !!res.authorityLimited;
-    const supportsKick = !isTVTCam(c) && !isXiongmaiCam(c) && res.kickSupported !== false;
+    const supportsKick = !isGracefulMaintVendor(c) && res.kickSupported !== false;
     const users = Array.isArray(res.users) ? res.users : [];
     const groups = Array.isArray(res.groups) ? res.groups : [];
     const sessions = Array.isArray(res.sessions) ? res.sessions : [];
@@ -1975,7 +2044,7 @@ async function renderSmartpssUsersSessions(c) {
     });
   } catch (e) {
     if (!isActiveCam(c) || !$('maint-smartpss-users')) return;
-    if ((isTVTCam(c) || isXiongmaiCam(c)) && isAuthorityDeniedErr(e)) {
+    if (isGracefulMaintVendor(c) && isAuthorityDeniedErr(e)) {
       renderMaintAuthorityNotice(el, 'Tài khoản & Phiên đăng nhập', 'users-authority-notice');
     } else {
       el.innerHTML = '';
@@ -1993,7 +2062,15 @@ function renderSmartpssConfigBackup(c) {
 
   const portLabel = isTVTCam(c)
     ? 'TVT/HTTP/RTSP'
-    : (isXiongmaiCam(c) ? 'Sofia/HTTP/RTSP' : 'DVRIP/HTTP/RTSP');
+    : (isXiongmaiCam(c)
+      ? 'Sofia/HTTP/RTSP'
+      : (isTiandyCam(c)
+        ? 'Tiandy HTTP 80/8081 & RTSP'
+        : (isRaysharpCam(c)
+          ? 'Raysharp HTTP/RTSP'
+          : (isUniviewCam(c)
+            ? 'Uniview LAPI HTTP/RTSP'
+            : (isTPLinkCam(c) ? 'TP-Link HTTPS/RTSP/ONVIF' : 'DVRIP/HTTP/RTSP')))));
 
   el.innerHTML = `<section class="pf-group" data-testid="smartpss-config-backup">
     <header class="pf-group-head">
@@ -2176,16 +2253,23 @@ async function renderDeviceTime(c) {
     const isSeetong = isSeetongCam(c);
     const isTVT = isTVTCam(c);
     const isXiongmai = isXiongmaiCam(c);
-    const tzLabel = (isHik || isSeetong || isTVT || isXiongmai) ? 'Múi giờ (UTC±giờ)' : 'Mã timezone Dahua';
+    const isWave1 = isWave1Cam(c);
+    const tzLabel = (isHik || isSeetong || isTVT || isXiongmai || isWave1) ? 'Múi giờ (UTC±giờ)' : 'Mã timezone Dahua';
     const tzHint = isSeetong
       ? 'Việt Nam: múi giờ +7 (UTC+07:00, mã Seetong 1140 = 720 + 420 phút), tắt DST. Sai ngày giờ sẽ làm mốc thời gian OSD và sự kiện bị lệch.'
       : (isTVT
         ? 'Hỗ trợ POSIX TZ & DST (ví dụ Việt Nam UTC+07:00 tắt DST, hoặc Úc AEDT UTC+10/+11 bật DST).'
         : (isXiongmai
           ? 'Việt Nam: múi giờ +7 (UTC+07:00, Sofia timeMin = -420), tắt DST. Sai ngày giờ sẽ làm lệch lịch ghi và tìm kiếm video.'
-          : (isHik
-            ? 'Việt Nam: múi giờ 7 (UTC+07:00), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.'
-            : 'Việt Nam trên firmware này: mã 12, tên Bangkok (UTC+7), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.')));
+          : (isTiandyCam(c)
+            ? 'Việt Nam: múi giờ +7 (UTC+07:00, định dạng Tiandy CST+7:00:00), tắt DST.'
+            : (isONVIFCam(c)
+              ? 'Việt Nam: múi giờ +7 (UTC+07:00), tắt DST. Đồng bộ giờ chính xác giúp tránh lỗi xác thực WS-UsernameToken ONVIF.'
+              : (isWave1
+                ? 'Việt Nam: múi giờ +7 (UTC+07:00), tắt DST. Sai ngày giờ sẽ làm lệch mốc OSD và lịch tìm kiếm video.'
+                : (isHik
+                  ? 'Việt Nam: múi giờ 7 (UTC+07:00), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.'
+                  : 'Việt Nam trên firmware này: mã 12, tên Bangkok (UTC+7), tắt DST. Sai ngày giờ sẽ làm video xuất hiện nhầm ngày trên timeline.'))))));
 
     const hasTzIndex = t.timezoneIndex !== undefined && t.timezoneIndex !== null;
     const hasDst = t.dstEnabled !== undefined && t.dstEnabled !== null;
@@ -2232,6 +2316,10 @@ async function renderDeviceTime(c) {
     deviceTimeRefreshTimer = setTimeout(() => renderDeviceTime(c), 60000);
   } catch (e) {
     if (!isActiveCam(c)) return;
+    if (isGracefulMaintVendor(c) && isDegradedErr(e)) {
+      el.innerHTML = degradedBannerHtml('Ngày giờ & NTP', isAuthorityDeniedErr(e) ? 'authority' : 'unsupported', 'time-degraded-notice');
+      return;
+    }
     el.innerHTML = `<p class="msg err">Lỗi đọc ngày giờ/NTP: ${escapeHtml(e.message)}</p>`;
     clearTimeTimer();
     deviceTimeRefreshTimer = setTimeout(() => renderDeviceTime(c), 60000);
@@ -2298,11 +2386,14 @@ export async function load(cam) {
   const isSeetong = isSeetongCam(cam);
   const isTVT = isTVTCam(cam);
   const isXiongmai = isXiongmaiCam(cam);
-  const isSmartpss = isDahua || isTVT || isXiongmai;
+  const isONVIF = isONVIFCam(cam);
+  const isWave1 = isWave1Cam(cam);
+  const isSmartpss = isDahua || isTVT || isXiongmai || isWave1;
   const supportsSuite = isHik || isSmartpss;
   const supportsCapabilities = isHik || isSmartpss || isSeetong;
-  const supportsMaint = ['dahua', 'raysharp', 'xiongmai', 'tvt', 'hikvision', 'seetong'].includes(cam.vendor);
-  const supportsAutoReboot = ['dahua', 'raysharp', 'xiongmai', 'tvt', 'seetong'].includes(cam.vendor);
+  const supportsMaint = VENDOR_IDS.includes((cam.vendor || '').toLowerCase());
+  const supportsAutoReboot = ['dahua', 'raysharp', 'xiongmai', 'tvt', 'seetong', 'tiandy', 'uniview', 'tplink'].includes((cam.vendor || '').toLowerCase());
+  const supportsBackupCard = isSmartpss && !isONVIF;
 
   let html = '<div class="row"><button class="btn btn-danger" type="button" id="maint-reboot-btn">Khởi động lại camera</button></div>';
   if (supportsMaint) {
@@ -2350,7 +2441,7 @@ export async function load(cam) {
     suiteTasks.push(renderCapabilities(cam));
   }
   if (isSmartpss) {
-    renderSmartpssConfigBackup(cam);
+    if (supportsBackupCard) renderSmartpssConfigBackup(cam);
     suiteTasks.push(
       renderSmartpssSmart(cam),
       renderSmartpssTelemetry(cam),
@@ -2388,9 +2479,9 @@ export async function load(cam) {
       }
     } catch (e) {
       if (!isActiveCam(cam)) return;
-      if ((isTVT || isXiongmai) && isAuthorityDeniedErr(e)) {
+      if ((isTVT || isXiongmai || isWave1) && isAuthorityDeniedErr(e)) {
         renderMaintAuthorityNotice($('maint-autoreboot'), 'Tự khởi động lại (Auto-Reboot)', 'autoreboot-authority-notice');
-      } else if (isSeetong || isTVT || isXiongmai) {
+      } else if (isSeetong || isTVT || isXiongmai || isWave1) {
         if ($('maint-autoreboot-head')) $('maint-autoreboot-head').hidden = true;
         if ($('maint-autoreboot')) $('maint-autoreboot').innerHTML = '';
       } else if ($('maint-autoreboot')) {

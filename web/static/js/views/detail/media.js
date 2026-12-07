@@ -6,6 +6,7 @@ import { api } from '../../core/api.js';
 import { store } from '../../core/store.js';
 import { escapeHtml } from '../../core/dom.js';
 import { runDeviceJob } from '../cameras-results.js';
+import { isDegradedErr, isAuthorityErr, degradedBannerHtml } from '../../core/vendors.js';
 
 const bridge = () => window.__kspCamerasBridge || {};
 const $ = id => document.getElementById(id);
@@ -106,7 +107,10 @@ export async function loadVideo(tile) {
     const raw = await api.post('api/probe', { id: tile.camId, timeoutSeconds: store.timeoutSec() });
     if (!ctx || ctx.tile !== tile) return;
     const infos = bridge().rememberProbeResult?.(tile.camId, raw) || (Array.isArray(raw) ? raw : (raw?.streams || []));
-    const mine = infos.filter(s => s.channel === tile.channel + 1);
+    let mine = infos.filter(s => s.channel === tile.channel + 1);
+    if (!mine.length && tile.channel === 0) {
+      mine = infos.filter(s => s.channel === 0);
+    }
     if (!mine.length) {
       body.innerHTML = '<p class="muted">Không đọc được thông số video cho kênh này.</p>';
       return;
@@ -152,8 +156,13 @@ export async function loadVideo(tile) {
       btn.addEventListener('click', () => saveVideoStream(tile, parseInt(btn.dataset.saveStream, 10), btn)));
   } catch (e) {
     if (!ctx || ctx.tile !== tile) return;
-    body.innerHTML = '';
-    setMsg('ce-vid-msg', 'Lỗi: ' + e.message, 'err');
+    if (isDegradedErr(e)) {
+      body.innerHTML = degradedBannerHtml('Cấu hình Video', isAuthorityErr(e) ? 'authority' : 'unsupported', 'video-degraded-notice');
+      setMsg('ce-vid-msg', '');
+    } else {
+      body.innerHTML = '';
+      setMsg('ce-vid-msg', 'Lỗi: ' + e.message, 'err');
+    }
   }
 }
 
@@ -207,8 +216,13 @@ export async function loadAudio(tile) {
     });
   } catch (e) {
     if (!ctx || ctx.tile !== tile) return;
-    body.innerHTML = '';
-    setMsg('ce-aud-msg', 'Lỗi: ' + e.message, 'err');
+    if (isDegradedErr(e)) {
+      body.innerHTML = degradedBannerHtml('Âm thanh', isAuthorityErr(e) ? 'authority' : 'unsupported', 'audio-degraded-notice');
+      setMsg('ce-aud-msg', '');
+    } else {
+      body.innerHTML = '';
+      setMsg('ce-aud-msg', 'Lỗi: ' + e.message, 'err');
+    }
   }
 }
 

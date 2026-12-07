@@ -1,19 +1,12 @@
 /**
- * Phase 1 Dashboard View: 4 core KPIs + 7-vendor breakdown + Box Telemetry Card (/api/system/metrics).
+ * Phase 1 Dashboard View: 4 core KPIs + 10-vendor breakdown + Box Telemetry Card (/api/system/metrics).
  */
 import { api } from '../core/api.js';
 import { escapeHtml } from '../core/dom.js';
 import { store } from '../core/store.js';
+import { VENDORS } from '../core/vendors.js';
 
-const VENDOR_LABELS = [
-  ['dahua', 'Dahua / KB'],
-  ['hikvision', 'Hikvision'],
-  ['tiandy', 'Tiandy'],
-  ['raysharp', 'Raysharp'],
-  ['xiongmai', 'Xiongmai'],
-  ['tvt', 'TVT'],
-  ['seetong', 'Seetong'],
-];
+const VENDOR_LABELS = VENDORS.map(v => [v.id, v.short]);
 
 let metricsLoadedOnce = false;
 

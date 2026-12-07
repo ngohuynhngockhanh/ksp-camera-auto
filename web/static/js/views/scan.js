@@ -7,6 +7,7 @@ import { escapeHtml, setBusy } from '../core/dom.js';
 import { store } from '../core/store.js';
 import { showToast } from '../components/toast.js';
 import { runSseJob } from '../components/sse-job-runner.js';
+import { vendorBadgeClass, vendorLabel } from '../core/vendors.js';
 
 const bridge = () => window.__kspOpsBridge || window.__kspCamerasBridge || {};
 
@@ -27,6 +28,11 @@ export function scanVendorClass(value) {
   if (/(^|[^a-z0-9])(xiongmai|xmeye|icsee|vitacam|jftech|sofia|nbd80[a-z0-9-]*)([^a-z0-9]|$)/.test(text)) return 'xiongmai';
   if (/(^|[^a-z0-9])(tvt|nvms|secuvision|celestial|nvr-08|td-33|td-31)([^a-z0-9]|$)/.test(text)) return 'tvt';
   if (/(seetong|topsee|tpsee|tr38y|dm36x_ipnc|onvif_ipnc)/i.test(text)) return 'seetong';
+  if (/(^|[^a-z0-9])(tiandy|nvss|tc-[chnr][0-9a-z-]*)([^a-z0-9]|$)/.test(text)) return 'tiandy';
+  if (/(^|[^a-z0-9])(tp-?link|tapo|vigi|nvr[12]0[0-9]{2}[a-z0-9-]*)([^a-z0-9]|$)/.test(text)) return 'tplink';
+  if (/(^|[^a-z0-9])(uniview|uniarch|unv|ipc[0-9]{3,4}[a-z0-9-]*|nvr[35]0[0-9][a-z0-9-]*|uac-[a-z0-9-]*)([^a-z0-9]|$)/.test(text)) return 'uniview';
+  if (/(^|[^a-z0-9])(herospeed|longse|vantech|questek|hanwha|wisenet|axis|bosch|yoosee|v380)([^a-z0-9]|$)/.test(text)) return 'onvif';
+  if (text === 'onvif' || text === 'generic onvif' || text === 'onvif-generic') return 'onvif';
   return '';
 }
 
@@ -44,12 +50,15 @@ export function normalizeScanResult(raw) {
   if (!vendor && reportedPort === 8000) vendor = 'hikvision';
   if (!vendor && reportedPort === 34567) vendor = 'xiongmai';
   if (!vendor && reportedPort === 8091) vendor = 'seetong';
+  if (!vendor && reportedPort === 2020) vendor = 'tplink';
   if (!vendor) vendor = String(result.vendor == null ? '' : result.vendor).trim();
   let port = reportedPort;
   if (!port && vendor === 'dahua') port = 37777;
   if (!port && vendor === 'hikvision') port = 8000;
   if (!port && vendor === 'xiongmai') port = 34567;
   if (!port && vendor === 'tvt') port = 80;
+  if (!port && (vendor === 'tiandy' || vendor === 'raysharp' || vendor === 'uniview' || vendor === 'onvif')) port = 80;
+  if (vendor === 'tplink' && (!port || port === 2020 || port === 20002)) port = 443;
   if (vendor === 'seetong' && (!port || (port === 80 && /^(onvif|http)$/i.test(String(result.via || '').trim())))) port = 8091;
   return { ...result, vendor, port };
 }
@@ -107,7 +116,7 @@ export function renderScanResults() {
         <td class="cell-check"><input type="checkbox" class="scan-cb" data-scan-idx="${i}" aria-label="Chọn ${escapeHtml(r.ip)}"></td>
         <td data-label="IP">${escapeHtml(r.ip)}</td>
         <td data-label="Cổng">${r.port ? escapeHtml(String(r.port)) : ''}</td>
-        <td data-label="Hãng">${escapeHtml(r.vendor || '')}</td>
+        <td data-label="Hãng">${r.vendor ? `<span class="vendor-chip ${vendorBadgeClass(r.vendor)}" title="${escapeHtml(vendorLabel(r.vendor))}">${escapeHtml(r.vendor)}</span>` : ''}</td>
         <td data-label="Model">${escapeHtml(r.model || '')}</td>
         <td data-label="MAC">${escapeHtml(r.mac || '')}</td>
         <td data-label="Nguồn">${escapeHtml(r.via || '')}</td>

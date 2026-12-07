@@ -3,21 +3,25 @@ id: nhap-shinobi
 title: "Nhập từ Shinobi"
 section: import
 order: 10
-keywords: [nhập shinobi, shinobi, import, nhập camera, monitor, json, rtsp, mpeg4, mpeg4cif, chID, tvt, xiongmai, xmeye, 34567, seetong, topsee, 8091, g.711, acodec, cli, dòng lệnh, đầu ghi, chuyển hệ thống, nhập hàng loạt, kho camera]
+keywords: [nhập shinobi, shinobi, import, nhập camera, monitor, json, rtsp, mpeg4, mpeg4cif, chID, tvt, xiongmai, xmeye, 34567, seetong, topsee, 8091, tiandy, raysharp, uniview, uniarch, media video1, unicast, tp-link, vigi, tapo, stream1, stream2, onvif, g.711, acodec, cli, dòng lệnh, đầu ghi, chuyển hệ thống, nhập hàng loạt, kho camera]
 ui: "#import"
 covers: ["/api/import"]
-related: [kho-camera, quet-lan, dong-lenh]
+related: [kho-camera, quet-lan, dong-lenh, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
 Nhập nhanh nhiều camera cùng lúc từ file cấu hình **monitor JSON của
 Shinobi** (NVR mã nguồn mở), thay vì gõ tay từng cam. Công cụ tự bóc IP và
-tài khoản/mật khẩu, tự đoán **Hãng** từ đường dẫn RTSP: `/Streaming/Channels`
-→ Hikvision, `/cam/realmonitor` → Dahua/KBVision, **`/chID=...&streamType=...`**
-→ **TVT / Secuvision (cổng `80`)**, **`/user=..._channel=..._stream=...`** →
-**Xiongmai / XMEye (cổng `34567`)**, **`/mpeg4` / `/mpeg4cif`** (hoặc truy vấn
-`username=...&password=<md5>`) → **Seetong / Topsee (cổng `8091`)**,
-`/rtsp/streaming` → Raysharp.
+tài khoản/mật khẩu, tự đoán **Hãng** và cổng cấu hình từ đường dẫn RTSP:
+`/Streaming/Channels` → Hikvision (`80`/`8000`), `/cam/realmonitor` →
+Dahua/KBVision (`37777`), **`/chID=...&streamType=...`** → **TVT / Secuvision
+(`80`)**, **`/user=..._channel=..._stream=...`** → **Xiongmai / XMEye
+(`34567`)**, **`/mpeg4` / `/mpeg4cif`** (hoặc `username=...&password=<md5>`) →
+**Seetong / Topsee (`8091`)**, **`/rtsp/streaming`** → **Raysharp (`80`)**,
+**`/<ch>/<stream>?transmode=unicast&profile=vaom|vam`** → **Tiandy (`80`)**,
+**`/media/video1|2`** (IPC) & **`/unicast/c<N>/s0|s1/live`** (NVR) → **Uniview
+/ Uniarch (`80`)**, và **`/stream1` / `/stream2`** (hoặc `/ch<N>/stream1`) →
+**TP-Link VIGI / Tapo (`443`)**.
 
 ## Cách dùng
 
@@ -44,21 +48,25 @@ máy chủ không mở trình duyệt):
 
 Lệnh này đọc file JSON, nạp thẳng vào file cấu hình camera rồi thoát (không
 chạy web server). Xem thêm các cờ dòng lệnh khác ở bài
-[Dòng lệnh & build](#help/dong-lenh).
+[Tham số dòng lệnh](#help/dong-lenh).
 
 ## Lưu ý
 
 - Công cụ đoán **Hãng** dựa vào đường dẫn RTSP trong JSON:
   - `/mpeg4`, `/mpeg4cif` hoặc đường dẫn chứa `username=...&password=` được tự
-    động nhận diện là **Seetong / Topsee** với cổng cấu hình mặc định
-    **`8091`** (tránh bị gán nhầm sang Hikvision).
-  - Nếu đường dẫn RTSP không khớp mẫu của hãng nào, mặc định gán là Hikvision —
-    hãy kiểm tra lại sau khi nhập.
-- **Lưu ý riêng khi đồng bộ ngược Seetong lên Shinobi**: vì camera **Seetong /
-  Topsee** (`TR38Y22` / `TR38Y51`) chỉ xuất âm thanh **G.711 (PCMU 8 kHz)**
-  chứ không có AAC, hệ thống tự động tạo URL RTSP `/mpeg4` (xác thực MD5 chữ
-  thường) và đặt **`acodec = no`** để bảo đảm 0% CPU transcode trên hộp ghi
-  hình ARM.
+    động nhận diện là **Seetong / Topsee** (`8091`).
+  - `/rtsp/streaming` → **Raysharp** (`80`); `/1/1?transmode=unicast&profile=vaom`
+    (hoặc `vam`) → **Tiandy** (`80`); `/media/video1|2` và `/unicast/cN/s0/live`
+    → **Uniview / Uniarch** (`80`); `/stream1` / `/stream2` → **TP-Link VIGI /
+    Tapo** (`443`).
+  - Đầu ghi **Tiandy NVR** dùng đường dẫn `/cam/realmonitor` giống Dahua, và các
+    camera **ONVIF Đa Hãng (OEM)** có đường dẫn tùy biến không khớp mẫu trên —
+    hãy kiểm tra và đổi đúng cột **Hãng** / **Cổng** trong [Kho
+    camera](#help/kho-camera) sau khi nhập.
+- **Lưu ý khi đồng bộ ngược lên Shinobi**: với **Seetong**, **TVT**, **Tiandy**,
+  **Raysharp** và **Uniview** dùng âm thanh **G.711 (PCMU/PCMA)**, nên giữ
+  **`acodec = no`** để bảo đảm `0% CPU` transcode trên hộp ghi hình ARM (riêng
+  Seetong tự dùng URL `/mpeg4` xác thực MD5 chữ thường).
 - Tài khoản/mật khẩu lấy từ URL RTSP (`rtsp://user:pass@...`) hoặc từ trường
   `muser`/`mpass` trong JSON của Shinobi.
 - Cổng Hik/Dahua/Seetong nhập ở đây là **cổng cấu hình** (ISAPI `80`, DVRIP

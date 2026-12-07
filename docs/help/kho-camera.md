@@ -3,10 +3,10 @@ id: kho-camera
 title: "Kho camera: thêm, sửa, xóa"
 section: cameras
 order: 10
-keywords: [kho camera, thêm cam, thêm camera, sửa camera, xóa camera, đổi tên, host, IP, cổng, port, dahua, kbvision, hikvision, tvt, secuvision, nvms, xiongmai, xmeye, icsee, 34567, seetong, topsee, tpsee, 8091, H.265+, tài khoản, mật khẩu, mã hóa, danh sách camera]
+keywords: [kho camera, thêm cam, thêm camera, sửa camera, xóa camera, đổi tên, host, IP, cổng, port, dahua, kbvision, hikvision, tvt, secuvision, nvms, xiongmai, xmeye, icsee, 34567, seetong, topsee, tpsee, 8091, tiandy, 8081, raysharp, advantech, lorex, swann, uniview, uniarch, lapi, tp-link, tplink, vigi, tapo, 443, 2020, onvif, H.265+, tài khoản, mật khẩu, mã hóa, danh sách camera]
 ui: "#cameras/list"
 covers: ["/api/cameras", "/api/cameras/delete", "/api/cameras/delete-bulk", "/api/nvr/scan", "/api/nvr/link", "/api/nvr/channels"]
-related: [gioi-thieu, doc-cau-hinh, anh-chup, chinh-hang-loat, outbound-proxy, tvt-nvms, xiongmai-dvrip]
+related: [gioi-thieu, doc-cau-hinh, anh-chup, chinh-hang-loat, outbound-proxy, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
@@ -24,11 +24,16 @@ camera có trong kho này.
    - **Host / IP** — bắt buộc.
    - **Cổng** — cổng giao thức cấu hình của hãng (không phải cổng RTSP xem
      hình). Bỏ trống thì dùng cổng mặc định theo hãng.
-   - **Hãng** — chọn đúng hãng thiết bị, ví dụ **Dahua / KBVision**,
-     **Hikvision / EZVIZ**, **TVT / Secuvision** (cổng mặc định `80`, song tầng
-     NVMS-9000 XML + ONVIF 19.6), **Xiongmai / XMEye** (cổng mặc định `34567`
-     hoặc `80`, tự đàm phán Sofia TCP & HTTP CGI), **Seetong / Topsee (TCP
-     8091)** (tự điền cổng mặc định `8091`), **Tiandy** hoặc **Raysharp**.
+   - **Hãng** — chọn đúng hãng thiết bị (bỏ trống **Cổng** để tự điền cổng mặc
+     định): **Dahua / KBVision / Imou** (`37777`), **Hikvision / EZVIZ**
+     (`8000` / `80`), **TVT / Secuvision** (`80`, song tầng NVMS-9000 XML +
+     ONVIF 19.6), **Xiongmai / XMEye** (`34567` hoặc `80`, tự đàm phán Sofia TCP
+     & HTTP CGI), **Seetong / Topsee** (`8091`), **Tiandy** (`80`; đầu ghi
+     `TC-R3440` đời cũ tự chuyển `8081`, cổng cũ `554` vẫn tự nhận), **Raysharp
+     / Advantech / Lorex / Swann** (`80`), **Uniview / Uniarch** (`80`, LAPI),
+     **TP-Link VIGI / Tapo** (`443`, tự dự phòng ONVIF `2020`) và **ONVIF Đa
+     Hãng** (`80`, cho Longse / HeroSpeed / Vantech / Questek / Hanwha / Axis /
+     Bosch / OEM).
    - **Tài khoản**, **Mật khẩu** — thông tin đăng nhập của chính camera đó.
    - **Outbound Proxy (tùy chọn)** — địa chỉ proxy riêng cho camera (`http://`,
      `https://`, `socks5://`, `socks5h://`), nhập `direct` để bỏ qua proxy toàn
@@ -79,9 +84,17 @@ camera có trong kho này.
 
 - Thêm camera xong bấm **Dò** báo lỗi → kiểm tra lại **Cổng** (Dahua/KBVision
   mặc định `37777` hoặc `8888`, Hikvision/EZVIZ mặc định `80` hoặc `8000`,
-  **TVT / Secuvision** mặc định **`80`**, **Xiongmai / XMEye** mặc định
-  **`34567`** hoặc **`80`**, **Seetong / Topsee** mặc định **`8091`**) và **Tài
-  khoản/Mật khẩu** đúng của chính camera đó.
+  **TVT / Secuvision** `80`, **Xiongmai / XMEye** `34567` hoặc `80`, **Seetong /
+  Topsee** `8091`, **Tiandy** `80` hoặc `8081`, **Raysharp** `80`, **Uniview /
+  Uniarch** `80`, **TP-Link VIGI / Tapo** `443` hoặc `2020`, **ONVIF Đa Hãng**
+  `80`) và **Tài khoản/Mật khẩu** đúng của chính camera đó.
+- Các hãng mới ([Tiandy](#help/tiandy), [Raysharp](#help/raysharp),
+  [Uniview / Uniarch](#help/uniview), [TP-Link VIGI /
+  Tapo](#help/tplink-vigi-tapo) và [ONVIF Đa Hãng](#help/onvif-da-hang))
+  mở đầy đủ các tab chi tiết tương ứng với khả năng phần cứng; những mục model
+  không hỗ trợ hoặc tài khoản không đủ quyền sẽ hiển thị thông báo nhẹ nhàng
+  (**"Thiết bị không hỗ trợ"** `501` / **"không đủ quyền"** `403`) thay vì gây
+  lỗi trang.
 - Đầu ghi **TVT / Secuvision** mở đầy đủ cả 8 tab chi tiết (Tên & OSD, Video,
   Chỉnh màu, PTZ, Âm thanh, Chuyển động & SMD, Mạng, Bảo trì) với tài khoản
   **Web Admin**; khi dùng tài khoản **ONVIF/RTSP**, các tính năng đọc/ghi ONVIF

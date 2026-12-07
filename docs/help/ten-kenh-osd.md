@@ -3,10 +3,10 @@ id: ten-kenh-osd
 title: "Tên kênh, OSD, Watermark & Che vùng riêng tư"
 section: cameras
 order: 40
-keywords: [tên kênh, đổi tên kênh, OSD, chữ trên hình, overlay, ngày giờ, định dạng ngày, dòng chữ, hiện chữ, sửa tên, chỉnh OSD, tên camera trên hình, watermark, watermark chống giả mạo, tắt logo ezviz, logo, che vùng riêng tư, privacy mask, dahua, kbvision, imou, tvt, secuvision, nvms, ch16, ch04, xiongmai, xmeye, icsee, VideoWidget, 0-8192, 34567, seetong, topsee, 8091, 704x576, hex, xem trước]
+keywords: [tên kênh, đổi tên kênh, OSD, chữ trên hình, overlay, ngày giờ, định dạng ngày, dòng chữ, hiện chữ, sửa tên, chỉnh OSD, tên camera trên hình, watermark, watermark chống giả mạo, tắt logo ezviz, logo, che vùng riêng tư, privacy mask, dahua, kbvision, imou, tvt, secuvision, nvms, ch16, ch04, xiongmai, xmeye, icsee, VideoWidget, 0-8192, 34567, seetong, topsee, 8091, tiandy, raysharp, uniview, uniarch, tp-link, vigi, tapo, onvif, media2, 704x576, hex, xem trước]
 ui: "#cameras"
 covers: ["/api/channel-info", "/api/channel-name", "/api/channel-names", "/api/osd", "/api/osd-config", "/api/privacy-mask"]
-related: [anh-chup, kho-camera, doc-cau-hinh, hinh-anh-mau-sac, tvt-nvms, xiongmai-dvrip]
+related: [anh-chup, kho-camera, doc-cau-hinh, hinh-anh-mau-sac, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
@@ -15,9 +15,10 @@ luồng video), cấu hình **OSD ngày giờ & vị trí hiển thị**, bật 
 giả mạo / Watermark & Logo** (Dahua / KBVision / Imou, TVT / Secuvision) hoặc
 tắt **Logo Watermark EZVIZ** (Hikvision / EZVIZ), và đặt tối đa **4 vùng che
 riêng tư (Privacy Mask)** trực tiếp trên thiết bị (hỗ trợ **Dahua / KBVision /
-Imou**, **Hikvision / EZVIZ**, **TVT / Secuvision**, **Xiongmai / XMEye** và
-**Seetong / Topsee**). Tên kênh ở đây ghi **trên chính camera**, khác với
-**Tên** trong [Kho camera](#help/kho-camera).
+Imou**, **Hikvision / EZVIZ**, **TVT / Secuvision**, **Xiongmai / XMEye**,
+**Seetong / Topsee**, **Tiandy**, **Raysharp**, **Uniview / Uniarch**, **TP-Link
+VIGI / Tapo** và **ONVIF Đa Hãng**). Tên kênh ở đây ghi **trên chính camera**,
+khác với **Tên** trong [Kho camera](#help/kho-camera).
 
 ## Cách dùng
 
@@ -40,8 +41,8 @@ Imou**, **Hikvision / EZVIZ**, **TVT / Secuvision**, **Xiongmai / XMEye** và
    - **Logo Watermark "EZVIZ" (Hikvision / EZVIZ cổng `8000`/`8443`)**: gạt tắt
      công tắc logo nếu bạn muốn bỏ chữ watermark EZVIZ ở góc hình.
    - Bấm **Lưu** để ghi xuống camera và tự động làm mới ảnh xem trước.
-3. **Che vùng riêng tư (Privacy Mask — Dahua / KBVision / Imou, Hikvision /
-   EZVIZ, TVT / Secuvision, Xiongmai / XMEye & Seetong / Topsee)**:
+3. **Che vùng riêng tư (Privacy Mask — đa hãng, bao gồm Media2 trên ONVIF Đa
+   Hãng)**:
    - Bật công tắc **Che vùng riêng tư**.
    - Thêm tối đa **4 vùng che** theo tọa độ `{X, Y, Rộng, Cao}` để che khu vực
      nhạy cảm (màn hình thu ngân, cửa sổ nhà dân, khu vực cá nhân); trên **TVT**
@@ -80,6 +81,15 @@ Imou**, **Hikvision / EZVIZ**, **TVT / Secuvision**, **Xiongmai / XMEye** và
     luồng chính và luồng phụ; tắt công tắc vùng che sẽ xóa sạch cả 4 vùng). Tên
     kênh được công cụ tự mã hóa/giải mã định dạng hex UTF-8 của thiết bị; các
     mục không có trên Seetong (như Logo EZVIZ hay Watermark Dahua) tự động ẩn.
+  - **Tiandy (`80`/`8081`), Raysharp (`80`), Uniview (`80`) & TP-Link VIGI /
+    Tapo (`443`/`2020`)**: hỗ trợ **Tên kênh**, **OSD Ngày giờ** và **Che vùng
+    riêng tư** (Raysharp dùng khung `704×576`, tối đa 4–6 vùng tùy kênh;
+    Uniview tối đa 4 vùng che; TP-Link hỗ trợ vùng che và chữ OSD tùy dòng).
+  - **ONVIF Đa Hãng (cổng `80`)**: đọc/ghi **Tên kênh** và **OSD Ngày giờ** qua
+    ONVIF Media2/Media1 (tự quy đổi hệ tọa độ chuẩn hóa `[-1..1]` ↔ `704×576`),
+    và hỗ trợ **Che vùng riêng tư** khi camera có **ONVIF Media2 Mask**; nếu
+    firmware cũ không có Media2 Mask, mục này hiện thông báo **"Thiết bị không
+    hỗ trợ"** (`501`).
 - Trên các dòng **EZVIZ `V5.3.8`**, firmware không hỗ trợ dòng chữ tự do bổ
   sung ngoài Tên kênh và Ngày giờ; bạn nên dùng **Tên kênh**, **OSD Ngày giờ**
   và công tắc **Logo Watermark EZVIZ**.
