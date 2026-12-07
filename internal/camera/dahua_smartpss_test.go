@@ -1000,3 +1000,55 @@ func TestDahuaSmartPSS_AuthorityDenied285278249_GracefulDegradation(t *testing.T
 		t.Fatalf("expected ErrAuthorityDenied on kickOut 285278249, got %v", err)
 	}
 }
+
+func TestDahuaSmartPSS_PrivacyMask_ToggleShrinkAndAuthorityDenied(t *testing.T) {
+	srv := startFakeSmartPSSDVRIP(t)
+	cam := openFakeDahuaCamera(t, srv)
+	ctx := context.Background()
+	pm := cam.(PrivacyMaskManager)
+
+	// 1. Set 2 edge-exact zones on 704x576 canvas (including flush bottom-right corner).
+	en := true
+	two := []PrivacyMaskZone{
+		{X: 0, Y: 0, W: 352, H: 288},
+		{X: 352, Y: 288, W: 352, H: 288},
+	}
+	res2, err := pm.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &en, Zones: &two})
+	if err != nil || !res2.Enabled || len(res2.Zones) != 2 {
+		t.Fatalf("SetPrivacyMask 2 zones = %+v, err=%v", res2, err)
+	}
+	if res2.Zones[0] != two[0] || res2.Zones[1] != two[1] {
+		t.Fatalf("edge-exact 704x576<->8192 round-trip mismatch: got %+v, want %+v", res2.Zones, two)
+	}
+
+	// 2. Toggle OFF without zones -> then toggle ON without zones -> must restore both zones!
+	off := false
+	resOff, err := pm.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &off})
+	if err != nil || resOff.Enabled || len(resOff.Zones) != 0 {
+		t.Fatalf("SetPrivacyMask toggle OFF = %+v, err=%v", resOff, err)
+	}
+	resOn, err := pm.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &en})
+	if err != nil || !resOn.Enabled || len(resOn.Zones) != 2 || resOn.Zones[0] != two[0] || resOn.Zones[1] != two[1] {
+		t.Fatalf("SetPrivacyMask toggle back ON lost zones: got %+v, want %+v", resOn, two)
+	}
+
+	// 3. Shrink 2 -> 1 -> 0 zones.
+	one := []PrivacyMaskZone{{X: 0, Y: 0, W: 352, H: 288}}
+	res1, err := pm.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &en, Zones: &one})
+	if err != nil || !res1.Enabled || len(res1.Zones) != 1 || res1.Zones[0] != one[0] {
+		t.Fatalf("SetPrivacyMask shrink 2->1 = %+v, err=%v", res1, err)
+	}
+	empty := []PrivacyMaskZone{}
+	res0, err := pm.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: &off, Zones: &empty})
+	if err != nil || res0.Enabled || len(res0.Zones) != 0 {
+		t.Fatalf("SetPrivacyMask clear 1->0 = %+v, err=%v", res0, err)
+	}
+
+	// 4. Authority denied (code 285278249) on VideoWidget maps to ErrAuthorityDenied (HTTP 403).
+	srv.mu.Lock()
+	srv.authorityDenyTables["VideoWidget"] = true
+	srv.mu.Unlock()
+	if _, err := pm.GetPrivacyMask(ctx, 0); !errors.Is(err, ErrAuthorityDenied) {
+		t.Fatalf("expected ErrAuthorityDenied on VideoWidget 285278249, got %v", err)
+	}
+}

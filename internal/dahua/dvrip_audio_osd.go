@@ -24,12 +24,20 @@ var ErrDeterrenceUnsupported = errors.New("dahua: active deterrence actuator not
 // --- Shared internal DVRIP helpers (uniquely media-prefixed for package isolation) ---
 
 type mediaRPCError struct {
-	method string
-	detail string
+	method          string
+	detail          string
+	authorityDenied bool
 }
 
 func (e *mediaRPCError) Error() string {
 	return fmt.Sprintf("dahua: %s failed: %s", e.method, e.detail)
+}
+
+func (e *mediaRPCError) Unwrap() error {
+	if e.authorityDenied {
+		return ErrDVRIPAuthorityDenied
+	}
+	return nil
 }
 
 func mediaIsRPCError(err error) bool {
@@ -54,7 +62,11 @@ func (c *Client) mediaGetConfigRaw(name string) (any, error) {
 		return nil, err
 	}
 	if !resp.ok() {
-		return nil, &mediaRPCError{method: "getConfig " + name, detail: respErr(resp)}
+		return nil, &mediaRPCError{
+			method:          "getConfig " + name,
+			detail:          respErr(resp),
+			authorityDenied: nvrsysIsAuthorityErr(resp),
+		}
 	}
 	var p struct {
 		Table any `json:"table"`
@@ -75,7 +87,11 @@ func (c *Client) mediaSetConfigRaw(name string, table any) error {
 		return err
 	}
 	if !resp.ok() {
-		return &mediaRPCError{method: "setConfig " + name, detail: respErr(resp)}
+		return &mediaRPCError{
+			method:          "setConfig " + name,
+			detail:          respErr(resp),
+			authorityDenied: nvrsysIsAuthorityErr(resp),
+		}
 	}
 	return nil
 }
@@ -1459,14 +1475,97 @@ func (c *Client) GetPrivacyMaskDVRIP(ctx context.Context, ch int) (PrivacyMaskDV
 	return out, nil
 }
 
+// isDahuaCoverColorInvisible reports whether a Dahua [R,G,B,A] color field is
+// missing, malformed, or fully transparent (alpha >= 255; on Dahua alpha 0 is
+// 100% opaque and 255 is 100% transparent).
+func isDahuaCoverColorInvisible(v any) bool {
+	if v == nil {
+		return true
+	}
+	var vals []int
+	switch arr := v.(type) {
+	case []any:
+		if len(arr) != 4 {
+			return true
+		}
+		vals = make([]int, 4)
+		for i, el := range arr {
+			n, ok := mediaIntOK(el)
+			if !ok {
+				return true
+			}
+			vals[i] = n
+		}
+	case []int:
+		if len(arr) != 4 {
+			return true
+		}
+		vals = arr
+	default:
+		return true
+	}
+	return vals[3] >= 255
+}
+
+// ensureDahuaCoverOpaque ensures both BackColor and FrontColor are present and
+// non-transparent (defaulting to opaque black [0, 0, 0, 0], verified live on
+// Dahua IPC & NVR VideoWidget.Covers where alpha=0 is 100% opaque).
+func ensureDahuaCoverOpaque(m map[string]any) {
+	if isDahuaCoverColorInvisible(m["BackColor"]) {
+		m["BackColor"] = []int{0, 0, 0, 0}
+	}
+	if isDahuaCoverColorInvisible(m["FrontColor"]) {
+		m["FrontColor"] = []int{0, 0, 0, 0}
+	}
+}
+
+func (c *Client) mediaMutateChannelMapFullTable(name string, ch int, mutate func(map[string]any) error) error {
+	full, err := c.mediaGetConfigRaw(name)
+	if err != nil {
+		return err
+	}
+	switch t := full.(type) {
+	case []any:
+		if ch >= len(t) {
+			return &mediaRPCError{
+				method: "setConfig " + name,
+				detail: fmt.Sprintf("channel %d out of range (have %d)", ch, len(t)),
+			}
+		}
+		m, ok := t[ch].(map[string]any)
+		if !ok {
+			return fmt.Errorf("dahua: %s[%d]: unexpected shape %T", name, ch, t[ch])
+		}
+		if err := mutate(m); err != nil {
+			return err
+		}
+		t[ch] = m
+		return c.mediaSetConfigRaw(name, t)
+	case map[string]any:
+		if ch != 0 {
+			return &mediaRPCError{
+				method: "setConfig " + name,
+				detail: fmt.Sprintf("channel %d out of range for flat object table", ch),
+			}
+		}
+		if err := mutate(t); err != nil {
+			return err
+		}
+		return c.mediaSetConfigRaw(name, t)
+	default:
+		return fmt.Errorf("dahua: %s: unexpected table shape %T", name, full)
+	}
+}
+
 // SetPrivacyMaskDVRIP updates VideoWidget[ch].Covers[] via lossless RMW
 // (preserving ChannelTitle, TimeTitle, CustomTitle, FontSize, and each cover's
-// BackColor/FrontColor). Coordinates are mapped {x, y, w, h} -> [x, y, x+w, y+h]
+// opaque BackColor/FrontColor). Coordinates are mapped {x, y, w, h} -> [x, y, x+w, y+h]
 // on the 0..8192 canvas with both EncodeBlend and PreviewBlend synced.
 //
-// Passing zones != nil replaces the active cover slots (up to maxZones, turning
-// remaining slots off). Passing zones == nil toggles EncodeBlend & PreviewBlend
-// on existing slots without overwriting stored rectangles.
+// Passing zones != nil replaces the active cover slots (up to maxZones, disabling
+// and zeroing unused slots' Rect to [0,0,0,0] so stale zones can never return).
+// Passing zones == nil toggles EncodeBlend & PreviewBlend on existing slots
+// without overwriting stored rectangles.
 func (c *Client) SetPrivacyMaskDVRIP(ctx context.Context, ch int, enabled bool, zones []PrivacyMaskRect) (PrivacyMaskDVRIP, error) {
 	if err := mediaCtxErr(ctx); err != nil {
 		return PrivacyMaskDVRIP{}, err
@@ -1483,7 +1582,7 @@ func (c *Client) SetPrivacyMaskDVRIP(ctx context.Context, ch int, enabled bool, 
 		}
 	}
 
-	err := c.mediaMutateChannelMap("VideoWidget", ch, func(vw map[string]any) error {
+	applyCovers := func(vw map[string]any) error {
 		covers, _ := vw["Covers"].([]any)
 		maxSlots := len(covers)
 		if maxSlots == 0 {
@@ -1493,8 +1592,9 @@ func (c *Client) SetPrivacyMaskDVRIP(ctx context.Context, ch int, enabled bool, 
 				covers[i] = map[string]any{
 					"EncodeBlend":  false,
 					"PreviewBlend": false,
-					"Rect":         []int{0, 0, 1024, 1024},
-					"BackColor":    []int{0, 0, 0, 128},
+					"Rect":         []int{0, 0, 0, 0},
+					"BackColor":    []int{0, 0, 0, 0},
+					"FrontColor":   []int{0, 0, 0, 0},
 				}
 			}
 			vw["Covers"] = covers
@@ -1507,7 +1607,10 @@ func (c *Client) SetPrivacyMaskDVRIP(ctx context.Context, ch int, enabled bool, 
 			for i := 0; i < len(covers); i++ {
 				m, ok := covers[i].(map[string]any)
 				if !ok {
-					m = map[string]any{"BackColor": []int{0, 0, 0, 128}}
+					m = map[string]any{
+						"BackColor":  []int{0, 0, 0, 0},
+						"FrontColor": []int{0, 0, 0, 0},
+					}
 					covers[i] = m
 				}
 				if i < len(zones) {
@@ -1515,15 +1618,17 @@ func (c *Client) SetPrivacyMaskDVRIP(ctx context.Context, ch int, enabled bool, 
 					m["Rect"] = []int{z.X, z.Y, z.X + z.W, z.Y + z.H}
 					m["EncodeBlend"] = enabled
 					m["PreviewBlend"] = enabled
+					ensureDahuaCoverOpaque(m)
 				} else {
 					m["EncodeBlend"] = false
 					m["PreviewBlend"] = false
+					m["Rect"] = []int{0, 0, 0, 0}
 				}
 			}
 			return nil
 		}
 
-		// zones == nil: toggle existing covers without clobbering Rect/BackColor.
+		// zones == nil: toggle existing covers without clobbering Rect/BackColor/FrontColor.
 		if !enabled {
 			for i := range covers {
 				if m, ok := covers[i].(map[string]any); ok {
@@ -1540,6 +1645,7 @@ func (c *Client) SetPrivacyMaskDVRIP(ctx context.Context, ch int, enabled bool, 
 					anyAlreadyEnabled = true
 					m["EncodeBlend"] = true
 					m["PreviewBlend"] = true
+					ensureDahuaCoverOpaque(m)
 				}
 			}
 		}
@@ -1549,15 +1655,31 @@ func (c *Client) SetPrivacyMaskDVRIP(ctx context.Context, ch int, enabled bool, 
 					if r, ok := mediaParseRect(m["Rect"]); ok && r[2] > r[0] && r[3] > r[1] {
 						m["EncodeBlend"] = true
 						m["PreviewBlend"] = true
+						ensureDahuaCoverOpaque(m)
 					}
 				}
 			}
 		}
 		return nil
-	})
+	}
+
+	err := c.mediaMutateChannelMap("VideoWidget", ch, applyCovers)
 	if err != nil {
 		return PrivacyMaskDVRIP{}, fmt.Errorf("dahua: SetPrivacyMaskDVRIP VideoWidget[%d]: %w", ch, err)
 	}
 
-	return c.GetPrivacyMaskDVRIP(ctx, ch)
+	rb, err := c.GetPrivacyMaskDVRIP(ctx, ch)
+	if err != nil {
+		return PrivacyMaskDVRIP{}, err
+	}
+	// Defensive fallback for Dahua/KBVision firmware where indexed VideoWidget[ch]
+	// returns result=true without persisting; retry once via full-table RMW.
+	if enabled && len(zones) > 0 && (!rb.Enabled || len(rb.Zones) == 0) {
+		if ferr := c.mediaMutateChannelMapFullTable("VideoWidget", ch, applyCovers); ferr == nil {
+			if rb2, rerr := c.GetPrivacyMaskDVRIP(ctx, ch); rerr == nil {
+				return rb2, nil
+			}
+		}
+	}
+	return rb, nil
 }

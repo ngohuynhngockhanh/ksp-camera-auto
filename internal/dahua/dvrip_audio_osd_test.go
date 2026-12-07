@@ -905,3 +905,131 @@ func TestPrivacyMaskDVRIP_MappingAndLosslessRMW(t *testing.T) {
 		t.Fatal("expected error for 5 zones > max 4")
 	}
 }
+
+func TestPrivacyMaskDVRIP_OpaqueColorsShrinkZeroingAndToggle(t *testing.T) {
+	srv := newFakeMediaDVRIPServer(t)
+	// Simulate factory Dahua IPC where all 4 slots carry default [1024,1024,2048,2048]
+	// and slot 0 has invisible transparent alpha=255.
+	srv.setTableValue("VideoWidget", []any{
+		map[string]any{
+			"Covers": []any{
+				map[string]any{"EncodeBlend": false, "PreviewBlend": false, "Rect": []int{1024, 1024, 2048, 2048}, "BackColor": []int{0, 0, 0, 255}, "FrontColor": []int{0, 0, 0, 255}},
+				map[string]any{"EncodeBlend": false, "PreviewBlend": false, "Rect": []int{1024, 1024, 2048, 2048}, "BackColor": []int{0, 0, 0, 0}, "FrontColor": []int{0, 0, 0, 0}},
+				map[string]any{"EncodeBlend": false, "PreviewBlend": false, "Rect": []int{1024, 1024, 2048, 2048}, "BackColor": []int{0, 0, 0, 0}, "FrontColor": []int{0, 0, 0, 0}},
+				map[string]any{"EncodeBlend": false, "PreviewBlend": false, "Rect": []int{1024, 1024, 2048, 2048}, "BackColor": []int{0, 0, 0, 0}, "FrontColor": []int{0, 0, 0, 0}},
+			},
+		},
+	})
+
+	c := srv.dialClient(t)
+	ctx := context.Background()
+
+	// 1. Set 1 zone -> transparent alpha=255 must be normalized to opaque black [0,0,0,0],
+	//    and unused slots 1..3 must be disabled AND zeroed to [0,0,0,0] (no factory ghosts).
+	z1 := []PrivacyMaskRect{{X: 0, Y: 0, W: 4096, H: 4096}}
+	pm1, err := c.SetPrivacyMaskDVRIP(ctx, 0, true, z1)
+	if err != nil || !pm1.Enabled || !reflect.DeepEqual(pm1.Zones, z1) {
+		t.Fatalf("set 1 zone = %+v, err=%v", pm1, err)
+	}
+	rawCovers := srv.getTableValue("VideoWidget").([]any)[0].(map[string]any)["Covers"].([]any)
+	c0 := rawCovers[0].(map[string]any)
+	for _, key := range []string{"BackColor", "FrontColor"} {
+		col, ok := c0[key].([]any)
+		if !ok || len(col) != 4 || mediaInt(col[3]) != 0 {
+			t.Fatalf("expected opaque [0,0,0,0] for %s, got %#v", key, c0[key])
+		}
+	}
+	for i := 1; i < 4; i++ {
+		ci := rawCovers[i].(map[string]any)
+		r, _ := mediaParseRect(ci["Rect"])
+		if mediaBool(ci["EncodeBlend"]) || mediaBool(ci["PreviewBlend"]) || r != [4]int{0, 0, 0, 0} {
+			t.Fatalf("unused Covers[%d] must be disabled with [0,0,0,0], got %+v", i, ci)
+		}
+	}
+
+	// 2. Toggle OFF (zones == nil) then toggle ON (zones == nil) -> MUST restore ONLY z1,
+	//    never resurrecting factory slots 1..3!
+	pmOff, err := c.SetPrivacyMaskDVRIP(ctx, 0, false, nil)
+	if err != nil || pmOff.Enabled || len(pmOff.Zones) != 0 {
+		t.Fatalf("toggle off = %+v, err=%v", pmOff, err)
+	}
+	pmOn, err := c.SetPrivacyMaskDVRIP(ctx, 0, true, nil)
+	if err != nil || !pmOn.Enabled || !reflect.DeepEqual(pmOn.Zones, z1) {
+		t.Fatalf("toggle back on = %+v, want exact %+v (no factory ghosts)", pmOn, z1)
+	}
+
+	// 3. Shrink 1 -> 0 zones clears slot 0 Rect to [0,0,0,0] too.
+	pmCleared, err := c.SetPrivacyMaskDVRIP(ctx, 0, false, []PrivacyMaskRect{})
+	if err != nil || pmCleared.Enabled || len(pmCleared.Zones) != 0 {
+		t.Fatalf("clear 1->0 = %+v, err=%v", pmCleared, err)
+	}
+	rawCoversAfterClear := srv.getTableValue("VideoWidget").([]any)[0].(map[string]any)["Covers"].([]any)
+	if r, _ := mediaParseRect(rawCoversAfterClear[0].(map[string]any)["Rect"]); r != [4]int{0, 0, 0, 0} {
+		t.Fatalf("cleared Covers[0].Rect = %v, want [0 0 0 0]", r)
+	}
+}
+
+func TestPrivacyMaskDVRIP_AuthorityDeniedAnd8SlotAndFullTableFallback(t *testing.T) {
+	t.Run("authority_denied_285278249", func(t *testing.T) {
+		srv := newFakeMediaDVRIPServer(t)
+		srv.customRPC = func(req mediaRPCReq) (fakeMediaRPCResult, bool) {
+			if req.Method == "configManager.getConfig" {
+				return fakeMediaRPCResult{
+					Result: false,
+					Error:  map[string]any{"code": DVRIPCodeAuthorityDenied, "message": "Authority:check failure."},
+				}, true
+			}
+			return fakeMediaRPCResult{}, false
+		}
+		c := srv.dialClient(t)
+		_, err := c.GetPrivacyMaskDVRIP(context.Background(), 0)
+		if !errors.Is(err, ErrDVRIPAuthorityDenied) {
+			t.Fatalf("expected ErrDVRIPAuthorityDenied, got %v", err)
+		}
+	})
+
+	t.Run("eight_cover_slots_supported", func(t *testing.T) {
+		srv := newFakeMediaDVRIPServer(t)
+		covers := make([]any, 8)
+		for i := range covers {
+			covers[i] = map[string]any{
+				"EncodeBlend": false, "PreviewBlend": false,
+				"Rect": []int{0, 0, 0, 0}, "BackColor": []int{0, 0, 0, 0}, "FrontColor": []int{0, 0, 0, 0},
+			}
+		}
+		srv.setTableValue("VideoWidget", []any{map[string]any{"Covers": covers}})
+		c := srv.dialClient(t)
+		six := make([]PrivacyMaskRect, 6)
+		for i := range six {
+			six[i] = PrivacyMaskRect{X: i * 1000, Y: 0, W: 500, H: 500}
+		}
+		pm, err := c.SetPrivacyMaskDVRIP(context.Background(), 0, true, six)
+		if err != nil || pm.MaxZones != 8 || len(pm.Zones) != 6 {
+			t.Fatalf("8-slot cover test = %+v, err=%v", pm, err)
+		}
+	})
+
+	t.Run("indexed_silent_noop_falls_back_to_full_table", func(t *testing.T) {
+		srv := newFakeMediaDVRIPServer(t)
+		srv.setTableValue("VideoWidget", makeSampleVideoWidgetTable())
+		srv.customRPC = func(req mediaRPCReq) (fakeMediaRPCResult, bool) {
+			if req.Method == "configManager.setConfig" {
+				var p struct {
+					Name string `json:"name"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				if p.Name == "VideoWidget[0]" {
+					// Simulate firmware returning result=true while silently discarding indexed write.
+					return fakeMediaRPCResult{Result: true}, true
+				}
+			}
+			return fakeMediaRPCResult{}, false
+		}
+		c := srv.dialClient(t)
+		z := []PrivacyMaskRect{{X: 100, Y: 200, W: 1000, H: 800}}
+		pm, err := c.SetPrivacyMaskDVRIP(context.Background(), 0, true, z)
+		if err != nil || !pm.Enabled || !reflect.DeepEqual(pm.Zones, z) {
+			t.Fatalf("expected full-table fallback to persist %+v, got %+v err=%v", z, pm, err)
+		}
+	})
+}

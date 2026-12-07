@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 )
 
@@ -68,10 +70,16 @@ func wrapHikIVMSErr(op string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, hik8000.ErrUnsupported) {
-		return fmt.Errorf("hik8000 %s: %w: %w", op, ErrUnsupported, err)
+	if errors.Is(err, ErrInvalidParam) || errors.Is(err, ErrUnsupported) || errors.Is(err, ErrAuthorityDenied) {
+		return err
 	}
-	return fmt.Errorf("hik8000 %s: %w", op, err)
+	if errors.Is(err, hik8000.ErrUnsupported) || errors.Is(err, hik.ErrPrivacyMaskUnsupported) {
+		return fmt.Errorf("hik %s: %w: %w", op, ErrUnsupported, err)
+	}
+	if errors.Is(err, hik8000.ErrNoPermission) || errors.Is(err, hik.ErrLowPrivilege) {
+		return fmt.Errorf("hik %s: %w: %w", op, ErrAuthorityDenied, err)
+	}
+	return fmt.Errorf("hik %s: %w", op, err)
 }
 
 func clampCoord(v, maxVal int) uint16 {
@@ -701,13 +709,71 @@ func (h *hikCamera) SetOSDConfig(ctx context.Context, channel int, req OSDConfig
 	return h.GetOSDConfig(ctx, channel)
 }
 
-// GetPrivacyMask reads 4-zone privacy shelter masks (704x576 coordinate space).
-func (h *hikCamera) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskConfig, error) {
-	if h.sdk == nil {
-		return PrivacyMaskConfig{}, fmt.Errorf("hik: privacy mask requires Port 8000/8443 session: %w", ErrUnsupported)
+func scaleHikCoord(val, srcMax, dstMax int) int {
+	if val <= 0 || srcMax <= 0 || dstMax <= 0 {
+		return 0
 	}
-	ch := h.hikIVMSChannel1(channel)
+	if srcMax == dstMax {
+		return clampIntRange(val, 0, dstMax)
+	}
+	scaled := int(math.Round(float64(val) * float64(dstMax) / float64(srcMax)))
+	return clampIntRange(scaled, 0, dstMax)
+}
 
+func mapISAPIPrivacyMaskToConfig(pm hik.PrivacyMask) PrivacyMaskConfig {
+	srcW := pm.CanvasW
+	if srcW <= 0 {
+		srcW = hikPrivacyCanvasW
+	}
+	srcH := pm.CanvasH
+	if srcH <= 0 {
+		srcH = hikPrivacyCanvasH
+	}
+	maxZones := pm.MaxZones
+	if maxZones <= 0 {
+		maxZones = hik8000.PrivacyMaskMaxZones
+	}
+
+	zones := make([]PrivacyMaskZone, 0, len(pm.Zones))
+	for _, z := range pm.Zones {
+		x1 := scaleHikCoord(z.X, srcW, hikPrivacyCanvasW)
+		x2 := scaleHikCoord(z.X+z.W, srcW, hikPrivacyCanvasW)
+		y1 := scaleHikCoord(z.Y, srcH, hikPrivacyCanvasH)
+		y2 := scaleHikCoord(z.Y+z.H, srcH, hikPrivacyCanvasH)
+		if z.W > 0 && x1 >= hikPrivacyCanvasW {
+			x1 = hikPrivacyCanvasW - 1
+		}
+		if z.H > 0 && y1 >= hikPrivacyCanvasH {
+			y1 = hikPrivacyCanvasH - 1
+		}
+		w := x2 - x1
+		ht := y2 - y1
+		if w <= 0 && z.W > 0 {
+			w = 1
+		}
+		if ht <= 0 && z.H > 0 {
+			ht = 1
+		}
+		if x1+w > hikPrivacyCanvasW {
+			w = hikPrivacyCanvasW - x1
+		}
+		if y1+ht > hikPrivacyCanvasH {
+			ht = hikPrivacyCanvasH - y1
+		}
+		if w > 0 && ht > 0 {
+			zones = append(zones, PrivacyMaskZone{X: x1, Y: y1, W: w, H: ht})
+		}
+	}
+	return PrivacyMaskConfig{
+		Enabled:  pm.Enabled,
+		MaxZones: maxZones,
+		CanvasW:  hikPrivacyCanvasW,
+		CanvasH:  hikPrivacyCanvasH,
+		Zones:    zones,
+	}
+}
+
+func (h *hikCamera) getPrivacyMaskBinary(ctx context.Context, ch int) (PrivacyMaskConfig, error) {
 	pic, err := h.sdk.GetPicCfgFull(ctx, ch)
 	if err != nil {
 		return PrivacyMaskConfig{}, wrapHikIVMSErr("GetPicCfgFull", err)
@@ -735,12 +801,7 @@ func (h *hikCamera) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMas
 	}, nil
 }
 
-// SetPrivacyMask updates privacy mask enablement and/or mask zones via lossless
-// RMW on INTER_PICCFG_V30 and returns the live read-back state.
-func (h *hikCamera) SetPrivacyMask(ctx context.Context, channel int, req PrivacyMaskUpdate) (PrivacyMaskConfig, error) {
-	if h.sdk == nil {
-		return PrivacyMaskConfig{}, fmt.Errorf("hik: privacy mask requires Port 8000/8443 session: %w", ErrUnsupported)
-	}
+func (h *hikCamera) setPrivacyMaskBinary(ctx context.Context, ch int, req PrivacyMaskUpdate) (PrivacyMaskConfig, error) {
 	if req.Zones != nil {
 		if len(*req.Zones) > hik8000.PrivacyMaskMaxZones {
 			return PrivacyMaskConfig{}, fmt.Errorf("too many privacy mask zones (%d > max %d): %w", len(*req.Zones), hik8000.PrivacyMaskMaxZones, ErrInvalidParam)
@@ -752,7 +813,6 @@ func (h *hikCamera) SetPrivacyMask(ctx context.Context, channel int, req Privacy
 		}
 	}
 
-	ch := h.hikIVMSChannel1(channel)
 	if req.Enabled != nil || req.Zones != nil {
 		pic, err := h.sdk.GetPicCfgFull(ctx, ch)
 		if err != nil {
@@ -763,17 +823,22 @@ func (h *hikCamera) SetPrivacyMask(ctx context.Context, channel int, req Privacy
 		}
 		if req.Zones != nil {
 			pic.PrivacyMasks = [hik8000.PrivacyMaskMaxZones]hik8000.PrivacyMaskZone{}
-			for i, z := range *req.Zones {
+			slot := 0
+			for _, z := range *req.Zones {
 				x := clampCoord(z.X, hikPrivacyCanvasW)
 				y := clampCoord(z.Y, hikPrivacyCanvasH)
 				w := clampCoord(z.W, hikPrivacyCanvasW-int(x))
 				ht := clampCoord(z.H, hikPrivacyCanvasH-int(y))
-				pic.PrivacyMasks[i] = hik8000.PrivacyMaskZone{
+				if w == 0 || ht == 0 {
+					continue
+				}
+				pic.PrivacyMasks[slot] = hik8000.PrivacyMaskZone{
 					X:      x,
 					Y:      y,
 					Width:  w,
 					Height: ht,
 				}
+				slot++
 			}
 		}
 		if err := h.sdk.SetPicCfgFull(ctx, ch, pic); err != nil {
@@ -781,7 +846,134 @@ func (h *hikCamera) SetPrivacyMask(ctx context.Context, channel int, req Privacy
 		}
 	}
 
-	return h.GetPrivacyMask(ctx, channel)
+	return h.getPrivacyMaskBinary(ctx, ch)
+}
+
+func (h *hikCamera) getPrivacyMaskISAPI(ctx context.Context, ch int) (PrivacyMaskConfig, error) {
+	pm, err := h.client.GetPrivacyMask(ctx, ch)
+	if err != nil {
+		return PrivacyMaskConfig{}, wrapHikIVMSErr("ISAPI.GetPrivacyMask", err)
+	}
+	return mapISAPIPrivacyMaskToConfig(pm), nil
+}
+
+func (h *hikCamera) setPrivacyMaskISAPI(ctx context.Context, ch int, req PrivacyMaskUpdate) (PrivacyMaskConfig, error) {
+	if req.Zones != nil {
+		for i, z := range *req.Zones {
+			if z.X < 0 || z.Y < 0 || z.W < 0 || z.H < 0 {
+				return PrivacyMaskConfig{}, fmt.Errorf("privacy mask zone %d has negative coordinate/size: %w", i, ErrInvalidParam)
+			}
+		}
+	}
+
+	var scaledPtr *[]hik.PrivacyMaskZone
+	if req.Zones != nil {
+		cur, err := h.client.GetPrivacyMask(ctx, ch)
+		if err != nil {
+			return PrivacyMaskConfig{}, wrapHikIVMSErr("ISAPI.GetPrivacyMask", err)
+		}
+		maxZones := cur.MaxZones
+		if maxZones <= 0 {
+			maxZones = hik8000.PrivacyMaskMaxZones
+		}
+		if len(*req.Zones) > maxZones {
+			return PrivacyMaskConfig{}, fmt.Errorf("too many privacy mask zones (%d > max %d): %w", len(*req.Zones), maxZones, ErrInvalidParam)
+		}
+		dstW := cur.CanvasW
+		if dstW <= 0 {
+			dstW = hikPrivacyCanvasW
+		}
+		dstH := cur.CanvasH
+		if dstH <= 0 {
+			dstH = hikPrivacyCanvasH
+		}
+
+		scaled := make([]hik.PrivacyMaskZone, 0, len(*req.Zones))
+		for _, z := range *req.Zones {
+			cx := int(clampCoord(z.X, hikPrivacyCanvasW))
+			cy := int(clampCoord(z.Y, hikPrivacyCanvasH))
+			cw := int(clampCoord(z.W, hikPrivacyCanvasW-cx))
+			ch2 := int(clampCoord(z.H, hikPrivacyCanvasH-cy))
+			if cw <= 0 || ch2 <= 0 {
+				continue
+			}
+			x1 := scaleHikCoord(cx, hikPrivacyCanvasW, dstW)
+			x2 := scaleHikCoord(cx+cw, hikPrivacyCanvasW, dstW)
+			y1 := scaleHikCoord(cy, hikPrivacyCanvasH, dstH)
+			y2 := scaleHikCoord(cy+ch2, hikPrivacyCanvasH, dstH)
+			if x1 >= dstW {
+				x1 = dstW - 1
+			}
+			if y1 >= dstH {
+				y1 = dstH - 1
+			}
+			if x2 <= x1 {
+				x2 = clampIntRange(x1+1, 1, dstW)
+			}
+			if y2 <= y1 {
+				y2 = clampIntRange(y1+1, 1, dstH)
+			}
+			scaled = append(scaled, hik.PrivacyMaskZone{
+				X: x1,
+				Y: y1,
+				W: x2 - x1,
+				H: y2 - y1,
+			})
+		}
+		scaledPtr = &scaled
+	}
+
+	updated, err := h.client.SetPrivacyMask(ctx, ch, req.Enabled, scaledPtr)
+	if err != nil {
+		return PrivacyMaskConfig{}, wrapHikIVMSErr("ISAPI.SetPrivacyMask", err)
+	}
+	return mapISAPIPrivacyMaskToConfig(updated), nil
+}
+
+// GetPrivacyMask reads privacy shelter masks in canonical top-left 704x576
+// coordinate space, supporting both ISAPI (HTTP :80 or Port 8000 STDXMLConfig,
+// flipping bottom-left wire Y automatically) and Port 8000 binary
+// INTER_PICCFG_V30 / NET_DVR_SHELTER (EZVIZ & legacy firmware).
+func (h *hikCamera) GetPrivacyMask(ctx context.Context, channel int) (PrivacyMaskConfig, error) {
+	ch := h.hikIVMSChannel1(channel)
+	if h.client != nil && (h.sdk == nil || !h.useBinary(ctx)) {
+		cfg, err := h.getPrivacyMaskISAPI(ctx, ch)
+		if err == nil {
+			return cfg, nil
+		}
+		// If STDXMLConfig is available on Port 8000 but /privacyMask is not
+		// exposed on this firmware, fall back to binary INTER_PICCFG_V30.
+		if h.sdk != nil && errors.Is(err, ErrUnsupported) && (ctx == nil || ctx.Err() == nil) {
+			return h.getPrivacyMaskBinary(ctx, ch)
+		}
+		return PrivacyMaskConfig{}, err
+	}
+	if h.sdk != nil {
+		return h.getPrivacyMaskBinary(ctx, ch)
+	}
+	return PrivacyMaskConfig{}, fmt.Errorf("hik: privacy mask requires ISAPI or Port 8000/8443 session: %w", ErrUnsupported)
+}
+
+// SetPrivacyMask updates privacy mask enablement and/or mask zones via ISAPI
+// (GET-modify-DELETE regions-PUT-GET with bottom-left Y conversion) or lossless
+// RMW on binary INTER_PICCFG_V30, returning live read-back state in top-left
+// 704x576 space.
+func (h *hikCamera) SetPrivacyMask(ctx context.Context, channel int, req PrivacyMaskUpdate) (PrivacyMaskConfig, error) {
+	ch := h.hikIVMSChannel1(channel)
+	if h.client != nil && (h.sdk == nil || !h.useBinary(ctx)) {
+		cfg, err := h.setPrivacyMaskISAPI(ctx, ch, req)
+		if err == nil {
+			return cfg, nil
+		}
+		if h.sdk != nil && errors.Is(err, ErrUnsupported) && (ctx == nil || ctx.Err() == nil) {
+			return h.setPrivacyMaskBinary(ctx, ch, req)
+		}
+		return PrivacyMaskConfig{}, err
+	}
+	if h.sdk != nil {
+		return h.setPrivacyMaskBinary(ctx, ch, req)
+	}
+	return PrivacyMaskConfig{}, fmt.Errorf("hik: privacy mask requires ISAPI or Port 8000/8443 session: %w", ErrUnsupported)
 }
 
 func isFullMotionGrid(grid [hik8000.MotionGridEZVIZRows][hik8000.MotionGridEZVIZCols]bool) bool {

@@ -853,24 +853,32 @@ func (d *dahuaCamera) SetOSDConfig(ctx context.Context, channel int, req OSDConf
 func mapDahuaPrivacyMaskToConfig(pm dahua.PrivacyMaskDVRIP) PrivacyMaskConfig {
 	zones := make([]PrivacyMaskZone, 0, len(pm.Zones))
 	for _, z := range pm.Zones {
-		x := scaleDahuaToCanon(z.X, dahuaCanonCanvasW)
-		y := scaleDahuaToCanon(z.Y, dahuaCanonCanvasH)
-		w := scaleDahuaToCanon(z.W, dahuaCanonCanvasW)
-		h := scaleDahuaToCanon(z.H, dahuaCanonCanvasH)
+		x1 := scaleDahuaToCanon(z.X, dahuaCanonCanvasW)
+		x2 := scaleDahuaToCanon(z.X+z.W, dahuaCanonCanvasW)
+		y1 := scaleDahuaToCanon(z.Y, dahuaCanonCanvasH)
+		y2 := scaleDahuaToCanon(z.Y+z.H, dahuaCanonCanvasH)
+		if z.W > 0 && x1 >= dahuaCanonCanvasW {
+			x1 = dahuaCanonCanvasW - 1
+		}
+		if z.H > 0 && y1 >= dahuaCanonCanvasH {
+			y1 = dahuaCanonCanvasH - 1
+		}
+		w := x2 - x1
+		h := y2 - y1
 		if w <= 0 {
 			w = 1
 		}
 		if h <= 0 {
 			h = 1
 		}
-		if x+w > dahuaCanonCanvasW {
-			w = dahuaCanonCanvasW - x
+		if x1+w > dahuaCanonCanvasW {
+			w = dahuaCanonCanvasW - x1
 		}
-		if y+h > dahuaCanonCanvasH {
-			h = dahuaCanonCanvasH - y
+		if y1+h > dahuaCanonCanvasH {
+			h = dahuaCanonCanvasH - y1
 		}
 		if w > 0 && h > 0 {
-			zones = append(zones, PrivacyMaskZone{X: x, Y: y, W: w, H: h})
+			zones = append(zones, PrivacyMaskZone{X: x1, Y: y1, W: w, H: h})
 		}
 	}
 	maxZones := pm.MaxZones
@@ -907,6 +915,9 @@ func (d *dahuaCamera) SetPrivacyMask(ctx context.Context, channel int, req Priva
 	if err != nil {
 		return PrivacyMaskConfig{}, wrapDahuaSmartPSSErr("GetPrivacyMaskDVRIP", err)
 	}
+	if req.Enabled == nil && req.Zones == nil {
+		return mapDahuaPrivacyMaskToConfig(cur), nil
+	}
 	maxZones := cur.MaxZones
 	if maxZones <= 0 {
 		maxZones = dahua.DefaultPrivacyMaskMaxZones
@@ -915,7 +926,10 @@ func (d *dahuaCamera) SetPrivacyMask(ctx context.Context, channel int, req Priva
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	rects := cur.Zones
+	// Pass nil rects when req.Zones == nil so SetPrivacyMaskDVRIP toggles
+	// EncodeBlend & PreviewBlend on stored cover slots without clobbering
+	// previously saved rectangles (including when toggling OFF -> ON).
+	var rects []dahua.PrivacyMaskRect
 	if req.Zones != nil {
 		inZones := *req.Zones
 		if len(inZones) > maxZones {

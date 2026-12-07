@@ -9,15 +9,21 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/hik8000"
 )
 
@@ -33,6 +39,7 @@ type fakeIVMSABHikServer struct {
 	rejectLogo       bool
 	rejectAlarmSound bool
 	rejectAudioOut   bool
+	stdxmlHandler    func(method, path string, body []byte) (status uint32, resp []byte)
 
 	mu          sync.Mutex
 	lastChannel map[uint32]uint32
@@ -462,6 +469,42 @@ func (s *fakeIVMSABHikServer) handleConn(conn net.Conn) {
 		}
 		copy(s.logoBuf[:], payload[4:])
 		writeFakeResp(conn, 0, 1, 0, nil)
+
+	case hik8000.CmdSTDXMLGet, hik8000.CmdSTDXMLPut, hik8000.CmdSTDXMLDelete:
+		if s.stdxmlHandler == nil {
+			writeFakeResp(conn, 0, 13, 0, nil)
+			return
+		}
+		var urlLine, reqBody []byte
+		if len(payload) >= 20 {
+			seg1Total := int(binary.BigEndian.Uint32(payload[8:12]))
+			seg1Len := int(binary.BigEndian.Uint32(payload[12:16]))
+			if 20+seg1Len <= len(payload) {
+				urlLine = payload[20 : 20+seg1Len]
+			}
+			seg2Off := 8 + seg1Total
+			if seg2Off+12 <= len(payload) {
+				seg2Len := int(binary.BigEndian.Uint32(payload[seg2Off+4 : seg2Off+8]))
+				if seg2Off+12+seg2Len <= len(payload) {
+					reqBody = payload[seg2Off+12 : seg2Off+12+seg2Len]
+				}
+			}
+		}
+		parts := strings.Fields(strings.TrimSpace(string(urlLine)))
+		method, path := "", ""
+		if len(parts) >= 2 {
+			method, path = parts[0], parts[1]
+		}
+		st, resp := s.stdxmlHandler(method, path, reqBody)
+		var tlv []byte
+		if len(resp) > 0 {
+			tlv = make([]byte, 12+len(resp))
+			binary.BigEndian.PutUint32(tlv[0:4], uint32(12+len(resp)))
+			binary.BigEndian.PutUint32(tlv[4:8], uint32(len(resp)))
+			tlv[8] = 1
+			copy(tlv[12:], resp)
+		}
+		writeFakeResp(conn, 0, st, 0, tlv)
 
 	default:
 		writeFakeResp(conn, 0, 13, 0, nil)
@@ -918,5 +961,246 @@ func TestHik8000IVMS_ChannelMappingAndHTTPOnlyUnsupported(t *testing.T) {
 	}
 	if _, err := httpCam.GetMotionConfig(ctx, 0); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("expected ErrUnsupported for GetMotionConfig on sdk=nil, got %v", err)
+	}
+}
+
+func TestHikHTTPISAPI_PrivacyMask_YAxisScalingAndErrors(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		normW      = 1000
+		normH      = 1000
+		currentXML = `<?xml version="1.0" encoding="UTF-8"?>
+<PrivacyMask version="2.0" xmlns="http://www.isapi.org/ver20/XMLSchema">
+<enabled>true</enabled>
+<normalizedScreenSize>
+<normalizedScreenWidth>1000</normalizedScreenWidth>
+<normalizedScreenHeight>1000</normalizedScreenHeight>
+</normalizedScreenSize>
+<PrivacyMaskRegionList version="2.0" xmlns="http://www.isapi.org/ver20/XMLSchema">
+<PrivacyMaskRegion>
+<id>1</id>
+<enabled>true</enabled>
+<RegionCoordinatesList>
+<RegionCoordinates><positionX>0</positionX><positionY>1000</positionY></RegionCoordinates>
+<RegionCoordinates><positionX>500</positionX><positionY>1000</positionY></RegionCoordinates>
+<RegionCoordinates><positionX>500</positionX><positionY>500</positionY></RegionCoordinates>
+<RegionCoordinates><positionX>0</positionX><positionY>500</positionY></RegionCoordinates>
+</RegionCoordinatesList>
+</PrivacyMaskRegion>
+</PrivacyMaskRegionList>
+</PrivacyMask>`
+		lastPutXML   string
+		lowPrivilege bool
+		notSupported bool
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if notSupported {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`<ResponseStatus><statusCode>4</statusCode><statusString>Invalid Operation</statusString><subStatusCode>notSupport</subStatusCode></ResponseStatus>`))
+			return
+		}
+		if r.URL.Path == "/ISAPI/System/deviceInfo" {
+			_, _ = w.Write([]byte(`<DeviceInfo><model>DS-2CD2143G2</model></DeviceInfo>`))
+			return
+		}
+		if r.URL.Path == "/ISAPI/System/Video/inputs/channels/1/privacyMask/regions" && r.Method == http.MethodDelete {
+			if lowPrivilege {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`<ResponseStatus><statusCode>4</statusCode><statusString>Invalid Operation</statusString><subStatusCode>lowPrivilege</subStatusCode></ResponseStatus>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`))
+			return
+		}
+		if r.URL.Path == "/ISAPI/System/Video/inputs/channels/1/privacyMask" {
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte(currentXML))
+				return
+			}
+			if r.Method == http.MethodPut {
+				if lowPrivilege {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`<ResponseStatus><statusCode>4</statusCode><statusString>Invalid Operation</statusString><subStatusCode>lowPrivilege</subStatusCode></ResponseStatus>`))
+					return
+				}
+				b, _ := io.ReadAll(r.Body)
+				lastPutXML = string(b)
+				currentXML = lastPutXML
+				_, _ = w.Write([]byte(`<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`))
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	port, _ := strconv.Atoi(u.Port())
+	cli := hik.Dial(u.Hostname(), port, false, "admin", testIVMSFixtureCred, 3*time.Second)
+	cam := &hikCamera{
+		client: cli,
+		device: config.Device{Host: u.Hostname(), Port: port, Vendor: config.VendorHikvision},
+	}
+	ctx := context.Background()
+
+	// 1. GET from 1000x1000 bottom-left [0..500] x [500..1000] -> canonical top-left 704x576 quadrant {0,0,352,288}!
+	pm0, err := cam.GetPrivacyMask(ctx, 0)
+	if err != nil {
+		t.Fatalf("GetPrivacyMask ISAPI: %v", err)
+	}
+	wantTL := PrivacyMaskZone{X: 0, Y: 0, W: 352, H: 288}
+	if !pm0.Enabled || pm0.CanvasW != 704 || pm0.CanvasH != 576 || len(pm0.Zones) != 1 || pm0.Zones[0] != wantTL {
+		t.Fatalf("ISAPI 1000x1000 -> 704x576 mismatch: %+v", pm0)
+	}
+
+	// 2. SET bottom-right quadrant {352, 288, 352, 288} -> wire bottom-left X=[500..1000], Y=[0..500]!
+	brZone := []PrivacyMaskZone{{X: 352, Y: 288, W: 352, H: 288}}
+	pm1, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: ptrBool(true), Zones: &brZone})
+	if err != nil {
+		t.Fatalf("SetPrivacyMask ISAPI BR: %v", err)
+	}
+	if !pm1.Enabled || len(pm1.Zones) != 1 || pm1.Zones[0] != brZone[0] {
+		t.Fatalf("ISAPI BR read-back mismatch: %+v", pm1)
+	}
+	mu.Lock()
+	putBody := lastPutXML
+	mu.Unlock()
+	var wire struct {
+		Screen struct {
+			W int `xml:"normalizedScreenWidth"`
+			H int `xml:"normalizedScreenHeight"`
+		} `xml:"normalizedScreenSize"`
+		List struct {
+			Regions []struct {
+				ID     int `xml:"id"`
+				Coords struct {
+					Pts []struct {
+						X int `xml:"positionX"`
+						Y int `xml:"positionY"`
+					} `xml:"RegionCoordinates"`
+				} `xml:"RegionCoordinatesList"`
+			} `xml:"PrivacyMaskRegion"`
+		} `xml:"PrivacyMaskRegionList"`
+	}
+	if err := xml.Unmarshal([]byte(putBody), &wire); err != nil {
+		t.Fatalf("unmarshal ISAPI PUT: %v", err)
+	}
+	if wire.Screen.W != normW || wire.Screen.H != normH || len(wire.List.Regions) != 1 {
+		t.Fatalf("wire screen/regions mismatch: %+v", wire)
+	}
+	pts := wire.List.Regions[0].Coords.Pts
+	if len(pts) != 4 || pts[0].X != 500 || pts[0].Y != 500 || pts[2].X != 1000 || pts[2].Y != 0 {
+		t.Fatalf("wire bottom-left BR coords = %+v, want (500,500)->(1000,500)->(1000,0)->(500,0)", pts)
+	}
+
+	// 3. lowPrivilege on PUT -> ErrAuthorityDenied (HTTP 403).
+	mu.Lock()
+	lowPrivilege = true
+	mu.Unlock()
+	if _, err := cam.SetPrivacyMask(ctx, 0, PrivacyMaskUpdate{Enabled: ptrBool(false)}); !errors.Is(err, ErrAuthorityDenied) {
+		t.Fatalf("expected ErrAuthorityDenied on ISAPI lowPrivilege, got %v", err)
+	}
+
+	// 4. notSupport / 404 on both paths -> ErrUnsupported (HTTP 501).
+	mu.Lock()
+	lowPrivilege = false
+	notSupported = true
+	mu.Unlock()
+	if _, err := cam.GetPrivacyMask(ctx, 0); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("expected ErrUnsupported on ISAPI notSupport, got %v", err)
+	}
+}
+
+func TestHik8000_WrapNoPermissionMapsToAuthorityDenied(t *testing.T) {
+	err := wrapHikIVMSErr("SetPicCfgFull", hik8000.ErrNoPermission)
+	if !errors.Is(err, ErrAuthorityDenied) {
+		t.Fatalf("expected ErrAuthorityDenied for hik8000.ErrNoPermission, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "SetPicCfgFull") {
+		t.Fatalf("missing op context in error: %v", err)
+	}
+}
+
+func TestHik8000_Port8000STDXML_PrivacyMaskAndBinaryFallback(t *testing.T) {
+	srv := startFakeIVMSABHikServer(t)
+	withHik8000FallbackPort(t, srv.port, srv.port)
+
+	var (
+		mu             sync.Mutex
+		pmSupported    = true
+		stdxmlPMDoc    = `<?xml version="1.0" encoding="UTF-8"?><PrivacyMask version="2.0" xmlns="http://www.isapi.org/ver20/XMLSchema"><enabled>true</enabled><normalizedScreenSize><normalizedScreenWidth>704</normalizedScreenWidth><normalizedScreenHeight>576</normalizedScreenHeight></normalizedScreenSize><PrivacyMaskRegionList version="2.0" xmlns="http://www.isapi.org/ver20/XMLSchema"><PrivacyMaskRegion><id>1</id><enabled>true</enabled><RegionCoordinatesList><RegionCoordinates><positionX>0</positionX><positionY>576</positionY></RegionCoordinates><RegionCoordinates><positionX>200</positionX><positionY>576</positionY></RegionCoordinates><RegionCoordinates><positionX>200</positionX><positionY>476</positionY></RegionCoordinates><RegionCoordinates><positionX>0</positionX><positionY>476</positionY></RegionCoordinates></RegionCoordinatesList></PrivacyMaskRegion></PrivacyMaskRegionList></PrivacyMask>`
+		stdxmlGetCount int
+	)
+	srv.stdxmlHandler = func(method, path string, body []byte) (uint32, []byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		if path == "/ISAPI/System/deviceInfo" {
+			return 1, []byte(`<DeviceInfo><model>DS-7632NXI-K2</model></DeviceInfo>`)
+		}
+		if !pmSupported {
+			return 1, []byte(`<ResponseStatus><statusCode>4</statusCode><statusString>Invalid Operation</statusString><subStatusCode>notSupport</subStatusCode></ResponseStatus>`)
+		}
+		if strings.HasSuffix(path, "/privacyMask/regions") && method == "DELETE" {
+			return 1, []byte(`<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+		}
+		if strings.HasSuffix(path, "/privacyMask") {
+			if method == "GET" {
+				stdxmlGetCount++
+				return 1, []byte(stdxmlPMDoc)
+			}
+			if method == "PUT" {
+				stdxmlPMDoc = string(body)
+				return 1, []byte(`<ResponseStatus><statusCode>1</statusCode><statusString>OK</statusString></ResponseStatus>`)
+			}
+		}
+		return 1, []byte(`<ResponseStatus><statusCode>4</statusCode><statusString>Invalid Operation</statusString><subStatusCode>notSupport</subStatusCode></ResponseStatus>`)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cam, err := Open(ctx, config.Device{
+		Host: "127.0.0.1", Port: 8000, Vendor: config.VendorHikvision, Username: "admin", Password: testIVMSFixtureCred,
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer cam.Close()
+
+	pm := cam.(PrivacyMaskManager)
+
+	// 1. With STDXMLConfig supported on Port 8000, GetPrivacyMask routes via ISAPI and flips Y!
+	got, err := pm.GetPrivacyMask(ctx, 0)
+	if err != nil {
+		t.Fatalf("GetPrivacyMask via STDXML: %v", err)
+	}
+	wantTL := PrivacyMaskZone{X: 0, Y: 0, W: 200, H: 100}
+	if !got.Enabled || len(got.Zones) != 1 || got.Zones[0] != wantTL {
+		t.Fatalf("STDXML GetPrivacyMask = %+v, want %+v", got, wantTL)
+	}
+	mu.Lock()
+	c1 := stdxmlGetCount
+	mu.Unlock()
+	if c1 == 0 {
+		t.Fatal("expected STDXML GET path to be used")
+	}
+
+	// 2. When STDXML /privacyMask returns notSupport, gracefully fall back to binary INTER_PICCFG_V30!
+	mu.Lock()
+	pmSupported = false
+	mu.Unlock()
+	gotBin, err := pm.GetPrivacyMask(ctx, 0)
+	if err != nil {
+		t.Fatalf("GetPrivacyMask binary fallback: %v", err)
+	}
+	// Seeded picBuf has 1 zone from startFakeIVMSABHikServer.
+	if !gotBin.Enabled || len(gotBin.Zones) != 1 || gotBin.Zones[0] == wantTL {
+		t.Fatalf("expected binary INTER_PICCFG_V30 fallback zone, got %+v", gotBin)
 	}
 }
