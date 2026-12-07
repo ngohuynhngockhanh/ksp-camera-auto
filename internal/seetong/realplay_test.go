@@ -1042,3 +1042,188 @@ func TestClassifyTPSAnnexBEdgeCases(t *testing.T) {
 		})
 	}
 }
+
+func buildTPSVideoTrailer(fps byte, isKey byte, frameSeq, keySeq uint32) []byte {
+	tr := make([]byte, tpsVideoTrailerSize)
+	binary.LittleEndian.PutUint32(tr[0:4], MediaFrameMagic)
+	tr[4] = fps
+	tr[5] = 0
+	tr[6] = 0
+	tr[7] = isKey
+	binary.LittleEndian.PutUint32(tr[8:12], frameSeq)
+	binary.LittleEndian.PutUint32(tr[12:16], keySeq)
+	return tr
+}
+
+func TestStripTPSVideoTrailerUnitCases(t *testing.T) {
+	esIDR := []byte{0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xAF, 0x15, 0x70, 0xB3}
+	esP := []byte{0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0xD0, 0x00, 0x7C, 0x41}
+
+	cases := []struct {
+		name      string
+		in        []byte
+		wantStrip bool
+	}{
+		{
+			name:      "TR38Y22_HEVC_IDR_ForbiddenZeroBit_Trailer",
+			in:        append(append([]byte(nil), esIDR...), buildTPSVideoTrailer(20, 1, 0x01DB53F5, 0x01DB53F5)...),
+			wantStrip: true,
+		},
+		{
+			name:      "TR38Y22_HEVC_P_LowByte01_FakeStartCode_Trailer",
+			in:        append(append([]byte(nil), esP...), buildTPSVideoTrailer(20, 0, 0x01DB5401, 0x01DB53F5)...),
+			wantStrip: true,
+		},
+		{
+			name:      "TR38Y51_H265Plus_IDR_25fps_Trailer",
+			in:        append(append([]byte(nil), esIDR...), buildTPSVideoTrailer(25, 1, 0x01DB5B70, 0x01DB5B70)...),
+			wantStrip: true,
+		},
+		{
+			name:      "PFrame_Uint32_SeqWrap_Trailer",
+			in:        append(append([]byte(nil), esP...), buildTPSVideoTrailer(15, 0, 0x00000005, 0xFFFFFFF0)...),
+			wantStrip: true,
+		},
+		{
+			name:      "ZeroSeq_FirstIDR_Trailer",
+			in:        append(append([]byte(nil), esIDR...), buildTPSVideoTrailer(30, 1, 0, 0)...),
+			wantStrip: true,
+		},
+		{
+			name:      "PlainES_WithoutTrailer_Untouched",
+			in:        append([]byte(nil), esIDR...),
+			wantStrip: false,
+		},
+		{
+			name: "InvalidReservedByte5_NotStripped",
+			in: func() []byte {
+				tr := buildTPSVideoTrailer(20, 1, 100, 100)
+				tr[5] = 0x01
+				return append(append([]byte(nil), esIDR...), tr...)
+			}(),
+			wantStrip: false,
+		},
+		{
+			name: "InvalidKeyFlag2_NotStripped",
+			in: func() []byte {
+				tr := buildTPSVideoTrailer(20, 2, 100, 100)
+				return append(append([]byte(nil), esIDR...), tr...)
+			}(),
+			wantStrip: false,
+		},
+		{
+			name:      "KeyFlag1_MismatchedSeqs_NotStripped",
+			in:        append(append([]byte(nil), esIDR...), buildTPSVideoTrailer(20, 1, 101, 100)...),
+			wantStrip: false,
+		},
+		{
+			name:      "KeyFlag0_BackwardsKeySeq_NotStripped",
+			in:        append(append([]byte(nil), esP...), buildTPSVideoTrailer(20, 0, 100, 105)...),
+			wantStrip: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := stripTPSVideoTrailer(tc.in)
+			if tc.wantStrip {
+				if len(got) != len(tc.in)-tpsVideoTrailerSize {
+					t.Fatalf("expected 16B trailer stripped: got len=%d, in len=%d", len(got), len(tc.in))
+				}
+				if !bytes.Equal(got, tc.in[:len(tc.in)-tpsVideoTrailerSize]) {
+					t.Fatalf("stripped payload mismatch")
+				}
+			} else {
+				if !bytes.Equal(got, tc.in) {
+					t.Fatalf("expected input untouched, got len=%d want len=%d", len(got), len(tc.in))
+				}
+			}
+		})
+	}
+}
+
+func TestOpenRealPlayStripsTPSVideoTrailerAndPreservesAudio(t *testing.T) {
+	hevcIDR := bytes.Join([][]byte{
+		{0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0C, 0x01}, // VPS
+		{0x00, 0x00, 0x00, 0x01, 0x42, 0x01, 0x01, 0x01}, // SPS
+		{0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0xC0, 0x72}, // PPS
+		{0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xAF, 0x15, 0x70, 0xB3},
+	}, nil)
+	hevcP := []byte{0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0xD0, 0x03, 0x3C, 0x41}
+
+	// Live-observed TR38Y22 trailers:
+	// - IDR trailer has 00 00 01 at [5:8] followed by f5 53 db 01 (forbidden_zero_bit=1!)
+	// - P-frame trailer with frameSeq=0x012601 -> bytes 01 26 01 00 where 00 00 01 26 01
+	//   would falsely mimic an HEVC IDR_W_RADL if not stripped BEFORE classifyTPSAnnexB!
+	idrWithTrailer := append(append([]byte(nil), hevcIDR...), buildTPSVideoTrailer(20, 1, 0x01DB53F5, 0x01DB53F5)...)
+	pWithFakeIDRTrailer := append(append([]byte(nil), hevcP...), buildTPSVideoTrailer(20, 0, 0x02012601, 0x020125F0)...)
+	// Trailer-only 16-byte video frame must be skipped cleanly without emitting an empty frame.
+	emptyTrailerOnly := buildTPSVideoTrailer(20, 0, 0x02012602, 0x020125F0)
+	// Audio frame whose tail happens to look like a 16-byte trailer must NEVER be stripped.
+	pcmuWithMagicTail := append(bytes.Repeat([]byte{0x7F}, 304), buildTPSVideoTrailer(20, 1, 0x01DB53F5, 0x01DB53F5)...)
+
+	srv := startMockTPSServer(t, mockTPSServerConfig{
+		swapAuthFields: true,
+		streamID:       "30",
+		videoParamXML:  `<VIDEO_PARAM Encoder="H265" Width="640" Height="360" Framerate="20" Bitrate="500000" Config=""/>`,
+		audioParamXML:  `<AUDIO_PARAM Encoder="PCMU" SampleRate="8000" SampleWidth="16" Channels="1" Bitrate="64000"/>`,
+		framesToSend: [][]byte{
+			buildTPSMediaFrame(1, 1, 0, idrWithTrailer),
+			buildTPSMediaFrame(1, 0, 49, emptyTrailerOnly),
+			buildTPSMediaFrame(1, 0, 50, pWithFakeIDRTrailer),
+			buildTPSMediaFrame(3, 2, 50, pcmuWithMagicTail),
+		},
+	})
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	opts := RealPlayOptions{
+		Host:    "127.0.0.1",
+		TPSPort: srv.port,
+		User:    rpTestUser(),
+		Timeout: 3 * time.Second,
+	}
+	applyRPCred(&opts, rpTestCred())
+
+	sess, err := OpenRealPlay(ctx, opts, 0, 1)
+	if err != nil {
+		t.Fatalf("OpenRealPlay: %v", err)
+	}
+	defer sess.Close()
+
+	// 1. IDR frame must have trailer completely removed.
+	f0, err := sess.ReadFrame(ctx)
+	if err != nil {
+		t.Fatalf("ReadFrame 0: %v", err)
+	}
+	if f0.Kind != dahua.FrameVideo || f0.Codec != dahua.CodecH265 || !f0.IsKeyframe {
+		t.Fatalf("unexpected f0: kind=%v codec=%v key=%v", f0.Kind, f0.Codec, f0.IsKeyframe)
+	}
+	if !bytes.Equal(f0.Payload, hevcIDR) {
+		t.Fatalf("IDR payload still contains trailer: got %x, want %x", f0.Payload, hevcIDR)
+	}
+
+	// 2. Empty trailer-only video frame must be skipped, and P-frame must strip trailer
+	// BEFORE classifyTPSAnnexB so fake 00 00 01 26 01 does not set IsKeyframe=true.
+	f1, err := sess.ReadFrame(ctx)
+	if err != nil {
+		t.Fatalf("ReadFrame 1: %v", err)
+	}
+	if f1.Kind != dahua.FrameVideo || f1.Codec != dahua.CodecH265 || f1.IsKeyframe {
+		t.Fatalf("expected non-keyframe H265 P-frame, got kind=%v codec=%v key=%v", f1.Kind, f1.Codec, f1.IsKeyframe)
+	}
+	if f1.TimestampMs != 50 || !bytes.Equal(f1.Payload, hevcP) {
+		t.Fatalf("P-frame payload mismatch: ts=%d got %x, want %x", f1.TimestampMs, f1.Payload, hevcP)
+	}
+
+	// 3. Audio frame must preserve all 320 bytes verbatim even if its tail matches magic.
+	f2, err := sess.ReadFrame(ctx)
+	if err != nil {
+		t.Fatalf("ReadFrame 2: %v", err)
+	}
+	if f2.Kind != dahua.FrameAudio || f2.Codec != dahua.CodecG711U || !bytes.Equal(f2.Payload, pcmuWithMagicTail) {
+		t.Fatalf("audio payload was unexpectedly modified: len=%d want %d", len(f2.Payload), len(pcmuWithMagicTail))
+	}
+}

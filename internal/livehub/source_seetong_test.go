@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -602,4 +603,163 @@ func TestNewSeetongSourceCancelAndErrorRedaction(t *testing.T) {
 			t.Fatalf("error string leaked credential or MD5 hash: %s", errMsg)
 		}
 	})
+}
+
+func TestNewSeetongSourceStripsTPSTrailerCleanFMP4HEVC(t *testing.T) {
+	// Live-captured TR38Y22 640x360 HEVC parameter sets (192.168.1.151 sub-stream).
+	vps, _ := hex.DecodeString("40010c01ffff01600000030000030000030000030096ac09")
+	sps, _ := hex.DecodeString("42010101600000030000030000030000030096a005020171f2e2ab4ee892efff000100015258422c0800a4cb800cdfe60040")
+	pps, _ := hex.DecodeString("4401c072f01b24")
+	idrSlice := []byte{0x26, 0x01, 0xAF, 0x15, 0x70, 0xB3, 0x6D, 0x57, 0xCA, 0x38}
+	pSlice := []byte{0x02, 0x01, 0xD0, 0x00, 0x7C, 0x41, 0x97, 0xAF, 0x3E, 0xE7}
+
+	sc := []byte{0x00, 0x00, 0x00, 0x01}
+	idrAnnexB := bytes.Join([][]byte{sc, vps, sc, sps, sc, pps, sc, idrSlice}, nil)
+	pAnnexB := bytes.Join([][]byte{sc, pSlice}, nil)
+
+	// Append the exact 16-byte Topsee TPS video trailers observed on live TR38Y22/TR38Y51:
+	//   IDR trailer: 4d 3c 2b 1a 14 00 00 01 f5 53 db 01 f5 53 db 01
+	//   P   trailer: 4d 3c 2b 1a 14 00 00 00 01 54 db 01 f5 53 db 01 (low byte 0x01!)
+	makeTrailer := func(isKey byte, fSeq, kSeq uint32) []byte {
+		tr := make([]byte, 16)
+		binary.LittleEndian.PutUint32(tr[0:4], seetong.MediaFrameMagic)
+		tr[4] = 20
+		tr[7] = isKey
+		binary.LittleEndian.PutUint32(tr[8:12], fSeq)
+		binary.LittleEndian.PutUint32(tr[12:16], kSeq)
+		return tr
+	}
+	idrWire := append(append([]byte(nil), idrAnnexB...), makeTrailer(1, 0x01DB53F5, 0x01DB53F5)...)
+	pWire := append(append([]byte(nil), pAnnexB...), makeTrailer(0, 0x01DB5401, 0x01DB53F5)...)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock HEVC TPS: %v", err)
+	}
+	defer ln.Close()
+	_, pStr, _ := net.SplitHostPort(ln.Addr().String())
+	tpsPort, _ := strconv.Atoi(pStr)
+
+	var srvWG sync.WaitGroup
+	srvWG.Add(1)
+	go func() {
+		defer srvWG.Done()
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		for {
+			raw, err := seetong.ReadFrame(br)
+			if err != nil {
+				return
+			}
+			env, err := seetong.DecodeEnvelope(raw)
+			if err != nil {
+				return
+			}
+			switch {
+			case strings.EqualFold(env.Header.MsgType, seetong.MsgTypeUserAuth):
+				_ = seetong.WriteFrame(c, []byte(`<?xml version="1.0" encoding="GB2312" ?><XML_TOPSEE><MESSAGE_HEADER Msg_type="USER_AUTH_MESSAGE" Msg_code="CMD_USER_AUTH" Msg_flag="0"/><MESSAGE_BODY><USER_AUTH_RESPONSE Sessionid="Administrator" Group="20261208010000"/></MESSAGE_BODY></XML_TOPSEE>`))
+			case strings.EqualFold(env.Header.MsgType, seetong.MsgTypeLiveStream) && strings.EqualFold(env.Header.MsgCode, seetong.CodeStreamStart):
+				_ = seetong.WriteFrame(c, []byte(`<?xml version="1.0" encoding="GB2312" ?><XML_TOPSEE><MESSAGE_HEADER Msg_type="LIVE_STREAM_MESSAGE" Msg_code="CMD_STREAM_START" Msg_flag="0"/><MESSAGE_BODY><TRANS_PARAM StreamID="30"/><VIDEO_PARAM Encoder="H265" Width="640" Height="360" Framerate="20"/><AUDIO_PARAM Encoder="PCMU" SampleRate="8000" Channels="1"/></MESSAGE_BODY></XML_TOPSEE>`))
+				_ = seetong.WriteFrame(c, buildSeetongHubMediaFrame(1, 1, 0, idrWire))
+				_ = seetong.WriteFrame(c, buildSeetongHubMediaFrame(1, 0, 50, pWire))
+			case strings.EqualFold(env.Header.MsgType, seetong.MsgTypeLiveStream) && strings.EqualFold(env.Header.MsgCode, seetong.CodeStreamStop):
+				return
+			}
+		}
+	}()
+	defer srvWG.Wait()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	hub := New(func(hctx context.Context, key StreamKey) (StreamSource, error) {
+		opts := SeetongSourceOptions{
+			Host:    "127.0.0.1",
+			TPSPort: tpsPort,
+			User:    seetongHubTestUser(),
+			Channel: key.Channel,
+			Stream:  key.Stream,
+			Timeout: 3 * time.Second,
+		}
+		applySeetongHubCred(&opts, seetongHubTestCred())
+		return NewSeetongSource(hctx, opts)
+	}, Config{IdleGrace: 50 * time.Millisecond})
+	defer hub.Close()
+
+	sub, err := hub.Subscribe(ctx, StreamKey{DeviceID: "seetong-hevc-151", Channel: 0, Stream: 1}, ModeFMP4)
+	if err != nil {
+		t.Fatalf("Hub.Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	var (
+		gotMeta StreamMeta
+		sawInit bool
+		chunks  [][]byte
+	)
+	deadline := time.After(3 * time.Second)
+	for len(chunks) < 2 {
+		select {
+		case pkt, ok := <-sub.Packets():
+			if !ok {
+				t.Fatalf("subscriber closed early after %d chunks", len(chunks))
+			}
+			if pkt.IsText {
+				_ = json.Unmarshal(pkt.Payload, &gotMeta)
+				continue
+			}
+			if len(pkt.Payload) == 0 {
+				continue
+			}
+			switch pkt.Payload[0] {
+			case TagFMP4Init:
+				sawInit = true
+			case TagFMP4Chunk:
+				chunks = append(chunks, append([]byte(nil), pkt.Payload[1:]...))
+			}
+		case <-deadline:
+			t.Fatalf("timeout waiting for 2 HEVC fMP4 chunks (init=%v chunks=%d)", sawInit, len(chunks))
+		}
+	}
+
+	if !sawInit || gotMeta.Codec != "H.265" || gotMeta.Transport != SeetongTransportTPS || gotMeta.Width != 640 || gotMeta.Height != 360 {
+		t.Fatalf("unexpected meta/init: init=%v meta=%+v", sawInit, gotMeta)
+	}
+
+	extractMDATNALUs := func(moofMdat []byte) [][]byte {
+		var nalus [][]byte
+		for off := 0; off+8 <= len(moofMdat); {
+			sz := int(binary.BigEndian.Uint32(moofMdat[off : off+4]))
+			if sz < 8 || off+sz > len(moofMdat) {
+				t.Fatalf("corrupt ISO-BMFF box at %d size=%d", off, sz)
+			}
+			if string(moofMdat[off+4:off+8]) == "mdat" {
+				mdat := moofMdat[off+8 : off+sz]
+				for m := 0; m+4 <= len(mdat); {
+					nl := int(binary.BigEndian.Uint32(mdat[m : m+4]))
+					m += 4
+					if nl <= 0 || m+nl > len(mdat) {
+						t.Fatalf("corrupt HVCC NALU length %d in mdat (len=%d)", nl, len(mdat))
+					}
+					nalus = append(nalus, mdat[m:m+nl])
+					m += nl
+				}
+			}
+			off += sz
+		}
+		return nalus
+	}
+
+	idrNALUs := extractMDATNALUs(chunks[0])
+	if len(idrNALUs) != 1 || !bytes.Equal(idrNALUs[0], idrSlice) {
+		t.Fatalf("IDR mdat contaminated by TPS trailer: got %d NALUs (%x), want single clean IDR (%x)", len(idrNALUs), idrNALUs, idrSlice)
+	}
+	pNALUs := extractMDATNALUs(chunks[1])
+	if len(pNALUs) != 1 || !bytes.Equal(pNALUs[0], pSlice) {
+		t.Fatalf("P-frame mdat contaminated by TPS trailer: got %d NALUs (%x), want single clean P (%x)", len(pNALUs), pNALUs, pSlice)
+	}
 }

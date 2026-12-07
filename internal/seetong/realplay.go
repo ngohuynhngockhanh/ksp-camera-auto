@@ -38,6 +38,7 @@ const (
 	CodeCtrlForceIFrame = "1032"
 
 	tpsMediaHeaderSize        = 16
+	tpsVideoTrailerSize       = 16
 	defaultRealPlayTimeout    = 8 * time.Second
 	defaultRealPlayHeartbeat  = 10 * time.Second
 	defaultRealPlayReadIdle   = 12 * time.Second
@@ -552,10 +553,19 @@ func (s *RealPlaySession) ReadFrame(ctx context.Context) (dahua.MediaFrame, erro
 			continue
 		}
 
-		payload := make([]byte, payLen)
-		copy(payload, raw[tpsMediaHeaderSize:tpsMediaHeaderSize+payLen])
+		isAudio := frameType == 2 || trackID == 2 || trackID == 3
+		paySlice := raw[tpsMediaHeaderSize : tpsMediaHeaderSize+payLen]
+		if !isAudio {
+			paySlice = stripTPSVideoTrailer(paySlice)
+			if len(paySlice) == 0 {
+				continue
+			}
+		}
 
-		if frameType == 2 || trackID == 2 || trackID == 3 {
+		payload := make([]byte, len(paySlice))
+		copy(payload, paySlice)
+
+		if isAudio {
 			return s.buildAudioFrame(ts32, payload), nil
 		}
 		return s.buildVideoFrame(frameType, ts32, payload), nil
@@ -742,6 +752,46 @@ func buildTPSEnvelope(msgType, msgCode, bodyXML string) []byte {
 
 func isTPSMediaFrame(payload []byte) bool {
 	return len(payload) >= 4 && binary.LittleEndian.Uint32(payload[0:4]) == MediaFrameMagic
+}
+
+// stripTPSVideoTrailer removes the 16-byte Topsee TPS video frame footer that
+// Seetong/Topsee cameras (verified across TR38Y22 Novatek NT9856x and TR38Y51
+// HiSilicon Hi3516CV610, H.264/H.265/H.265+, Main & Sub) append inside dataLen
+// on every video frame:
+//
+//	[0:4]   MediaFrameMagic (4D 3C 2B 1A == 0x1A2B3C4D little-endian)
+//	[4]     fps / marker byte (e.g. 0x14 = 20fps)
+//	[5:7]   0x00 0x00 reserved
+//	[7]     keyframe flag (0x01 on I-frames, 0x00 on P-frames)
+//	[8:12]  uint32-LE monotonic frame counter (frameSeq)
+//	[12:16] uint32-LE last IDR keyframe counter (keySeq; == frameSeq on I-frames)
+//
+// Leaving this footer intact appends garbage bytes to every video slice NALU
+// and — because bytes [5:8] on every I-frame are 00 00 01 (and on P-frames
+// whenever frameSeq&0xFF == 0x01) — causes Annex-B splitters to synthesize a
+// bogus 7- or 8-byte NALU (<frameSeq><keySeq>) with forbidden_zero_bit=1 or
+// invalid/random NALU types, breaking strict MSE and hardware HEVC/H.264 decoders.
+func stripTPSVideoTrailer(data []byte) []byte {
+	if len(data) < tpsVideoTrailerSize {
+		return data
+	}
+	tail := data[len(data)-tpsVideoTrailerSize:]
+	if binary.LittleEndian.Uint32(tail[0:4]) != MediaFrameMagic {
+		return data
+	}
+	if tail[5] != 0 || tail[6] != 0 || tail[7] > 1 {
+		return data
+	}
+	frameSeq := binary.LittleEndian.Uint32(tail[8:12])
+	keySeq := binary.LittleEndian.Uint32(tail[12:16])
+	if tail[7] == 1 {
+		if frameSeq != keySeq {
+			return data
+		}
+	} else if (frameSeq - keySeq) >= 0x80000000 {
+		return data
+	}
+	return data[:len(data)-tpsVideoTrailerSize]
 }
 
 // readTPSHandshakeEnvelope reads outer TPS frames until an XML envelope
