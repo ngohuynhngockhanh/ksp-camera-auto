@@ -27,6 +27,16 @@ func TestPTZControl_PresetsAndSpeedClamping(t *testing.T) {
 		switch req.Method {
 		case "ptz.factory.instance":
 			return fakeMediaRPCResult{Result: int64(4201)}, true
+		case "ptz.destroy":
+			return fakeMediaRPCResult{Result: true}, true
+		case "ptz.stopMove":
+			mu.Lock()
+			calls = append(calls, ptzWireCall{
+				method: req.Method,
+				object: req.Object,
+			})
+			mu.Unlock()
+			return fakeMediaRPCResult{Result: true}, true
 		case "ptz.start", "ptz.stop":
 			var p struct {
 				Channel int    `json:"channel"`
@@ -68,9 +78,16 @@ func TestPTZControl_PresetsAndSpeedClamping(t *testing.T) {
 	if err := c.PTZControl(0, "GotoPreset:19", 0, true); err != nil {
 		t.Fatalf("GotoPreset:19 start: %v", err)
 	}
-	// Continuous move still clamps speed to [1,8].
+	// Continuous move clamps speed to [1,8] and sends arg1=arg2=speed on start,
+	// arg1=0, arg2=0 on stop (required for Dahua/KBVision NVRs to actually move).
 	if err := c.PTZControl(0, "Up", 20, true); err != nil {
 		t.Fatalf("Up speed 20: %v", err)
+	}
+	if err := c.PTZControl(1, "Left", 5, false); err != nil {
+		t.Fatalf("Left stop: %v", err)
+	}
+	if err := c.PTZControl(1, "Stop", 0, false); err != nil {
+		t.Fatalf("Stop: %v", err)
 	}
 	// Unknown / malicious code rejected before sending RPC.
 	if err := c.PTZControl(0, "EvilCode&foo=bar", 3, true); err == nil {
@@ -82,15 +99,17 @@ func TestPTZControl_PresetsAndSpeedClamping(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(calls) != 5 {
-		t.Fatalf("got %d PTZ wire calls, want 5: %+v", len(calls), calls)
+	if len(calls) != 7 {
+		t.Fatalf("got %d PTZ wire calls, want 7: %+v", len(calls), calls)
 	}
 	want := []ptzWireCall{
 		{method: "ptz.start", object: 4201, ch: 1, code: "GotoPreset", arg1: 0, arg2: 15, arg3: 0},
 		{method: "ptz.start", object: 4201, ch: 1, code: "SetPreset", arg1: 0, arg2: 25, arg3: 0},
 		{method: "ptz.stop", object: 4201, ch: 0, code: "ClearPreset", arg1: 0, arg2: 32, arg3: 0},
 		{method: "ptz.start", object: 4201, ch: 0, code: "GotoPreset", arg1: 0, arg2: 19, arg3: 0},
-		{method: "ptz.start", object: 4201, ch: 0, code: "Up", arg1: 0, arg2: 8, arg3: 0},
+		{method: "ptz.start", object: 4201, ch: 0, code: "Up", arg1: 8, arg2: 8, arg3: 0},
+		{method: "ptz.stop", object: 4201, ch: 1, code: "Left", arg1: 0, arg2: 0, arg3: 0},
+		{method: "ptz.stopMove", object: 4201},
 	}
 	for i := range want {
 		if calls[i] != want[i] {

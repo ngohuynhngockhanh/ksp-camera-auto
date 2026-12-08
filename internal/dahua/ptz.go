@@ -56,6 +56,8 @@ func normalizePTZCommand(code string, speed int) (normCode string, arg2 int, isP
 	}
 
 	switch base {
+	case "Stop", "stop", "StopAction":
+		return "Stop", 0, false, nil
 	case "GotoPreset", "SetPreset", "ClearPreset":
 		var presetNum int
 		if argStr != "" {
@@ -101,7 +103,7 @@ func normalizePTZCommand(code string, speed int) (normCode string, arg2 int, isP
 // as arg2; for preset codes speed (or "Code:<presetNum>") carries the 1-based
 // preset number [1,300] as arg2 with arg1=0, arg3=0.
 func (c *Client) PTZControl(channel int, code string, speed int, start bool) error {
-	normCode, arg2, _, err := normalizePTZCommand(code, speed)
+	normCode, arg2, isPreset, err := normalizePTZCommand(code, speed)
 	if err != nil {
 		return err
 	}
@@ -121,13 +123,43 @@ func (c *Client) PTZControl(channel int, code string, speed int, start bool) err
 	if err := json.Unmarshal(inst.Result, &objID); err != nil {
 		return fmt.Errorf("dahua: ptz.factory.instance: unexpected result %.60s: %w", inst.Result, err)
 	}
+	defer func() {
+		_, _ = c.CallObject("ptz.destroy", objID, nil)
+	}()
+
+	if normCode == "Stop" {
+		if resp, serr := c.CallObject("ptz.stopMove", objID, nil); serr == nil && resp.ok() {
+			return nil
+		}
+		resp, serr := c.CallObject("ptz.stop", objID, map[string]any{
+			"channel": channel, "code": "Up", "arg1": 0, "arg2": 0, "arg3": 0,
+		})
+		if serr != nil {
+			return serr
+		}
+		if !resp.ok() {
+			return fmt.Errorf("dahua: ptz.stop failed: %s", respErr(resp))
+		}
+		return nil
+	}
 
 	method := "ptz.start"
+	arg1 := 0
+	sendArg2 := arg2
 	if !start {
 		method = "ptz.stop"
+		if !isPreset {
+			sendArg2 = 0
+		}
+	} else if !isPreset {
+		// Dahua/KBVision NVRs (e.g. DH-NVR4232-HDS3 driving Imou/KBVision H5AE)
+		// read pan/tilt step speed from arg1 on DVRIP ptz.start (arg1=0 returns
+		// result=true with zero motor movement). Setting arg1=arg2=speed works
+		// uniformly across both NVRs and standalone IPCs, including diagonals.
+		arg1 = arg2
 	}
 	resp, err := c.CallObject(method, objID, map[string]any{
-		"channel": channel, "code": normCode, "arg1": 0, "arg2": arg2, "arg3": 0,
+		"channel": channel, "code": normCode, "arg1": arg1, "arg2": sendArg2, "arg3": 0,
 	})
 	if err != nil {
 		return err
@@ -464,19 +496,30 @@ var ptzCodes = map[string]bool{
 // HTTP+Digest on port 80, separate from the DVRIP session, so host must be bare
 // (no port).
 func PTZMove(ctx context.Context, host, user, pass string, channel int, code string, speed int, start bool, timeout time.Duration) error {
-	normCode, arg2, _, err := normalizePTZCommand(code, speed)
+	normCode, arg2, isPreset, err := normalizePTZCommand(code, speed)
 	if err != nil {
 		return err
 	}
 	action := "stop"
-	if start {
+	if start && normCode != "Stop" {
 		action = "start"
+	}
+	if normCode == "Stop" {
+		normCode = "Up"
+		arg2 = 0
+	}
+	arg1 := 0
+	if !isPreset && action == "start" {
+		switch normCode {
+		case "LeftUp", "LeftDown", "RightUp", "RightDown":
+			arg1 = arg2
+		}
 	}
 
 	digest := isapi.NewDigestTransport(user, pass, proxy.HTTPTransportWithTimeout(nil, timeout))
 	client := &http.Client{Transport: digest, Timeout: timeout}
-	url := fmt.Sprintf("http://%s:80/cgi-bin/ptz.cgi?action=%s&channel=%d&code=%s&arg1=0&arg2=%d&arg3=0",
-		host, action, channel, normCode, arg2)
+	url := fmt.Sprintf("http://%s:80/cgi-bin/ptz.cgi?action=%s&channel=%d&code=%s&arg1=%d&arg2=%d&arg3=0",
+		host, action, channel, normCode, arg1, arg2)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return fmt.Errorf("dahua: build ptz request: %w", err)
