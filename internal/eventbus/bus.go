@@ -52,10 +52,15 @@ type Bus struct {
 
 	snapshots *snapshotLRU
 
-	mqttClient   mqtt.Client
-	mqttPubFn    func(topic string, payload []byte) error
-	mqttReconfCh chan struct{}
-	httpClient   *http.Client
+	mqttClient            mqtt.Client
+	mqttRelay             MQTTRelay
+	mqttDialMu            sync.Mutex
+	mqttLastDialAt        time.Time
+	mqttReconnectCooldown time.Duration
+	mqttClientFactory     func(*mqtt.ClientOptions) mqtt.Client
+	mqttPubFn             func(topic string, payload []byte) error
+	mqttReconfCh          chan struct{}
+	httpClient            *http.Client
 
 	telegramAPIBase   string
 	webhookRetryDelay time.Duration
@@ -99,8 +104,9 @@ func New(cfg config.EventsConfig, inv *config.Inventory) *Bus {
 		cooldown:          make(map[string]time.Time),
 		subs:              make(map[chan Event]struct{}),
 		localCollectors:   make(map[string]CollectorFunc),
-		snapshots:         newSnapshotLRU(cfg.MaxSnapshotCache, DefaultMaxSnapshotBytes),
-		mqttReconfCh:      make(chan struct{}, 1),
+		snapshots:             newSnapshotLRU(cfg.MaxSnapshotCache, DefaultMaxSnapshotBytes),
+		mqttReconnectCooldown: defaultMQTTReconnectCooldown,
+		mqttReconfCh:          make(chan struct{}, 1),
 		httpClient:        &http.Client{Timeout: 12 * time.Second},
 		telegramAPIBase:   defaultTelegramAPIBase,
 		webhookRetryDelay: defaultWebhookRetryDelay,
@@ -244,30 +250,56 @@ func (b *Bus) resolveCollectors(vendor string) (primary CollectorFunc, fallback 
 
 // Start activates the Supervisor (reconciling collectors against inv.List()
 // whenever Enabled is true or toggled true later) and initiates async MQTT
-// connection if MQTTEnabled is set.
+// connection if legacy MQTTEnabled is set and no active MQTTRelay overrides it.
 func (b *Bus) Start(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	b.mu.RLock()
 	mqttEnabled := b.cfg.MQTTEnabled
+	relay := b.mqttRelay
 	b.mu.RUnlock()
 
-	if mqttEnabled {
+	if mqttEnabled && (relay == nil || !relay.HasActiveProfiles()) {
 		b.signalMQTTReconfigure()
 	}
 	b.supervisor.Start(ctx)
 }
 
+// SetMQTTRelay attaches (or clears when nil) a multi-broker MQTTRelay backend.
+// When r != nil and r.HasActiveProfiles() is true, Bus.Publish forwards events
+// to r.PublishEvent instead of the legacy single-broker MQTT queue so there are
+// zero duplicate deliveries.
+func (b *Bus) SetMQTTRelay(r MQTTRelay) {
+	b.mu.Lock()
+	b.mqttRelay = r
+	b.mu.Unlock()
+	if r != nil && r.HasActiveProfiles() {
+		b.signalMQTTReconfigure()
+	}
+}
+
 // Close stops all supervised collectors, async sink workers, snapshot workers,
-// and disconnects any MQTT client cleanly.
+// disconnects any legacy MQTT client, and cleanly closes any attached MQTTRelay.
 func (b *Bus) Close() {
 	b.stopOnce.Do(func() {
 		b.supervisor.Stop()
 		b.baseCancel()
 		b.sinkWG.Wait()
 		b.disconnectMQTTClient()
+		b.mu.RLock()
+		relay := b.mqttRelay
+		b.mu.RUnlock()
+		if relay != nil {
+			relay.Close()
+		}
 	})
+}
+
+// Stop is an alias for Close so callers using Start/Stop lifecycle naming
+// cleanly shut down collectors, sinks, and any attached MQTTRelay.
+func (b *Bus) Stop() {
+	b.Close()
 }
 
 // SetOnConfigSave registers a persistence callback invoked whenever SetConfig
@@ -364,35 +396,52 @@ func (b *Bus) GetStatus() Status {
 	collectors := b.supervisor.CollectorStatuses()
 
 	b.mu.RLock()
+	relay := b.mqttRelay
+	b.mu.RUnlock()
+
+	var (
+		relayActive   bool
+		profilesConn  int
+		profilesTotal int
+	)
+	if relay != nil {
+		relayActive = relay.HasActiveProfiles()
+		profilesConn, profilesTotal = relay.ConnectedCount()
+	}
+
+	b.mu.RLock()
 	defer b.mu.RUnlock()
-	mqttConn := b.mqttClient != nil && b.mqttClient.IsConnected()
+	legacyConn := b.mqttClient != nil && b.mqttClient.IsConnected()
+	mqttConn := legacyConn || profilesConn > 0
 	return Status{
-		Enabled:             b.cfg.Enabled,
-		BoxID:               b.cfg.BoxID,
-		PollIntervalSeconds: b.cfg.PollIntervalSeconds,
-		CooldownSeconds:     b.cfg.CooldownSeconds,
-		CaptureSnapshots:    b.cfg.CaptureSnapshots,
-		MaxSnapshotCache:    b.cfg.MaxSnapshotCache,
-		SnapshotCacheCount:  snapCount,
-		SnapshotCacheBytes:  snapBytes,
-		MQTTEnabled:         b.cfg.MQTTEnabled,
-		MQTTConnected:       mqttConn,
-		MQTTBroker:          fmt.Sprintf("%s:%d", b.cfg.MQTTBrokerHost, b.cfg.MQTTBrokerPort),
-		MQTTTopicPrefix:     b.cfg.MQTTTopicPrefix,
-		MQTTIncludeSnapshot: b.cfg.MQTTIncludeSnapshot,
-		HubPushEnabled:      b.cfg.HubPushEnabled,
-		HubURL:              b.cfg.HubURL,
-		TelegramEnabled:     b.cfg.TelegramEnabled,
-		TelegramSent:        b.telegramSent,
-		WebhookEnabled:      b.cfg.WebhookEnabled,
-		WebhookURL:          b.cfg.WebhookURL,
-		WebhookSent:         b.webhookSent,
-		TotalEvents:         b.totalEvents,
-		MQTTPublished:       b.mqttPubCnt,
-		HubPushed:           b.hubPushCnt,
-		RetainedCount:       len(b.events),
-		LastEventAt:         b.lastEventAt,
-		Collectors:          collectors,
+		Enabled:               b.cfg.Enabled,
+		BoxID:                 b.cfg.BoxID,
+		PollIntervalSeconds:   b.cfg.PollIntervalSeconds,
+		CooldownSeconds:       b.cfg.CooldownSeconds,
+		CaptureSnapshots:      b.cfg.CaptureSnapshots,
+		MaxSnapshotCache:      b.cfg.MaxSnapshotCache,
+		SnapshotCacheCount:    snapCount,
+		SnapshotCacheBytes:    snapBytes,
+		MQTTEnabled:           b.cfg.MQTTEnabled || relayActive,
+		MQTTConnected:         mqttConn,
+		MQTTProfilesConnected: profilesConn,
+		MQTTProfilesTotal:     profilesTotal,
+		MQTTBroker:            fmt.Sprintf("%s:%d", b.cfg.MQTTBrokerHost, b.cfg.MQTTBrokerPort),
+		MQTTTopicPrefix:       b.cfg.MQTTTopicPrefix,
+		MQTTIncludeSnapshot:   b.cfg.MQTTIncludeSnapshot,
+		HubPushEnabled:        b.cfg.HubPushEnabled,
+		HubURL:                b.cfg.HubURL,
+		TelegramEnabled:       b.cfg.TelegramEnabled,
+		TelegramSent:          b.telegramSent,
+		WebhookEnabled:        b.cfg.WebhookEnabled,
+		WebhookURL:            b.cfg.WebhookURL,
+		WebhookSent:           b.webhookSent,
+		TotalEvents:           b.totalEvents,
+		MQTTPublished:         b.mqttPubCnt,
+		HubPushed:             b.hubPushCnt,
+		RetainedCount:         len(b.events),
+		LastEventAt:           b.lastEventAt,
+		Collectors:            collectors,
 	}
 }
 
@@ -579,6 +628,7 @@ func (b *Bus) Publish(ev Event) bool {
 	cfg := b.cfg
 	fetcher := b.snapshotFetcher
 	hasHooks := len(b.hooks) > 0
+	relay := b.mqttRelay
 	b.mu.Unlock()
 
 	// On-demand async snapshot capture (bounded 2-worker pool, 3s timeout).
@@ -589,7 +639,9 @@ func (b *Bus) Publish(ev Event) bool {
 	}
 
 	// Non-blocking bounded drop-oldest async sink fan-out.
-	if cfg.MQTTEnabled {
+	if relay != nil && relay.HasActiveProfiles() {
+		relay.PublishEvent(ringEv, snapReady, b.GetSnapshot)
+	} else if cfg.MQTTEnabled {
 		mqttEv := ringEv
 		if cfg.MQTTIncludeSnapshot {
 			mqttEv.SnapshotB64 = ev.SnapshotB64

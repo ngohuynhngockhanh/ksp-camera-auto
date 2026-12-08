@@ -14,6 +14,100 @@ import (
 // ONVIF PullPoint) without entering a retry backoff loop on the primary one.
 var ErrFallbackToONVIF = errors.New("eventbus: fallback to secondary collector")
 
+// ErrAuthFailed may be returned (or wrapped) by a CollectorFunc when a camera
+// rejects credentials or reports an account lockout. The Supervisor immediately
+// parks the device collector in Mode "auth_error" with zero retry attempts
+// until device credentials change via SyncInventory().
+var ErrAuthFailed = errors.New("camera authentication failed or account locked")
+
+var authErrorSubstrings = []string{
+	"unauthorized",
+	"invalid password",
+	"wrong password",
+	"password error",
+	"auth fail",
+	"authentication fail",
+	"login fail",
+	"notauthorized",
+	"locklefttime",
+	"account locked",
+	"user locked",
+	"user has been locked",
+	"user account locked",
+	"temporarily locked",
+	"errauthoritydenied",
+	"authority denied",
+	"-40404",
+	"-40407",
+	"268632079",
+	"268632081",
+}
+
+var authErrorBoundedTokens = []string{
+	"401",
+	"ret=203",
+	"ret=205",
+	"ret=207",
+}
+
+// IsAuthError reports whether err indicates a camera authentication failure or
+// account lockout across all 10 supported vendors. Explicit ErrFallbackToONVIF
+// errors (such as TVT ONVIF-only ErrAuthorityDenied fallback) return false so
+// legitimate protocol fallbacks are never misclassified as credential failures.
+func IsAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrFallbackToONVIF) {
+		return false
+	}
+	if errors.Is(err, ErrAuthFailed) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	for _, sub := range authErrorSubstrings {
+		if strings.Contains(lower, sub) {
+			return true
+		}
+	}
+	for _, tok := range authErrorBoundedTokens {
+		if containsBoundedAuthToken(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsBoundedAuthToken(s, token string) bool {
+	for i := 0; i < len(s); {
+		idx := strings.Index(s[i:], token)
+		if idx < 0 {
+			return false
+		}
+		start := i + idx
+		end := start + len(token)
+		prevDigit := start > 0 && s[start-1] >= '0' && s[start-1] <= '9'
+		nextDigit := end < len(s) && s[end] >= '0' && s[end] <= '9'
+		// Avoid matching TCP port numbers like "10.0.0.1:401: connection refused".
+		isPortLiteral := token == "401" && start > 0 && s[start-1] == ':' && end < len(s) && s[end] == ':'
+		if !prevDigit && !nextDigit && !isPortLiteral {
+			return true
+		}
+		i = start + 1
+	}
+	return false
+}
+
+// MQTTRelay is a decoupled multi-broker MQTT relay backend attached to Bus via
+// SetMQTTRelay. Keeping this interface in eventbus avoids an import cycle with
+// internal/mqttrelay.
+type MQTTRelay interface {
+	PublishEvent(ev Event, snapReady <-chan struct{}, getSnap func(string) ([]byte, bool))
+	HasActiveProfiles() bool
+	ConnectedCount() (connected, total int)
+	Close()
+}
+
 // CollectorFunc runs a long-lived event stream or poll loop for a single device
 // until ctx is cancelled or an unrecoverable connection error occurs.
 //
@@ -82,11 +176,13 @@ type Status struct {
 	MaxSnapshotCache    int               `json:"max_snapshot_cache"`
 	SnapshotCacheCount  int               `json:"snapshot_cache_count"`
 	SnapshotCacheBytes  int               `json:"snapshot_cache_bytes"`
-	MQTTEnabled         bool              `json:"mqtt_enabled"`
-	MQTTConnected       bool              `json:"mqtt_connected"`
-	MQTTBroker          string            `json:"mqtt_broker"`
-	MQTTTopicPrefix     string            `json:"mqtt_topic_prefix"`
-	MQTTIncludeSnapshot bool              `json:"mqtt_include_snapshot"`
+	MQTTEnabled           bool              `json:"mqtt_enabled"`
+	MQTTConnected         bool              `json:"mqtt_connected"`
+	MQTTProfilesConnected int               `json:"mqtt_profiles_connected"`
+	MQTTProfilesTotal     int               `json:"mqtt_profiles_total"`
+	MQTTBroker            string            `json:"mqtt_broker"`
+	MQTTTopicPrefix       string            `json:"mqtt_topic_prefix"`
+	MQTTIncludeSnapshot   bool              `json:"mqtt_include_snapshot"`
 	HubPushEnabled      bool              `json:"hub_push_enabled"`
 	HubURL              string            `json:"hub_url,omitempty"`
 	TelegramEnabled     bool              `json:"telegram_enabled"`

@@ -439,6 +439,343 @@ func (p ProxyConfig) ToProxyConfig() proxy.Config {
 	}
 }
 
+// MQTTRouteRule filters and rate-limits events delivered to an MQTTProfile.
+// When a profile has no Routes, all events pass through by default.
+type MQTTRouteRule struct {
+	Name                  string   `yaml:"name,omitempty" json:"name,omitempty"`
+	Enabled               bool     `yaml:"enabled" json:"enabled"`
+	EventTypes            []string `yaml:"event_types,omitempty" json:"event_types,omitempty"`
+	States                []string `yaml:"states,omitempty" json:"states,omitempty"`
+	Vendors               []string `yaml:"vendors,omitempty" json:"vendors,omitempty"`
+	DeviceIDs             []string `yaml:"device_ids,omitempty" json:"device_ids,omitempty"`
+	Tags                  []string `yaml:"tags,omitempty" json:"tags,omitempty"`
+	Channels              []int    `yaml:"channels,omitempty" json:"channels,omitempty"`
+	CooldownSec           int      `yaml:"cooldown_sec,omitempty" json:"cooldown_sec"`
+	MaxPerMin             int      `yaml:"max_per_min,omitempty" json:"max_per_min"`
+	TopicOverride         string   `yaml:"topic_override,omitempty" json:"topic_override,omitempty"`
+	PayloadPresetOverride string   `yaml:"payload_preset_override,omitempty" json:"payload_preset_override,omitempty"`
+}
+
+func (r *MQTTRouteRule) UnmarshalYAML(value *yaml.Node) error {
+	type rawRoute MQTTRouteRule
+	raw := rawRoute{
+		Enabled: true,
+	}
+	if err := value.Decode(&raw); err != nil {
+		return err
+	}
+	*r = MQTTRouteRule(raw)
+	return nil
+}
+
+// MQTTCommandConfig configures the strict opt-in 2-way inbound MQTT command
+// bridge for a single broker profile.
+type MQTTCommandConfig struct {
+	Enabled        bool     `yaml:"enabled" json:"enabled"`
+	TopicPrefix    string   `yaml:"topic_prefix,omitempty" json:"topic_prefix,omitempty"`
+	AllowedActions []string `yaml:"allowed_actions,omitempty" json:"allowed_actions,omitempty"`
+	HMACSecret     string   `yaml:"hmac_secret,omitempty" json:"hmac_secret,omitempty"` // Encrypted at rest via enc:
+	MaxAgeSec      int      `yaml:"max_age_sec,omitempty" json:"max_age_sec"`           // Default 60
+}
+
+// MQTTProfile defines one independently supervised outbound (and optional
+// inbound command) MQTT broker target in the multi-broker MQTT Relay Station.
+type MQTTProfile struct {
+	ID                    string            `yaml:"id" json:"id"`
+	Name                  string            `yaml:"name,omitempty" json:"name,omitempty"`
+	Enabled               bool              `yaml:"enabled" json:"enabled"`
+	Preset                string            `yaml:"preset,omitempty" json:"preset,omitempty"` // "inut_industrial"|"local_redbida"|"custom"
+	BrokerURL             string            `yaml:"broker_url" json:"broker_url"`
+	AuthMode              string            `yaml:"auth_mode,omitempty" json:"auth_mode,omitempty"`               // "none"|"standard"|"client_id_prefix"|"dc_otp"
+	ClientIDPrefix        string            `yaml:"client_id_prefix,omitempty" json:"client_id_prefix,omitempty"` // Secret -> enc:
+	ClientID              string            `yaml:"client_id,omitempty" json:"client_id,omitempty"`
+	Username              string            `yaml:"username,omitempty" json:"username,omitempty"`
+	Password              string            `yaml:"password,omitempty" json:"password,omitempty"` // Secret -> enc:
+	StationName           string            `yaml:"station_name,omitempty" json:"station_name,omitempty"`
+	APISecret             string            `yaml:"api_secret,omitempty" json:"api_secret,omitempty"` // Secret -> enc:
+	TLSInsecureSkipVerify bool              `yaml:"tls_insecure_skip_verify,omitempty" json:"tls_insecure_skip_verify"`
+	TLSCAFile             string            `yaml:"tls_ca_file,omitempty" json:"tls_ca_file,omitempty"`
+	UseProxy              string            `yaml:"use_proxy,omitempty" json:"use_proxy,omitempty"`
+	KeepAliveSec          int               `yaml:"keepalive_sec,omitempty" json:"keepalive_sec"`             // Default 25 (clamped 10..300)
+	PingTimeoutSec        int               `yaml:"ping_timeout_sec,omitempty" json:"ping_timeout_sec"`       // Default 8 (clamped 2..60)
+	WriteTimeoutSec       int               `yaml:"write_timeout_sec,omitempty" json:"write_timeout_sec"`     // Default 5 (clamped 2..30)
+	ConnectTimeoutSec     int               `yaml:"connect_timeout_sec,omitempty" json:"connect_timeout_sec"` // Default 5 (clamped 2..30)
+	QoS                   int               `yaml:"qos" json:"qos"`                                           // 0 or 1
+	Retain                bool              `yaml:"retain,omitempty" json:"retain"`
+	LWTEnabled            bool              `yaml:"lwt_enabled,omitempty" json:"lwt_enabled"`
+	StatusTopic           string            `yaml:"status_topic,omitempty" json:"status_topic,omitempty"`
+	HeartbeatIntervalSec  int               `yaml:"heartbeat_interval_sec,omitempty" json:"heartbeat_interval_sec"` // Default 60 (<0 disables; >0 clamped 10..3600)
+	TopicPrefix           string            `yaml:"topic_prefix,omitempty" json:"topic_prefix,omitempty"`
+	TopicTemplate         string            `yaml:"topic_template,omitempty" json:"topic_template,omitempty"`
+	PayloadPreset         string            `yaml:"payload_preset,omitempty" json:"payload_preset,omitempty"` // "kspcam_v2"|"industrial_flat"|"custom_template"
+	CustomTemplate        string            `yaml:"custom_template,omitempty" json:"custom_template,omitempty"`
+	EmitScalarState       bool              `yaml:"emit_scalar_state,omitempty" json:"emit_scalar_state"`
+	SnapshotPolicy        string            `yaml:"snapshot_policy,omitempty" json:"snapshot_policy,omitempty"` // "none"|"url_only"|"thumbnail_b64"|"separate_topic"
+	PublicBaseURL         string            `yaml:"public_base_url,omitempty" json:"public_base_url,omitempty"`
+	MaxSnapshotKB         int               `yaml:"max_snapshot_kb,omitempty" json:"max_snapshot_kb"`       // Default 32 (clamped 1..64)
+	RAMQueueSize          int               `yaml:"ram_queue_size,omitempty" json:"ram_queue_size"`         // Default 128 (clamped 16..2048)
+	SpoolEnabled          bool              `yaml:"spool_enabled,omitempty" json:"spool_enabled"`
+	SpoolMaxKB            int               `yaml:"spool_max_kb,omitempty" json:"spool_max_kb"`             // Default 2048 (clamped 64..8192)
+	SpoolTTLSec           int               `yaml:"spool_ttl_sec,omitempty" json:"spool_ttl_sec"`           // Default 900 (clamped 60..86400)
+	DrainRatePerSec       int               `yaml:"drain_rate_per_sec,omitempty" json:"drain_rate_per_sec"` // Default 10 (clamped 1..100)
+	PublishInventory      bool              `yaml:"publish_inventory,omitempty" json:"publish_inventory"`
+	Routes                []MQTTRouteRule   `yaml:"routes,omitempty" json:"routes,omitempty"`
+	Commands              MQTTCommandConfig `yaml:"commands,omitempty" json:"commands"`
+}
+
+// MQTTConfig configures the scalable multi-broker MQTT Relay Station.
+type MQTTConfig struct {
+	Enabled  bool          `yaml:"enabled" json:"enabled"`
+	Site     string        `yaml:"site,omitempty" json:"site,omitempty"`
+	SpoolDir string        `yaml:"spool_dir,omitempty" json:"spool_dir,omitempty"`
+	Profiles []MQTTProfile `yaml:"profiles,omitempty" json:"profiles,omitempty"`
+}
+
+// ApplyMQTTProfileDefaults normalizes string tokens and enforces safe runtime
+// bounds on an MQTTProfile. It is idempotent and preserves explicit valid values
+// such as QoS 0 and boolean flags.
+func ApplyMQTTProfileDefaults(p *MQTTProfile) {
+	if p == nil {
+		return
+	}
+	p.ID = strings.TrimSpace(p.ID)
+	p.Name = strings.TrimSpace(p.Name)
+	p.Preset = strings.ToLower(strings.TrimSpace(p.Preset))
+	switch p.Preset {
+	case "inut_industrial", "local_redbida", "custom":
+	default:
+		p.Preset = "custom"
+	}
+
+	p.BrokerURL = strings.TrimSpace(p.BrokerURL)
+	p.ClientID = strings.TrimSpace(p.ClientID)
+	p.Username = strings.TrimSpace(p.Username)
+	p.StationName = strings.TrimSpace(p.StationName)
+	p.TLSCAFile = strings.TrimSpace(p.TLSCAFile)
+	p.StatusTopic = strings.TrimSpace(p.StatusTopic)
+	p.TopicPrefix = strings.TrimSpace(p.TopicPrefix)
+	p.TopicTemplate = strings.TrimSpace(p.TopicTemplate)
+	p.PublicBaseURL = strings.TrimSpace(p.PublicBaseURL)
+	p.Commands.TopicPrefix = strings.TrimSpace(p.Commands.TopicPrefix)
+
+	p.AuthMode = strings.ToLower(strings.TrimSpace(p.AuthMode))
+	switch p.AuthMode {
+	case "none", "standard", "client_id_prefix", "dc_otp":
+	default:
+		switch {
+		case strings.TrimSpace(p.APISecret) != "" && p.StationName != "":
+			p.AuthMode = "dc_otp"
+		case strings.TrimSpace(p.ClientIDPrefix) != "":
+			p.AuthMode = "client_id_prefix"
+		case p.Username != "" || strings.TrimSpace(p.Password) != "":
+			p.AuthMode = "standard"
+		default:
+			p.AuthMode = "none"
+		}
+	}
+
+	p.UseProxy = strings.TrimSpace(p.UseProxy)
+	switch strings.ToLower(p.UseProxy) {
+	case "":
+		p.UseProxy = "never"
+	case "never", "auto", "global":
+		p.UseProxy = strings.ToLower(p.UseProxy)
+	}
+
+	if p.KeepAliveSec <= 0 {
+		p.KeepAliveSec = 25
+	} else if p.KeepAliveSec < 10 {
+		p.KeepAliveSec = 10
+	} else if p.KeepAliveSec > 300 {
+		p.KeepAliveSec = 300
+	}
+
+	if p.PingTimeoutSec <= 0 {
+		p.PingTimeoutSec = 8
+	} else if p.PingTimeoutSec < 2 {
+		p.PingTimeoutSec = 2
+	} else if p.PingTimeoutSec > 60 {
+		p.PingTimeoutSec = 60
+	}
+
+	if p.WriteTimeoutSec <= 0 {
+		p.WriteTimeoutSec = 5
+	} else if p.WriteTimeoutSec < 2 {
+		p.WriteTimeoutSec = 2
+	} else if p.WriteTimeoutSec > 30 {
+		p.WriteTimeoutSec = 30
+	}
+
+	if p.ConnectTimeoutSec <= 0 {
+		p.ConnectTimeoutSec = 5
+	} else if p.ConnectTimeoutSec < 2 {
+		p.ConnectTimeoutSec = 2
+	} else if p.ConnectTimeoutSec > 30 {
+		p.ConnectTimeoutSec = 30
+	}
+
+	if p.QoS < 0 {
+		p.QoS = 0
+	} else if p.QoS > 1 {
+		p.QoS = 1
+	}
+
+	if p.HeartbeatIntervalSec == 0 {
+		p.HeartbeatIntervalSec = 60
+	} else if p.HeartbeatIntervalSec < 0 {
+		p.HeartbeatIntervalSec = -1
+	} else if p.HeartbeatIntervalSec < 10 {
+		p.HeartbeatIntervalSec = 10
+	} else if p.HeartbeatIntervalSec > 3600 {
+		p.HeartbeatIntervalSec = 3600
+	}
+
+	if p.TopicPrefix == "" {
+		if p.Preset == "inut_industrial" {
+			p.TopicPrefix = "inut/cam"
+		} else {
+			p.TopicPrefix = "kspcam/events"
+		}
+	}
+
+	if p.TopicTemplate == "" {
+		if p.Preset == "inut_industrial" {
+			p.TopicTemplate = "{prefix}/{site}/{box_id}/{device_id}/{canonical_type}"
+		} else {
+			p.TopicTemplate = "{prefix}/{box_id}/{device_id}/ch{channel}/{event_type}"
+		}
+	}
+
+	p.PayloadPreset = strings.ToLower(strings.TrimSpace(p.PayloadPreset))
+	switch p.PayloadPreset {
+	case "kspcam_v2", "industrial_flat", "custom_template":
+	default:
+		if p.Preset == "inut_industrial" {
+			p.PayloadPreset = "industrial_flat"
+		} else {
+			p.PayloadPreset = "kspcam_v2"
+		}
+	}
+
+	p.SnapshotPolicy = strings.ToLower(strings.TrimSpace(p.SnapshotPolicy))
+	switch p.SnapshotPolicy {
+	case "none", "url_only", "thumbnail_b64", "separate_topic":
+	default:
+		p.SnapshotPolicy = "url_only"
+	}
+
+	if p.MaxSnapshotKB <= 0 {
+		p.MaxSnapshotKB = 32
+	} else if p.MaxSnapshotKB < 1 {
+		p.MaxSnapshotKB = 1
+	} else if p.MaxSnapshotKB > 64 {
+		p.MaxSnapshotKB = 64
+	}
+
+	if p.RAMQueueSize <= 0 {
+		p.RAMQueueSize = 128
+	} else if p.RAMQueueSize < 16 {
+		p.RAMQueueSize = 16
+	} else if p.RAMQueueSize > 2048 {
+		p.RAMQueueSize = 2048
+	}
+
+	if p.SpoolMaxKB <= 0 {
+		p.SpoolMaxKB = 2048
+	} else if p.SpoolMaxKB < 64 {
+		p.SpoolMaxKB = 64
+	} else if p.SpoolMaxKB > 8192 {
+		p.SpoolMaxKB = 8192
+	}
+
+	if p.SpoolTTLSec <= 0 {
+		p.SpoolTTLSec = 900
+	} else if p.SpoolTTLSec < 60 {
+		p.SpoolTTLSec = 60
+	} else if p.SpoolTTLSec > 86400 {
+		p.SpoolTTLSec = 86400
+	}
+
+	if p.DrainRatePerSec <= 0 {
+		p.DrainRatePerSec = 10
+	} else if p.DrainRatePerSec < 1 {
+		p.DrainRatePerSec = 1
+	} else if p.DrainRatePerSec > 100 {
+		p.DrainRatePerSec = 100
+	}
+
+	if p.Commands.MaxAgeSec <= 0 {
+		p.Commands.MaxAgeSec = 60
+	} else if p.Commands.MaxAgeSec < 5 {
+		p.Commands.MaxAgeSec = 5
+	} else if p.Commands.MaxAgeSec > 600 {
+		p.Commands.MaxAgeSec = 600
+	}
+
+	for i := range p.Routes {
+		r := &p.Routes[i]
+		r.Name = strings.TrimSpace(r.Name)
+		r.TopicOverride = strings.TrimSpace(r.TopicOverride)
+		r.PayloadPresetOverride = strings.ToLower(strings.TrimSpace(r.PayloadPresetOverride))
+		if r.CooldownSec < 0 {
+			r.CooldownSec = 0
+		} else if r.CooldownSec > 3600 {
+			r.CooldownSec = 3600
+		}
+		if r.MaxPerMin < 0 {
+			r.MaxPerMin = 0
+		} else if r.MaxPerMin > 6000 {
+			r.MaxPerMin = 6000
+		}
+	}
+}
+
+// CloneMQTTProfile returns a deep copy of p so callers never alias slices.
+func CloneMQTTProfile(p MQTTProfile) MQTTProfile {
+	out := p
+	if len(p.Commands.AllowedActions) > 0 {
+		out.Commands.AllowedActions = append([]string(nil), p.Commands.AllowedActions...)
+	}
+	if len(p.Routes) > 0 {
+		out.Routes = make([]MQTTRouteRule, len(p.Routes))
+		for i, r := range p.Routes {
+			rc := r
+			if len(r.EventTypes) > 0 {
+				rc.EventTypes = append([]string(nil), r.EventTypes...)
+			}
+			if len(r.States) > 0 {
+				rc.States = append([]string(nil), r.States...)
+			}
+			if len(r.Vendors) > 0 {
+				rc.Vendors = append([]string(nil), r.Vendors...)
+			}
+			if len(r.DeviceIDs) > 0 {
+				rc.DeviceIDs = append([]string(nil), r.DeviceIDs...)
+			}
+			if len(r.Tags) > 0 {
+				rc.Tags = append([]string(nil), r.Tags...)
+			}
+			if len(r.Channels) > 0 {
+				rc.Channels = append([]int(nil), r.Channels...)
+			}
+			out.Routes[i] = rc
+		}
+	}
+	return out
+}
+
+// CloneMQTTConfig returns a deep copy of m.
+func CloneMQTTConfig(m MQTTConfig) MQTTConfig {
+	out := m
+	if len(m.Profiles) > 0 {
+		out.Profiles = make([]MQTTProfile, len(m.Profiles))
+		for i, p := range m.Profiles {
+			out.Profiles[i] = CloneMQTTProfile(p)
+		}
+	}
+	return out
+}
+
 // Config is the top-level configuration document.
 type Config struct {
 	Server      Server          `yaml:"server"`
@@ -449,6 +786,7 @@ type Config struct {
 	Redbida     RedbidaConfig   `yaml:"redbida"`
 	AntiA       AntiAConfig     `yaml:"anti_a"`
 	Events      EventsConfig    `yaml:"events"`
+	MQTT        MQTTConfig      `yaml:"mqtt,omitempty" json:"mqtt"`
 	Bridge      BridgeConfig    `yaml:"bridge"`
 	Scheduler   SchedulerConfig `yaml:"scheduler"`
 	Proxy       ProxyConfig     `yaml:"proxy,omitempty"`
@@ -529,6 +867,10 @@ func Default() Config {
 			WebhookEnabled:         false,
 			WebhookTimeoutSec:      5,
 			MaxRetainedEvents:      200,
+		},
+		MQTT: MQTTConfig{
+			Enabled:  false,
+			SpoolDir: "/var/lib/kspcam/mqtt-spool",
 		},
 		Bridge: BridgeConfig{
 			Enabled:        true,
@@ -648,17 +990,149 @@ func decryptEventsSecrets(e *EventsConfig) {
 	decryptField("mqtt_password", &e.MQTTPassword)
 }
 
-// Save writes the Config to path as YAML atomically, encrypting Proxy.URL and
-// Events secrets at rest.
+func encryptMQTTForDisk(m MQTTConfig) (MQTTConfig, error) {
+	out := CloneMQTTConfig(m)
+	out.Site = strings.TrimSpace(out.Site)
+	out.SpoolDir = strings.TrimSpace(out.SpoolDir)
+	encryptField := func(name, s string) (string, error) {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			return "", nil
+		}
+		enc, err := Encrypt(trimmed)
+		if err != nil {
+			return "", fmt.Errorf("encrypt mqtt.%s: %w", name, err)
+		}
+		return enc, nil
+	}
+	for i := range out.Profiles {
+		ApplyMQTTProfileDefaults(&out.Profiles[i])
+		var err error
+		if out.Profiles[i].Password, err = encryptField("password", out.Profiles[i].Password); err != nil {
+			return out, err
+		}
+		if out.Profiles[i].ClientIDPrefix, err = encryptField("client_id_prefix", out.Profiles[i].ClientIDPrefix); err != nil {
+			return out, err
+		}
+		if out.Profiles[i].APISecret, err = encryptField("api_secret", out.Profiles[i].APISecret); err != nil {
+			return out, err
+		}
+		if out.Profiles[i].Commands.HMACSecret, err = encryptField("commands.hmac_secret", out.Profiles[i].Commands.HMACSecret); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+func decryptMQTTSecrets(m *MQTTConfig) {
+	if m == nil {
+		return
+	}
+	decryptField := func(profileID, name string, val *string) {
+		if strings.HasPrefix(*val, encPrefix) {
+			if pt, err := Decrypt(*val); err == nil {
+				*val = pt
+			} else {
+				log.Printf("config: failed to decrypt mqtt.profiles[%s].%s: %v (clearing secret)", profileID, name, err)
+				*val = ""
+			}
+		}
+	}
+	for i := range m.Profiles {
+		p := &m.Profiles[i]
+		pid := p.ID
+		if pid == "" {
+			pid = strconv.Itoa(i)
+		}
+		decryptField(pid, "password", &p.Password)
+		decryptField(pid, "client_id_prefix", &p.ClientIDPrefix)
+		decryptField(pid, "api_secret", &p.APISecret)
+		decryptField(pid, "commands.hmac_secret", &p.Commands.HMACSecret)
+	}
+}
+
+// Save writes the Config to path as YAML atomically, encrypting Proxy.URL,
+// Events secrets, and MQTT secrets at rest.
 func (c *Config) Save(path string) error {
 	out := *c
 	out.Proxy = encryptProxyForDisk(out.Proxy)
 	out.Events = encryptEventsForDisk(out.Events)
+	encMQTT, err := encryptMQTTForDisk(out.MQTT)
+	if err != nil {
+		return err
+	}
+	out.MQTT = encMQTT
 	data, err := yaml.Marshal(&out)
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
 	return writeFileAtomic(path, data, 0o640)
+}
+
+// SaveMQTTConfig atomically updates ONLY the top-level "mqtt" section in path,
+// preserving all other fields and comments in config.yaml verbatim and
+// encrypting Password, ClientIDPrefix, APISecret, and Commands.HMACSecret at
+// rest via Encrypt ("enc:"). If path does not yet exist, fallback is written
+// with MQTT set to m.
+func SaveMQTTConfig(path string, m MQTTConfig, fallback Config) error {
+	encMQTT, err := encryptMQTTForDisk(m)
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			fb := fallback
+			fb.MQTT = m
+			return fb.Save(path)
+		}
+		return fmt.Errorf("read config %s: %w", path, err)
+	}
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if doc.Kind == 0 || len(doc.Content) == 0 {
+		fb := fallback
+		fb.MQTT = m
+		return fb.Save(path)
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return fmt.Errorf("config %s root is not a YAML mapping", path)
+	}
+
+	mqttBytes, err := yaml.Marshal(&encMQTT)
+	if err != nil {
+		return fmt.Errorf("marshal mqtt config: %w", err)
+	}
+	var mqttDoc yaml.Node
+	if err := yaml.Unmarshal(mqttBytes, &mqttDoc); err != nil || len(mqttDoc.Content) == 0 {
+		return fmt.Errorf("encode mqtt yaml node: %w", err)
+	}
+	mqttValNode := mqttDoc.Content[0]
+
+	replaced := false
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == "mqtt" {
+			root.Content[i+1] = mqttValNode
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		root.Content = append(root.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "mqtt"},
+			mqttValNode,
+		)
+	}
+
+	outBytes, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("marshal config %s: %w", path, err)
+	}
+	return writeFileAtomic(path, outBytes, 0o640)
 }
 
 // SaveEventsConfig atomically updates ONLY the top-level "events" section in
@@ -800,7 +1274,6 @@ func Load(path string) (Config, error) {
 		return cfg, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	cfg.ConfigPath = path
-	cfg.applyDefaults()
 	if strings.HasPrefix(cfg.Proxy.URL, encPrefix) {
 		if pt, derr := Decrypt(cfg.Proxy.URL); derr == nil {
 			cfg.Proxy.URL = pt
@@ -810,6 +1283,8 @@ func Load(path string) (Config, error) {
 		}
 	}
 	decryptEventsSecrets(&cfg.Events)
+	decryptMQTTSecrets(&cfg.MQTT)
+	cfg.applyDefaults()
 	if !filepath.IsAbs(cfg.Scheduler.SchedulesFile) {
 		if dir := filepath.Dir(path); dir != "" && dir != "." {
 			cfg.Scheduler.SchedulesFile = filepath.Join(dir, cfg.Scheduler.SchedulesFile)
@@ -949,6 +1424,12 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Events.MaxRetainedEvents <= 0 {
 		c.Events.MaxRetainedEvents = d.Events.MaxRetainedEvents
+	}
+	if strings.TrimSpace(c.MQTT.SpoolDir) == "" {
+		c.MQTT.SpoolDir = d.MQTT.SpoolDir
+	}
+	for i := range c.MQTT.Profiles {
+		ApplyMQTTProfileDefaults(&c.MQTT.Profiles[i])
 	}
 	if c.Bridge.SpoolDir == "" {
 		c.Bridge.SpoolDir = d.Bridge.SpoolDir

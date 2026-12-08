@@ -142,6 +142,8 @@ type collectorWorker struct {
 	devID       string
 	dev         config.Device
 	fingerprint string
+	credSig     string
+	endpointSig string
 	primaryPtr  uintptr
 	fallbackPtr uintptr
 	primaryFn   CollectorFunc
@@ -294,8 +296,29 @@ func (s *Supervisor) Reconcile() {
 			continue
 		}
 		fp := deviceFingerprint(d)
+		cs := deviceCredSig(d)
+		ep := deviceEndpointSig(d)
 		pFn, fFn := s.bus.resolveCollectors(string(d.Vendor))
-		if w.fingerprint != fp || w.primaryPtr != funcPtr(pFn) || w.fallbackPtr != funcPtr(fFn) {
+
+		w.mu.Lock()
+		authParked := w.status.Mode == "auth_error"
+		w.mu.Unlock()
+
+		var needRestart bool
+		if authParked {
+			// While parked after an auth/lockout error, only wake up when
+			// credentials, endpoint (host/port/vendor), or collector changes.
+			// Cosmetic edits (e.g. Name or Tags) must NOT retry stale credentials.
+			needRestart = w.credSig != cs || w.endpointSig != ep || w.primaryPtr != funcPtr(pFn) || w.fallbackPtr != funcPtr(fFn)
+			if !needRestart {
+				w.mu.Lock()
+				w.status.DeviceName = d.Name
+				w.mu.Unlock()
+			}
+		} else {
+			needRestart = w.fingerprint != fp || w.credSig != cs || w.primaryPtr != funcPtr(pFn) || w.fallbackPtr != funcPtr(fFn)
+		}
+		if needRestart {
 			w.cancel()
 			prevDones[id] = w.done
 			delete(s.workers, id)
@@ -313,6 +336,8 @@ func (s *Supervisor) Reconcile() {
 			devID:       id,
 			dev:         d,
 			fingerprint: deviceFingerprint(d),
+			credSig:     deviceCredSig(d),
+			endpointSig: deviceEndpointSig(d),
 			primaryPtr:  funcPtr(pFn),
 			fallbackPtr: funcPtr(fFn),
 			primaryFn:   pFn,
@@ -485,6 +510,24 @@ func (s *Supervisor) runWorker(ctx context.Context, w *collectorWorker, prevDone
 			return
 		}
 
+		// Auth/lockout guard: NEVER retry bad credentials in a backoff loop and
+		// NEVER fall back to ONVIF with the same bad credentials (prevents
+		// 30-minute camera account lockouts). Stay parked until SyncInventory()
+		// observes updated credentials (credSig change) or endpoint change.
+		if errors.Is(err, ErrAuthFailed) || IsAuthError(err) {
+			errMsg := ErrAuthFailed.Error()
+			if err != nil {
+				errMsg = err.Error()
+			}
+			w.mu.Lock()
+			w.status.Mode = "auth_error"
+			w.status.Connected = false
+			w.status.LastError = errMsg
+			w.mu.Unlock()
+			<-ctx.Done()
+			return
+		}
+
 		// Connection dropped or failed; update status, check debounced offline
 		// transition, and sleep with jittered exponential backoff.
 		now := s.bus.now()
@@ -595,11 +638,18 @@ func applyJitter(base time.Duration, frac float64, rng *rand.Rand) time.Duration
 	return d
 }
 
-func deviceFingerprint(d config.Device) string {
-	// Hash credentials rather than storing plaintext in fingerprint string.
+func deviceCredSig(d config.Device) string {
+	// Hash credentials rather than storing plaintext in fingerprint strings.
 	credSum := sha256.Sum256([]byte(d.Username + "\x00" + d.Password + "\x00" + d.Proxy))
-	return fmt.Sprintf("%s|%s|%d|%d|%s|%s|%s",
-		d.ID, d.Host, d.Port, d.RTSPPort, d.Vendor, d.Name, hex.EncodeToString(credSum[:8]))
+	return hex.EncodeToString(credSum[:8])
+}
+
+func deviceEndpointSig(d config.Device) string {
+	return fmt.Sprintf("%s|%s|%d|%d|%s", d.ID, d.Host, d.Port, d.RTSPPort, d.Vendor)
+}
+
+func deviceFingerprint(d config.Device) string {
+	return fmt.Sprintf("%s|%s|%s", deviceEndpointSig(d), d.Name, deviceCredSig(d))
 }
 
 func funcPtr(fn CollectorFunc) uintptr {

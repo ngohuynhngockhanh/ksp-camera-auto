@@ -18,12 +18,13 @@ import (
 )
 
 const (
-	mqttQueueCap     = 128
-	hubQueueCap      = 128
-	hubMaxBatchSize  = 20
-	telegramQueueCap = 64
-	webhookQueueCap  = 64
-	hookQueueCap     = 128
+	mqttQueueCap                 = 128
+	hubQueueCap                  = 128
+	hubMaxBatchSize              = 20
+	telegramQueueCap             = 64
+	webhookQueueCap              = 64
+	hookQueueCap                 = 128
+	defaultMQTTReconnectCooldown = 5 * time.Second
 )
 
 // dropOldestQueue is a fixed-capacity ring queue whose Push never blocks.
@@ -169,11 +170,17 @@ func (b *Bus) mqttWorkerLoop(ctx context.Context) {
 }
 
 func (b *Bus) disconnectMQTTClient() {
+	b.mqttDialMu.Lock()
+	defer b.mqttDialMu.Unlock()
+
 	b.mu.Lock()
 	cl := b.mqttClient
 	b.mqttClient = nil
+	b.mqttLastDialAt = time.Time{}
 	b.mu.Unlock()
-	if cl != nil && cl.IsConnected() {
+	if cl != nil {
+		// Always disconnect unconditionally so a half-open or reconnecting paho
+		// client cannot leak goroutines or TCP sockets.
 		cl.Disconnect(150)
 	}
 }
@@ -182,10 +189,14 @@ func (b *Bus) reconfigureMQTTClient(ctx context.Context) {
 	b.mu.RLock()
 	cfg := b.cfg
 	pubHook := b.mqttPubFn
+	relay := b.mqttRelay
 	b.mu.RUnlock()
 
 	b.disconnectMQTTClient()
 	if !cfg.MQTTEnabled || pubHook != nil || ctx.Err() != nil {
+		return
+	}
+	if relay != nil && relay.HasActiveProfiles() {
 		return
 	}
 	b.connectMQTTAsync(cfg)
@@ -193,33 +204,86 @@ func (b *Bus) reconfigureMQTTClient(ctx context.Context) {
 
 func (b *Bus) connectMQTTAsync(cfg config.EventsConfig) mqtt.Client {
 	b.mu.RLock()
-	existing := b.mqttClient
+	relay := b.mqttRelay
 	b.mu.RUnlock()
+	if relay != nil && relay.HasActiveProfiles() {
+		b.disconnectMQTTClient()
+		return nil
+	}
+
+	b.mqttDialMu.Lock()
+	defer b.mqttDialMu.Unlock()
+
+	b.mu.RLock()
+	existing := b.mqttClient
+	lastDial := b.mqttLastDialAt
+	cooldown := b.mqttReconnectCooldown
+	factory := b.mqttClientFactory
+	b.mu.RUnlock()
+
 	if existing != nil && existing.IsConnected() {
 		return existing
 	}
 
+	// Cleanly tear down any disconnected/stale client before deciding whether to
+	// dial a replacement, ensuring zero leaked paho goroutines.
+	if existing != nil {
+		b.mu.Lock()
+		if b.mqttClient == existing {
+			b.mqttClient = nil
+		}
+		b.mu.Unlock()
+		existing.Disconnect(100)
+	}
+
+	now := b.now()
+	if cooldown <= 0 {
+		cooldown = defaultMQTTReconnectCooldown
+	}
+	if !lastDial.IsZero() && now.Sub(lastDial) < cooldown {
+		return nil
+	}
+
+	b.mu.Lock()
+	b.mqttLastDialAt = now
+	b.mu.Unlock()
+
+	boxSlug := sanitizeTopicSegment(cfg.BoxID)
+	if boxSlug == "" {
+		boxSlug = "edge"
+	}
 	brokerURL := fmt.Sprintf("tcp://%s:%d", cfg.MQTTBrokerHost, cfg.MQTTBrokerPort)
 	opts := mqtt.NewClientOptions().
 		AddBroker(brokerURL).
-		SetClientID(fmt.Sprintf("kspcam-events-%s-%d", cfg.BoxID, time.Now().UnixNano()%100000)).
+		SetClientID("kspcam-events-" + boxSlug).
 		SetCleanSession(true).
-		SetAutoReconnect(true).
-		SetConnectTimeout(3 * time.Second)
+		SetAutoReconnect(false).
+		SetConnectTimeout(3 * time.Second).
+		SetWriteTimeout(5 * time.Second).
+		SetKeepAlive(25 * time.Second).
+		SetPingTimeout(8 * time.Second)
 	if cfg.MQTTUsername != "" {
 		pass := decryptSecret(cfg.MQTTPassword)
 		opts.SetUsername(cfg.MQTTUsername)
 		opts.SetPassword(pass)
 	}
-	cl := mqtt.NewClient(opts)
+	if factory == nil {
+		factory = mqtt.NewClient
+	}
+	cl := factory(opts)
 	tok := cl.Connect()
-	tok.WaitTimeout(2 * time.Second)
+	if !tok.WaitTimeout(3*time.Second) || tok.Error() != nil || !cl.IsConnected() {
+		// Immediately clean up failed or timed-out connect attempts so no
+		// background paho goroutine or socket leaks during WAN outages.
+		cl.Disconnect(100)
+		return nil
+	}
 
 	b.mu.Lock()
 	old := b.mqttClient
 	b.mqttClient = cl
 	b.mu.Unlock()
-	if old != nil && old != cl && old.IsConnected() {
+	if old != nil && old != cl {
 		old.Disconnect(100)
 	}
 	return cl
@@ -233,9 +297,10 @@ func (b *Bus) deliverMQTTEvent(ctx context.Context, ev Event) {
 	cfg := b.cfg
 	pubHook := b.mqttPubFn
 	cl := b.mqttClient
+	relay := b.mqttRelay
 	b.mu.RUnlock()
 
-	if !cfg.MQTTEnabled {
+	if !cfg.MQTTEnabled || (relay != nil && relay.HasActiveProfiles()) {
 		return
 	}
 

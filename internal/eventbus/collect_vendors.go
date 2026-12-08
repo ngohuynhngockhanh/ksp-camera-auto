@@ -183,7 +183,7 @@ func collectDahua(
 	}
 
 	cl, err := dahua.DialWithOptions(ctx, dev.Host, port, dev.Username, dev.Password, dialOpts)
-	if err != nil && port != kbvisionDahuaPort && errors.Is(err, dahua.ErrDialUnreachable) && ctx.Err() == nil {
+	if err != nil && port != kbvisionDahuaPort && errors.Is(err, dahua.ErrDialUnreachable) && !IsAuthError(err) && ctx.Err() == nil {
 		cl2, err2 := dahua.DialWithOptions(ctx, dev.Host, kbvisionDahuaPort, dev.Username, dev.Password, dialOpts)
 		if err2 == nil {
 			cl, err = cl2, nil
@@ -254,7 +254,7 @@ func collectHikvision(
 		if err == nil || ctx.Err() != nil {
 			return err
 		}
-		if wasConn || errors.Is(err, hik8000.ErrAuthFailed) || errors.Is(err, hik8000.ErrUserLocked) {
+		if wasConn || errors.Is(err, hik8000.ErrAuthFailed) || errors.Is(err, hik8000.ErrUserLocked) || IsAuthError(err) {
 			return err
 		}
 		isapiPort := hikISAPIFallbackPort
@@ -263,7 +263,7 @@ func collectHikvision(
 			if isapiErr == nil || ctx.Err() != nil {
 				return isapiErr
 			}
-			if wasISAPI || errors.Is(isapiErr, isapi.ErrUnauthorized) {
+			if wasISAPI || errors.Is(isapiErr, isapi.ErrUnauthorized) || IsAuthError(isapiErr) {
 				return isapiErr
 			}
 			return fmt.Errorf("hikvision port8000 (%v) and isapi:%d (%v): %w", err, isapiPort, isapiErr, ErrFallbackToONVIF)
@@ -281,9 +281,9 @@ func collectHikvision(
 	if isapiErr == nil || ctx.Err() != nil {
 		return isapiErr
 	}
-	// Never downgrade on explicit 401 Unauthorized (avoids locking out Hikvision accounts)
+	// Never downgrade on explicit 401 Unauthorized / auth errors (avoids locking out Hikvision accounts)
 	// or when an active alertStream simply dropped mid-stream (retry alertStream first).
-	if wasAlertConnected || errors.Is(isapiErr, isapi.ErrUnauthorized) {
+	if wasAlertConnected || errors.Is(isapiErr, isapi.ErrUnauthorized) || IsAuthError(isapiErr) {
 		return isapiErr
 	}
 
@@ -302,7 +302,7 @@ func collectHikvision(
 		if p8kErr == nil || ctx.Err() != nil {
 			return p8kErr
 		}
-		if wasP8kConn || errors.Is(p8kErr, hik8000.ErrAuthFailed) || errors.Is(p8kErr, hik8000.ErrUserLocked) {
+		if wasP8kConn || errors.Is(p8kErr, hik8000.ErrAuthFailed) || errors.Is(p8kErr, hik8000.ErrUserLocked) || IsAuthError(p8kErr) {
 			return p8kErr
 		}
 		return fmt.Errorf("hikvision isapi (%v) and port8000 (%v): %w", isapiErr, p8kErr, ErrFallbackToONVIF)
@@ -490,7 +490,7 @@ func collectTiandy(
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
-	if wasConn || errors.Is(err, tiandy.ErrAuthFailed) || errors.Is(err, tiandy.ErrAccountLocked) {
+	if wasConn || errors.Is(err, tiandy.ErrAuthFailed) || errors.Is(err, tiandy.ErrAccountLocked) || IsAuthError(err) {
 		return err
 	}
 	return fmt.Errorf("tiandy nvss (%v): %w", err, ErrFallbackToONVIF)
@@ -883,7 +883,7 @@ func collectONVIFFallback(
 			return fmt.Errorf("onvif pullmessages fault on port %d (provision webhook push): %v: %w", port, err, ErrFallbackToONVIF)
 		}
 		// Never iterate extra ports on explicit auth/lockout errors.
-		if errors.Is(err, onvif.ErrAuthFailed) || errors.Is(err, onvif.ErrAccountLocked) || errors.Is(err, onvif.ErrAuthorityDenied) {
+		if errors.Is(err, onvif.ErrAuthFailed) || errors.Is(err, onvif.ErrAccountLocked) || errors.Is(err, onvif.ErrAuthorityDenied) || IsAuthError(err) {
 			return err
 		}
 		if wasConn {

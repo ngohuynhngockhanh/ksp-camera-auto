@@ -35,9 +35,17 @@ type Device struct {
 	ChannelName         string `yaml:"channelName,omitempty"`         // the camera's own channel/OSD title (probed), for display
 	NoStorage           bool   `yaml:"noStorage,omitempty"`           // no usable local SD → recordings come from the NVR
 	IsNVR               bool   `yaml:"isNvr,omitempty"`               // this device is the NVR itself
-	NVRWatchdog         bool   `yaml:"nvrWatchdog,omitempty"`         // automatically verify/repair recording
-	NVRSyncTimeFromHost bool   `yaml:"nvrSyncTimeFromHost,omitempty"` // sync from trusted INUT clock
-	RescueFrom          string `yaml:"rescueFrom,omitempty"`          // broken peer box ID when added by Box Rescue Mode
+	NVRWatchdog         bool     `yaml:"nvrWatchdog,omitempty"`         // automatically verify/repair recording
+	NVRSyncTimeFromHost bool     `yaml:"nvrSyncTimeFromHost,omitempty"` // sync from trusted INUT clock
+	RescueFrom          string   `yaml:"rescueFrom,omitempty"`          // broken peer box ID when added by Box Rescue Mode
+	Tags                []string `yaml:"tags,omitempty" json:"tags,omitempty"`
+}
+
+func cloneDevice(d Device) Device {
+	if len(d.Tags) > 0 {
+		d.Tags = append([]string(nil), d.Tags...)
+	}
+	return d
 }
 
 // Addr returns host:port for dialling.
@@ -102,7 +110,7 @@ func (i *Inventory) List() []Device {
 	defer i.mu.RUnlock()
 	out := make([]Device, 0, len(i.devices))
 	for _, d := range i.devices {
-		out = append(out, d)
+		out = append(out, cloneDevice(d))
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
 	return out
@@ -113,7 +121,10 @@ func (i *Inventory) Get(id string) (Device, bool) {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	d, ok := i.devices[id]
-	return d, ok
+	if !ok {
+		return Device{}, false
+	}
+	return cloneDevice(d), true
 }
 
 // FindByHost returns one inventory entry for host. An exact port match wins;
@@ -141,10 +152,10 @@ func (i *Inventory) FindByHost(host string, preferredPort int) (Device, bool) {
 		}
 	}
 	if exactID != "" {
-		return exact, true
+		return cloneDevice(exact), true
 	}
 	if fallbackID != "" {
-		return fallback, true
+		return cloneDevice(fallback), true
 	}
 	return Device{}, false
 }
@@ -158,7 +169,7 @@ func (i *Inventory) Upsert(d Device) error {
 		d.ID = d.Addr()
 	}
 	i.mu.Lock()
-	i.devices[d.ID] = d
+	i.devices[d.ID] = cloneDevice(d)
 	i.mu.Unlock()
 	return i.save()
 }
