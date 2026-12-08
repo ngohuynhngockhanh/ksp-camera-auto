@@ -25,7 +25,7 @@ flowchart LR
 
     subgraph Sinks["Kênh Đẩy Bất Đồng Bộ (Drop-Oldest Bounded)"]
         SSE["SSE /api/events/stream<br/>(Web UI #events & Detail AI)"]
-        MQTT["MQTT Broker<br/>(q=128, kspcam/events/...)"]
+        MQTT["MQTT Relay Đa Broker<br/>(internal/mqttrelay + legacy compat)"]
         HUB["Central Hub Push<br/>(q=128, batch <=20)"]
         TG["Telegram Bot<br/>(q=64, sendPhoto/sendMessage)"]
         WH["Outbound HMAC Webhook<br/>(q=64, X-Kspcam-Signature)"]
@@ -114,17 +114,39 @@ Mọi sự kiện từ 10 hãng đều được chuẩn hóa về cấu trúc `e
 - **Loại trừ theo thiết bị:** Danh sách `disabled_devices` cho phép tắt thu thập sự kiện riêng cho từng ID thiết bị.
 - **Tôn trọng Outbound Proxy:** Toàn bộ bộ thu truyền `proxy.DialContext` khi thiết bị hoặc hệ thống bật Outbound Proxy.
 
-### 3.5 Sáu Kênh Đẩy Bất Đồng Bộ Giới Hạn Bộ Nhớ (`dropOldestQueue[T]`)
+### 3.5 Cơ Chế Chống Khóa Tài Khoản Camera (Auth-Lockout Guard)
+Để tránh tình trạng một camera bị đổi mật khẩu làm bộ thu tự động thử lại liên tục và khiến firmware camera **khóa tài khoản 30 phút**, EventBus V2 tích hợp lớp bảo vệ **Auth-Lockout Guard** (`internal/eventbus/types.go`, `supervisor.go`, `collect_vendors.go`):
+- **Phân loại lỗi xác thực trên đủ 10 hãng (`ErrAuthFailed` & `IsAuthError(err)`):** Nhận diện thống nhất `ErrAuthFailed`, các chuỗi lỗi đăng nhập/khóa tài khoản đặc thù của 10 hãng (`unauthorized`, `invalid password`, `wrong password`, `password error`, `auth fail`, `login fail`, `notauthorized`, `locklefttime`, `account locked`, `user locked`, `temporarily locked`, `authority denied`, `-40404`, `-40407`, `268632079`, `268632081`) và các mã token có ranh giới chữ số (`401`, `ret=203`, `ret=205`, `ret=207` — tránh khớp nhầm số cổng TCP như `:401:`).
+- **Không phá vỡ fallback hợp lệ (`ErrFallbackToONVIF`):** `IsAuthError` luôn trả về `false` khi lỗi bao bọc `ErrFallbackToONVIF`, bảo đảm tài khoản giới hạn quyền hợp lệ (như tài khoản `rtsp`/ONVIF trên TVT) vẫn chuyển tiếp sang ONVIF PullPoint bình thường.
+- **Ngắt mạch trong từng bộ thu hãng (`collect_vendors.go`):** Các bộ thu Dahua, Hikvision, Tiandy và ONVIF kiểm tra `IsAuthError(err)` trước khi thử cổng hoặc giao thức phụ, ngăn việc dội mật khẩu sai sang nhiều cổng cùng lúc.
+- **Dừng ngay với 0 lần thử lại (`Mode: "auth_error"`):** Khi nhận lỗi xác thực/khóa tài khoản, `Supervisor` lập tức đặt trạng thái bộ thu thành **`Mode: "auth_error"`**, `Connected: false`, ghi `LastError`, **không quay vòng backoff** và **không fallback ONVIF** — giữ nguyên trạng thái tạm dừng (parked) đến khi có thay đổi thông tin kết nối.
+- **Tự động đánh thức khi đổi mật khẩu (`credSig` & `endpointSig`):** `Supervisor` theo dõi chữ ký băm **SHA-256** của thông tin đăng nhập (`credSig = sha256(Username + Password + Proxy)`) và chữ ký điểm cuối (`endpointSig = ID|Host|Port|RTSPPort|Vendor`). Các sửa đổi thuần hiển thị (như đổi `Name` hoặc `Tags`) **không** đánh thức bộ thu đang parked; ngay khi người dùng cập nhật lại mật khẩu, tài khoản, địa chỉ/cổng hoặc hãng trong Kho camera, `SyncInventory()` lập tức khởi chạy lại bộ thu và kết nối lại tự động.
+
+### 3.6 Sáu Kênh Đẩy Bất Đồng Bộ & Tích Hợp `MQTTRelay` (`dropOldestQueue[T]`)
 Mọi kênh xuất sự kiện chạy trên goroutine worker riêng với hàng đợi vòng **drop-oldest** — khi mạng WAN, MQTT Broker hay Telegram mất kết nối, `Bus.Publish()` **không bao giờ bị treo** và **không bao giờ rò rỉ goroutine**:
 
 | Kênh (Sink) | Hàng đợi | Cơ chế gửi & Bảo mật |
 |---|---|---|
 | **1. SSE (`GET /api/events/stream`)** | `32` / client | Đẩy JSON thời gian thực tới Web UI (`#events` & tab AI của từng camera), nhịp giữ kết nối `15s`. |
-| **2. MQTT Broker** | `128` | Worker bất đồng bộ (`paho.mqtt.golang`), mặc định `127.0.0.1:12369`, topic `<prefix>/<box_id>/<device_id>/ch<N>/<event_type>`; mật khẩu mã hóa `enc:`. |
+| **2. MQTT Relay Đa Broker (`internal/mqttrelay/`) & Legacy MQTT** | Theo từng profile (`128` RAM + Disk Spool tùy chọn) / Legacy `128` | Gắn qua giao diện tách rời **`eventbus.MQTTRelay`** (`Bus.SetMQTTRelay(r)`). Hỗ trợ đồng thời nhiều broker (`tcp://`, `ssl://`, `ws://`, `wss://`), `client_id_prefix`, `industrial_flat` + scalar `/state`, Store-and-Forward 2 tầng và cầu lệnh 2 chiều opt-in. Xem chi tiết tại [MQTT-RELAY.md](MQTT-RELAY.md). |
 | **3. Central Hub Push** | `128` (gộp lô tối đa `20`) | Gửi HTTP POST gộp lô tới `<hub_url>/api/agent/events`; khóa `hub_secret` mã hóa `enc:`. |
 | **4. Telegram Bot** | `64` | Định dạng HTML gọn đẹp; bỏ qua cạnh `end` để tránh nhắn đúp; chờ tối đa `3.5s` nếu ảnh chụp đang lấy rồi dùng **`sendPhoto`** (multipart) khi `telegram_include_photo: true`, ngược lại dùng **`sendMessage`**. Giới hạn tần suất theo từng camera (`telegram_min_interval_sec`, mặc định `10s`). `telegram_bot_token` mã hóa `enc:`, tuyệt đối không ghi log. |
 | **5. Outbound HMAC Webhook** | `64` | Gửi JSON chỉ chứa metadata (kèm `snapshot_url`), header `User-Agent: kspcam-eventbus/2`, `X-Kspcam-Event-ID`, `X-Kspcam-Event-Type` và **`X-Kspcam-Signature: sha256=<hex HMAC-SHA256>`** khi có `webhook_secret` (`enc:`). Timeout mặc định `5s`, thử lại tối đa `1` lần (bỏ qua lỗi `4xx` trừ `429`). |
 | **6. Internal Go Hooks (`AddHook`)** | `128` | Callback nội bộ có `recover()` chống panic để tích hợp sự kiện sang RedBida / Shinobi. |
+
+**Chi tiết tích hợp `MQTTRelay` & khắc phục rò rỉ MQTT cũ:**
+- **Giao diện tách rời không vòng lặp import (`internal/eventbus/types.go`):**
+  ```go
+  type MQTTRelay interface {
+      PublishEvent(ev Event, snapReady <-chan struct{}, getSnap func(string) ([]byte, bool))
+      HasActiveProfiles() bool
+      ConnectedCount() (connected, total int)
+      Close()
+  }
+  ```
+- **Không gửi trùng lặp:** Khi `relay != nil && relay.HasActiveProfiles()`, `Bus.Publish()` chuyển thẳng `(ringEv, snapReady, b.GetSnapshot)` sang `relay.PublishEvent(...)` và bỏ qua hoàn toàn hàng đợi MQTT đơn broker cũ (`events.mqtt_*`).
+- **Tích hợp trạng thái tổng hợp (`GET /api/events/status`):** Bổ sung hai trường JSON cộng thêm `mqtt_profiles_connected` và `mqtt_profiles_total`; trường `mqtt_connected` bằng `true` khi client cũ hoặc ít nhất 1 profile MQTT Relay đang kết nối, và `mqtt_enabled` bằng `true` khi `events.mqtt_enabled || relay.HasActiveProfiles()`. `Bus.Close()` (và bí danh `Bus.Stop()`) đóng sạch `mqttRelay` đúng 1 lần qua `stopOnce`.
+- **Gia cố kênh MQTT đơn broker cũ (`internal/eventbus/sinks.go`):** Triệt tiêu rò rỉ goroutine khi mất mạng bằng `SetAutoReconnect(false)`, ngắt kết nối vô điều kiện mọi client cũ trước khi quay lại, cố định `WriteTimeout = 5s`, `KeepAlive = 25s`, `PingTimeout = 8s` và tuần tự hóa kết nối với khoảng nghỉ tối thiểu `5s` khi broker mất kết nối.
 
 ---
 
@@ -183,7 +205,7 @@ events:
 
 | Phương thức & Đường dẫn | Quyền truy cập | Chức năng chính |
 |---|---|---|
-| `GET /api/events/status` | Viewer / Admin | Trạng thái tổng EventBus, bộ đếm (`total_events`, `retained_count`, `snapshot_cache_count`, `snapshot_cache_bytes`, `mqtt_published`, `hub_pushed`, `telegram_sent`, `webhook_sent`) và bảng sức khỏe từng bộ thu **`collectors[]`** (`device_id`, `vendor`, `mode`, `connected`, `last_event_at`, `last_error`, `events_total`, `reconnects`). |
+| `GET /api/events/status` | Viewer / Admin | Trạng thái tổng EventBus, bộ đếm (`total_events`, `retained_count`, `snapshot_cache_count`, `snapshot_cache_bytes`, `mqtt_published`, `mqtt_profiles_connected`, `mqtt_profiles_total`, `hub_pushed`, `telegram_sent`, `webhook_sent`) và bảng sức khỏe từng bộ thu **`collectors[]`** (`device_id`, `vendor`, `mode` — bao gồm `"auth_error"` khi dừng chống khóa tài khoản, `connected`, `last_event_at`, `last_error`, `events_total`, `reconnects`). |
 | `GET /api/events/config` | Admin | Đọc cấu hình EventBus V2 hiện tại (đã che toàn bộ secret, kèm các cờ `*_set`). |
 | `POST /api/events/config` | Admin | Cập nhật cấu hình EventBus V2, **lưu nguyên tử xuống `config.yaml`**, và **khởi động/dừng nóng** toàn bộ bộ thu & kênh đẩy ngay lập tức. |
 | `GET /api/events/list` | Viewer / Admin | Lấy danh sách sự kiện gần nhất từ vòng đệm 200 mục (hỗ trợ lọc `device_id`, `vendor`, `event_type`, `limit`). |
@@ -192,7 +214,7 @@ events:
 | `POST /api/events/poll` | Admin | Kích hoạt quét/làm mới tức thì cho bộ thu dạng poll và trả thống kê mới nhất. |
 | `POST /api/events/ingest` | `inut-ai-edge` / API Key / Admin / Loopback | Cổng nạp sự kiện trung lập hãng: nhận 1 đối tượng JSON hoặc mảng tối đa **`500`** sự kiện (giới hạn `4 MiB`), chuẩn hóa và phát đi toàn bộ sink. |
 | `POST /api/events/provision` | Admin | **Cấp phát Webhook 1-chạm** cho camera (`{id, callback_host, callback_port}`): sinh URL có chữ ký HMAC (`?device_id=...&token=...`) và tự đẩy cấu hình lên camera (`hikvision` → `HttpHostNotification`, `uniview` → LAPI `Event/Subscription`, `raysharp` → `EventPush`, `onvif` → `wsnt:Subscribe`). |
-| `POST /api/events/test-sink` | Admin | Gửi 1 sự kiện kiểm thử đồng bộ qua kênh đã cấu hình (`{"sink": "telegram"}` hoặc `{"sink": "webhook"}`), trả về `{"ok": true}` hoặc thông báo lỗi chi tiết. |
+| `POST /api/events/test-sink` | Admin | Gửi 1 sự kiện kiểm thử đồng bộ qua kênh đã cấu hình (`{"sink": "telegram"}`, `{"sink": "webhook"}` hoặc `{"sink": "mqtt"}`), trả về `{"ok": true}` hoặc thông báo lỗi chi tiết. Với kiểm thử từng profile MQTT Relay chi tiết, xem `/api/mqtt/test` tại [MQTT-RELAY.md](MQTT-RELAY.md). |
 | `POST/GET /api/events/webhook/raysharp` | Token HMAC hoặc LAN/VPN/Inventory | Nhận HTTP Push từ camera/NVR Raysharp (hỗ trợ cả `?device_id=...&token=...` xuyên NAT lẫn khớp IP cục bộ cũ). |
 | `POST /api/events/webhook/hikvision` | Token HMAC hoặc LAN/VPN/Inventory | Nhận `HttpHostNotification` XML/multipart (kèm ảnh `image/jpeg` đính kèm nếu có) từ camera/NVR Hikvision. |
 | `POST /api/events/webhook/uniview` | Token HMAC hoặc LAN/VPN/Inventory | Nhận thông báo sự kiện JSON/XML từ LAPI `Event/Subscription` của camera/NVR Uniview. |
@@ -231,5 +253,6 @@ Trợ lý AI kết nối qua Stdio (`kspcam --mcp`) hoặc HTTP/SSE (`/mcp`) có
 
 ## 7. Tài Liệu Liên Quan
 
+- [MQTT-RELAY.md](MQTT-RELAY.md) — Kiến trúc Trạm trung chuyển MQTT Đa Broker (`internal/mqttrelay/`), REST API `/api/mqtt/*`, 6 công cụ MCP `kspcam_mqtt_*` và hướng dẫn mở rộng 1–500+ hộp biên.
 - [PROTOCOL-SEETONG.md](PROTOCOL-SEETONG.md) & [SEETONG-CONFIG-API.md](SEETONG-CONFIG-API.md) — Đặc tả mã lệnh AI/Răn đe `:8091`, ghép kênh `SharedPool` và API Seetong.
 - [PROTOCOL-DAHUA.md](PROTOCOL-DAHUA.md), [PROTOCOL-HIKVISION.md](PROTOCOL-HIKVISION.md), [PROTOCOL-TIANDY.md](PROTOCOL-TIANDY.md), [PROTOCOL-XIONGMAI.md](PROTOCOL-XIONGMAI.md), [PROTOCOL-TVT.md](PROTOCOL-TVT.md), [PROTOCOL-UNIVIEW.md](PROTOCOL-UNIVIEW.md), [PROTOCOL-RAYSHARP.md](PROTOCOL-RAYSHARP.md), [PROTOCOL-TPLINK.md](PROTOCOL-TPLINK.md), [PROTOCOL-ONVIF.md](PROTOCOL-ONVIF.md).

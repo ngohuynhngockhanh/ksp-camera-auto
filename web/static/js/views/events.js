@@ -17,6 +17,7 @@ import { escapeHtml, formatDateTime, foldVietnamese, setBusy } from '../core/dom
 import { VENDORS, vendorShortLabel, vendorBadgeClass, normVendor } from '../core/vendors.js';
 import { openSheetModal, closeSheetModal } from '../components/sheet-modal.js';
 import { showToast } from '../components/toast.js';
+import { initMqttRelayView, showMqttRelayPanel, hideMqttRelayPanel } from './mqtt-relay.js';
 
 const $ = id => document.getElementById(id);
 const MAX_GLOBAL_FEED = 200;
@@ -60,9 +61,12 @@ const COLLECTOR_MODE_LABELS = {
   onvif: 'ONVIF',
   longpoll: 'Long-Poll',
   webhook: 'Webhook đẩy',
+  auth_error: 'Sai mật khẩu (đã dừng)',
   disabled: 'Tạm tắt',
   idle: 'Đang chờ',
 };
+
+const AUTH_ERROR_TOOLTIP = 'Đã tự động dừng kết nối (0 lần thử lại) để bảo vệ camera không bị khóa tài khoản do sai mật khẩu. Hãy cập nhật lại tài khoản/mật khẩu trong Kho camera để bộ thu tự nối lại.';
 
 const SOURCE_LABELS = {
   native_stream: 'Native Stream',
@@ -216,9 +220,11 @@ function cameraDetailHref(deviceId) {
 
 let bound = false;
 let active = false;
+let activeSubTab = 'live';
 let sseHandle = null;
 let statusCache = null;
 let configCache = null;
+let mqttSummaryOverride = null;
 let feedEvents = [];
 let feedPaused = false;
 let filters = {
@@ -227,6 +233,90 @@ let filters = {
   eventType: '',
   query: '',
 };
+
+function normalizeSubTab(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'mqtt' || s === 'relay') return 'mqtt';
+  if (s === 'sinks' || s === 'config') return 'sinks';
+  return 'live';
+}
+
+function readSubTabFromHash() {
+  const clean = (location.hash || '').replace(/^#/, '').replace(/^\/+/, '');
+  const parts = clean.split('/');
+  if (parts[0] === 'events' && parts[1]) return normalizeSubTab(parts[1]);
+  return 'live';
+}
+
+function resolveMqttSummary(st, cfg) {
+  if (mqttSummaryOverride) return mqttSummaryOverride;
+  const hasRelayTotals = st && (st.mqtt_profiles_total !== undefined || st.mqtt_profiles_connected !== undefined);
+  if (hasRelayTotals) {
+    return {
+      connected: Number(st.mqtt_profiles_connected || 0),
+      total: Number(st.mqtt_profiles_total || 0),
+      enabled: !!st.mqtt_enabled,
+    };
+  }
+  const mqttOn = !!(st?.mqtt_enabled ?? pickCfg(cfg, 'MQTTEnabled', 'mqtt_enabled', false));
+  const mqttConn = !!st?.mqtt_connected;
+  return {
+    connected: mqttConn ? 1 : 0,
+    total: mqttOn ? 1 : 0,
+    enabled: mqttOn,
+  };
+}
+
+function updateMqttTabPill(summary) {
+  const pill = $('ev-tab-mqtt-pill');
+  if (!pill) return;
+  const conn = Number(summary?.connected ?? 0);
+  const total = Number(summary?.total ?? 0);
+  pill.textContent = `${conn}/${total}`;
+  pill.className = 'ev-subtab-pill' + (conn > 0 ? ' is-ok' : (total > 0 ? ' is-warn' : ''));
+  pill.title = total > 0
+    ? `${conn}/${total} broker MQTT đang kết nối`
+    : 'Chưa có broker MQTT nào được kích hoạt';
+}
+
+function applySubTab(tab, { syncHash = false, forceMount = false } = {}) {
+  const next = normalizeSubTab(tab);
+  const prev = activeSubTab;
+  activeSubTab = next;
+
+  document.querySelectorAll('#ev-subtabs [data-ev-tab]').forEach(btn => {
+    const isSel = btn.dataset.evTab === next;
+    btn.classList.toggle('is-active', isSel);
+    btn.setAttribute('aria-selected', isSel ? 'true' : 'false');
+  });
+
+  const colHost = $('ev-collectors-host');
+  const feedCard = $('ev-feed-section');
+  const cfgHost = $('ev-config-host');
+  const mqttPanel = $('ev-mqtt-panel');
+
+  // Keep #ev-config-host visible on default 'live' tab so existing Playwright
+  // tests and quick-scroll operators access all EventBus/Telegram/Webhook controls
+  // immediately; 'mqtt' isolates the Multi-Broker Relay Console and 'sinks' isolates
+  // EventBus Core + Telegram + Webhook cleanly at the top.
+  if (colHost) colHost.hidden = next !== 'live';
+  if (feedCard) feedCard.hidden = next !== 'live';
+  if (cfgHost) cfgHost.hidden = next === 'mqtt';
+  if (mqttPanel) mqttPanel.hidden = next !== 'mqtt';
+
+  if (next === 'mqtt' && (prev !== 'mqtt' || forceMount)) {
+    showMqttRelayPanel();
+  } else if (next !== 'mqtt' && prev === 'mqtt') {
+    hideMqttRelayPanel();
+  }
+
+  if (syncHash) {
+    const targetHash = next === 'live' ? '#events' : `#events/${next}`;
+    if (location.hash !== targetHash) {
+      location.hash = targetHash;
+    }
+  }
+}
 
 function getKnownCameras() {
   return window.__kspCamerasBridge?.getCameras?.() || [];
@@ -276,6 +366,12 @@ function renderHeaderAndKpis(st, cfg) {
 
   const mqttOn = !!(st?.mqtt_enabled ?? pickCfg(cfg, 'MQTTEnabled', 'mqtt_enabled', false));
   const mqttConn = !!st?.mqtt_connected;
+  const mqttSummary = resolveMqttSummary(st, cfg);
+  updateMqttTabPill(mqttSummary);
+  const mqttPillLabel = mqttSummary.total > 0
+    ? `MQTT ${mqttSummary.connected}/${mqttSummary.total}`
+    : (mqttConn ? 'MQTT ON' : (mqttOn ? 'MQTT Chờ' : 'MQTT Tắt'));
+  const mqttPillTone = (mqttSummary.connected > 0 || mqttConn) ? 'ok' : ((mqttSummary.total > 0 || mqttOn) ? 'warn' : '');
   const hubOn = !!(st?.hub_push_enabled ?? pickCfg(cfg, 'HubPushEnabled', 'hub_push_enabled', false));
   const tgOn = !!(st?.telegram_enabled ?? pickCfg(cfg, 'TelegramEnabled', 'telegram_enabled', false));
   const whOn = !!(st?.webhook_enabled ?? pickCfg(cfg, 'WebhookEnabled', 'webhook_enabled', false));
@@ -299,7 +395,7 @@ function renderHeaderAndKpis(st, cfg) {
     <div class="kpi-card">
       <div class="kpi-label">Kênh gửi cảnh báo (Sinks)</div>
       <div class="ev-sink-pills">
-        <span class="badge ${mqttConn ? 'ok' : (mqttOn ? 'warn' : '')}" title="MQTT Published: ${escapeHtml(String(st?.mqtt_published ?? 0))}">MQTT ${mqttConn ? 'ON' : (mqttOn ? 'Chờ' : 'Tắt')}</span>
+        <button type="button" class="badge ev-pill-btn ${mqttPillTone}" data-ev-goto-tab="mqtt" title="Mở Trạm MQTT Đa Broker · Published: ${escapeHtml(String(st?.mqtt_published ?? 0))}">${escapeHtml(mqttPillLabel)}</button>
         <span class="badge ${hubOn ? 'ok' : ''}" title="Hub Pushed: ${escapeHtml(String(st?.hub_pushed ?? 0))}">Hub ${hubOn ? 'ON' : 'Tắt'}</span>
         <span class="badge ${tgOn ? 'ok' : ''}" title="Telegram đã gửi: ${escapeHtml(String(st?.telegram_sent ?? 0))}">Telegram ${tgOn ? `(${st?.telegram_sent ?? 0})` : 'Tắt'}</span>
         <span class="badge ${whOn ? 'ok' : ''}" title="Webhook đã gửi: ${escapeHtml(String(st?.webhook_sent ?? 0))}">Webhook ${whOn ? `(${st?.webhook_sent ?? 0})` : 'Tắt'}</span>
@@ -316,6 +412,7 @@ function renderCollectorsHealth(st) {
   if (!host) return;
   const collectors = Array.isArray(st?.collectors) ? st.collectors : [];
   const connCount = collectors.filter(c => c.connected).length;
+  const authErrCount = collectors.filter(c => String(c.mode || '').toLowerCase() === 'auth_error').length;
   const prevDetails = host.querySelector('details');
   const isOpen = prevDetails ? prevDetails.open : collectors.length > 0 && collectors.length <= 12;
 
@@ -324,11 +421,18 @@ function renderCollectorsHealth(st) {
     : collectors.map(c => {
         const vClass = vendorBadgeClass(c.vendor);
         const vLabel = vendorShortLabel(c.vendor);
+        const isAuthErr = String(c.mode || '').toLowerCase() === 'auth_error';
         const lastEv = c.last_event_at && !String(c.last_event_at).startsWith('0001')
           ? formatDateTime(c.last_event_at, true)
           : '';
         const errTxt = c.last_error || '';
-        return `<tr>
+        const modeBadge = isAuthErr
+          ? `<span class="badge ev-badge-auth-err" data-testid="ev-collector-auth-error" title="${escapeHtml(AUTH_ERROR_TOOLTIP)}">🔒 Sai mật khẩu (đã dừng)</span>`
+          : `<span class="badge info">${escapeHtml(collectorModeLabel(c.mode))}</span>`;
+        const statusBadge = isAuthErr
+          ? `<span class="badge err" title="${escapeHtml(AUTH_ERROR_TOOLTIP)}">Đã dừng (Khóa bảo vệ)</span>`
+          : `<span class="badge ${c.connected ? 'ok' : 'warn'}">${c.connected ? 'Trực tuyến' : 'Chưa kết nối'}</span>`;
+        return `<tr class="${isAuthErr ? 'ev-row-auth-err' : ''}">
           <td data-label="Camera">
             <a class="ev-cam-link" href="${escapeHtml(cameraDetailHref(c.device_id))}">
               <strong>${escapeHtml(c.device_name || c.device_id)}</strong>
@@ -336,10 +440,8 @@ function renderCollectorsHealth(st) {
             <div class="muted mono ev-sub-line">${escapeHtml(c.host || c.device_id)}</div>
           </td>
           <td data-label="Hãng"><span class="badge ${escapeHtml(vClass)}">${escapeHtml(vLabel)}</span></td>
-          <td data-label="Chế độ"><span class="badge info">${escapeHtml(collectorModeLabel(c.mode))}</span></td>
-          <td data-label="Trạng thái">
-            <span class="badge ${c.connected ? 'ok' : 'warn'}">${c.connected ? 'Trực tuyến' : 'Chưa kết nối'}</span>
-          </td>
+          <td data-label="Chế độ">${modeBadge}</td>
+          <td data-label="Trạng thái">${statusBadge}</td>
           <td data-label="Sự kiện" class="mono">
             <strong>${escapeHtml(String(c.events_total ?? 0))}</strong>
             ${lastEv ? `<div class="muted ev-sub-line">${escapeHtml(lastEv)}</div>` : ''}
@@ -357,6 +459,7 @@ function renderCollectorsHealth(st) {
       <div class="ev-collectors-summary-left">
         <span class="card-title" style="margin:0;">Trạng thái kết nối Camera (Collectors)</span>
         <span class="badge ${connCount > 0 ? 'ok' : ''}">${escapeHtml(String(connCount))} / ${escapeHtml(String(collectors.length))} đang kết nối</span>
+        ${authErrCount > 0 ? `<span class="badge ev-badge-auth-err" title="${escapeHtml(AUTH_ERROR_TOOLTIP)}">🔒 ${escapeHtml(String(authErrCount))} sai mật khẩu</span>` : ''}
       </div>
       <span class="muted ev-collapse-hint">Nhấn để mở/thu gọn</span>
     </summary>
@@ -605,10 +708,14 @@ function renderConfigForm(cfg, st) {
       <!-- MQTT & Hub Push -->
       <section class="pf-group ev-cfg-block">
         <header class="pf-group-head">
-          <h4 class="pf-group-title">2. MQTT Broker &amp; Hub Push</h4>
+          <h4 class="pf-group-title">2. MQTT Mặc định &amp; Hub Push</h4>
           <span class="badge ${st?.mqtt_connected ? 'ok' : ''}">${st?.mqtt_connected ? 'MQTT Đã kết nối' : 'MQTT Chưa kết nối'}</span>
         </header>
         <div class="pf-group-body">
+          <div class="pf-row pf-row-wide ev-mqtt-relay-callout">
+            <span class="muted" style="font-size:0.78rem;">Cần bắn tin đa Broker (iNut Go Industrial WSS/FRPC, FUXA <code>/state</code>, Spool chống mất tin)?</span>
+            <button type="button" class="btn btn-secondary btn-sm" data-ev-goto-tab="mqtt">Mở Trạm MQTT (Relay) →</button>
+          </div>
           <div class="pf-row pf-row-wide">
             <label class="pf-toggle-row" for="ev-f-mqtt-enabled">
               <input type="checkbox" id="ev-f-mqtt-enabled"${mqttEnabled ? ' checked' : ''}>
@@ -964,14 +1071,20 @@ async function handleTestSink(sink, btn, msgId) {
 
 /* ---------- Lifecycle Exports ---------- */
 
-export async function showEventsView() {
+export async function showEventsView(subTab) {
+  const wasActive = active;
   active = true;
-  await refreshEventsData();
-  if (active) openGlobalStream();
+  const targetTab = subTab !== undefined && subTab !== '' ? normalizeSubTab(subTab) : readSubTabFromHash();
+  applySubTab(targetTab, { forceMount: !wasActive });
+  if (!wasActive) {
+    await refreshEventsData();
+    if (active && !sseHandle) openGlobalStream();
+  }
 }
 
 export function hideEventsView() {
   active = false;
+  hideMqttRelayPanel();
   closeGlobalStream();
 }
 
@@ -979,10 +1092,25 @@ export function initEventsView() {
   if (bound) return;
   bound = true;
 
+  initMqttRelayView({
+    onSummaryChange(summary) {
+      mqttSummaryOverride = summary;
+      updateMqttTabPill(summary);
+      if (statusCache) {
+        statusCache.mqtt_profiles_connected = summary.connected;
+        statusCache.mqtt_profiles_total = summary.total;
+        renderHeaderAndKpis(statusCache, configCache);
+      }
+    },
+  });
+
   const view = $('view-events');
   $('ev-bus-toggle-btn')?.addEventListener('click', ev => handleToggleEventBus(ev.currentTarget));
   $('ev-poll-now-btn')?.addEventListener('click', ev => handlePollNow(ev.currentTarget));
-  $('ev-refresh-btn')?.addEventListener('click', () => refreshEventsData());
+  $('ev-refresh-btn')?.addEventListener('click', () => {
+    refreshEventsData();
+    if (activeSubTab === 'mqtt') showMqttRelayPanel();
+  });
 
   $('ev-filter-camera')?.addEventListener('change', ev => {
     filters.deviceId = ev.currentTarget.value;
@@ -1018,6 +1146,16 @@ export function initEventsView() {
   });
 
   view?.addEventListener('click', ev => {
+    const tabBtn = ev.target.closest('#ev-subtabs [data-ev-tab]');
+    if (tabBtn) {
+      applySubTab(tabBtn.dataset.evTab, { syncHash: true });
+      return;
+    }
+    const gotoTab = ev.target.closest('[data-ev-goto-tab]');
+    if (gotoTab) {
+      applySubTab(gotoTab.dataset.evGotoTab, { syncHash: true });
+      return;
+    }
     const thumb = ev.target.closest('[data-ev-snap-url]');
     if (thumb) {
       openEventSnapshotModal(thumb.dataset.evSnapUrl, thumb.dataset.evSnapCaption);

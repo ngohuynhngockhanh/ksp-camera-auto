@@ -160,18 +160,24 @@ function renderEventsHTML(st, cfg, err) {
   const whEnabled = !!(st?.webhook_enabled ?? cfg?.WebhookEnabled ?? cfg?.webhook_enabled);
   const collectors = Array.isArray(st?.collectors) ? st.collectors : [];
   const connCols = collectors.filter(c => c.connected).length;
+  const relayConn = Number(st?.mqtt_profiles_connected ?? 0);
+  const relayTotal = Number(st?.mqtt_profiles_total ?? 0);
+  const relayPillCls = relayConn > 0 ? 'badge-ok' : (relayTotal > 0 ? 'badge-warn' : '');
+  const relayPillLabel = `MQTT Relay: ${relayConn}/${relayTotal} ${relayConn > 0 ? 'ON' : (relayTotal > 0 ? 'Chờ' : 'Tắt')}`;
 
   return `<div class="card" data-testid="sys-events-panel">
     <div class="sys-panel-head">
       <div><div class="card-title" style="margin:0;">Event Bus V2 (AI &amp; Alarm Telemetry — 10 Hãng)</div>
-        <p class="card-sub" style="margin:4px 0 0;">Thu thập sự kiện thời gian thực từ mọi camera/NVR, đẩy lên SSE, MQTT, Hub, Telegram và Outbound Webhook.</p></div>
+        <p class="card-sub" style="margin:4px 0 0;">Thu thập sự kiện thời gian thực từ mọi camera/NVR, đẩy lên SSE, MQTT Đa Broker, Hub, Telegram và Outbound Webhook.</p></div>
       <div class="sys-panel-actions">
         <span class="badge ${st?.enabled ? 'badge-ok' : 'badge-warn'}">${st?.enabled ? 'Bus Đang bật' : 'Bus Đang tắt'}</span>
         <span class="badge ${connCols > 0 ? 'badge-ok' : ''}" data-testid="sys-events-collectors">Collectors: ${escapeHtml(String(connCols))}/${escapeHtml(String(collectors.length))}</span>
         <span class="badge ${st?.mqtt_connected ? 'badge-ok' : ''}">${st?.mqtt_connected ? 'MQTT Đã kết nối' : 'MQTT Ngắt kết nối'}</span>
+        <a class="badge sys-mqtt-relay-pill ${relayPillCls}" href="#events/mqtt" data-testid="sys-events-mqtt-relay" title="Mở Trạm trung chuyển MQTT Đa Broker">${escapeHtml(relayPillLabel)}</a>
         <span class="badge ${tgEnabled ? 'badge-ok' : ''}" data-testid="sys-events-telegram">Telegram: ${tgEnabled ? 'BẬT' : 'Tắt'}</span>
         <span class="badge ${whEnabled ? 'badge-ok' : ''}" data-testid="sys-events-webhook">Webhook: ${whEnabled ? 'BẬT' : 'Tắt'}</span>
         <button class="btn btn-secondary btn-sm" type="button" id="sys-events-poll-btn" data-testid="sys-events-poll">Quét sự kiện ngay</button>
+        <a class="btn btn-secondary btn-sm" href="#events/mqtt" data-testid="sys-events-mqtt-open">Trạm MQTT ↗</a>
         <a class="btn btn-primary btn-sm" href="#events" data-testid="sys-events-open">Mở Trung tâm Sự kiện ↗</a>
       </div>
     </div>

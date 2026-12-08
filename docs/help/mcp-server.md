@@ -3,10 +3,10 @@ id: mcp-server
 title: "Máy chủ MCP (Model Context Protocol)"
 section: admin
 order: 25
-keywords: [mcp, model context protocol, jsonrpc, ai, stdio, sse, api-key, trợ lý ảo, llm, tools, automation, smartpss, dahua, kbvision, imou, ezviz, hikvision, tvt, secuvision, nvms, xiongmai, xmeye, icsee, sofia, 34567, 34569, preset 256, preset 255, smarttrack, seetong, topsee, 8091, tiandy, raysharp, transkey, uniview, uniarch, lapi, tp-link, vigi, tapo, 20002, onvif, H.265+, hdd smart, telemetry, smd, deterrence, nvr channels, audit logs, users sessions, kick session, events, eventbus, telegram, webhook, provision, ai linkage]
+keywords: [mcp, model context protocol, jsonrpc, ai, stdio, sse, api-key, trợ lý ảo, llm, tools, automation, smartpss, dahua, kbvision, imou, ezviz, hikvision, tvt, secuvision, nvms, xiongmai, xmeye, icsee, sofia, 34567, 34569, preset 256, preset 255, smarttrack, seetong, topsee, 8091, tiandy, raysharp, transkey, uniview, uniarch, lapi, tp-link, vigi, tapo, 20002, onvif, H.265+, hdd smart, telemetry, smd, deterrence, nvr channels, audit logs, users sessions, kick session, events, eventbus, telegram, webhook, provision, ai linkage, mqtt relay, kspcam_mqtt_status, kspcam_mqtt_profiles, kspcam_mqtt_test, kspcam_mqtt_preview, kspcam_mqtt_recent, kspcam_mqtt_publish, client_id_prefix]
 ui: ""
 covers: ["/mcp", "/mcp/", "/mcp/messages"]
-related: [su-kien-canh-bao, raysharp-ai-events, dong-lenh, cau-hinh-yaml, shinobi-nvr, redbida, bao-tri-thiet-bi, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
+related: [su-kien-canh-bao, tram-mqtt-relay, raysharp-ai-events, dong-lenh, cau-hinh-yaml, shinobi-nvr, redbida, bao-tri-thiet-bi, tvt-nvms, xiongmai-dvrip, tiandy, raysharp, uniview, tplink-vigi-tapo, onvif-da-hang]
 ---
 ## Mục đích
 
@@ -176,6 +176,22 @@ và chỉnh quy tắc AI trên **Raysharp** & **Seetong**:
 | `kspcam_ai_set_setting` | `id`, `channel`, `ability`, `changes` | Ghi cập nhật luật AI kèm xác minh đọc lại |
 | `kspcam_ai_get_linkage` | `id`, `channel`, `ability` | Đọc liên kết báo động (Đèn, Loa hú, Email, ghi hình) của một luật AI |
 | `kspcam_ai_set_linkage` | `id`, `channel`, `ability`, `changes` | Cập nhật liên kết báo động cho một luật AI |
+
+### Quản lý Trạm trung chuyển MQTT Đa Broker (6 công cụ)
+
+Bộ công cụ giúp trợ lý AI giám sát, tạo nhanh profile iNut Go Industrial /
+SCADA / RedBida, xem trước định tuyến & payload và kiểm thử bắn tin 1-chạm mà
+tuyệt đối không trả lộ bí mật (`password`, `client_id_prefix`, `api_secret`,
+`hmac_secret` — xem [Trạm trung chuyển MQTT Đa Broker](#help/tram-mqtt-relay)):
+
+| Công cụ MCP | Tham số chính | Chức năng |
+|---|---|---|
+| `kspcam_mqtt_status` | (không bắt buộc) | Xem trạng thái sống, RTT (`ms`), bộ đếm gửi/lỗi/bỏ, hàng đợi RAM + Disk Spool và lỗi gần nhất của toàn bộ profile MQTT |
+| `kspcam_mqtt_profiles` | `action` (`list`/`upsert`/`delete`/`toggle`), `id`, `preset`, `profile` | Liệt kê, thêm/sửa (hỗ trợ tạo nhanh theo `preset`), bật/tắt hoặc xóa profile MQTT Broker (luôn che bí mật) |
+| `kspcam_mqtt_test` | `profile_id` hoặc `profile` | Kiểm thử kết nối và bắn tin đồng bộ, trả về `connect_ms`, `publish_ms`, `resolved_client_id_masked`, topic và payload |
+| `kspcam_mqtt_preview` | `profile`, `sample_event` | Xem trước kết quả khớp luật `routes`, topic, sub-topic `/state` và dung lượng gói mà không bắn ra mạng |
+| `kspcam_mqtt_recent` | `profile_id`, `limit` | Đọc danh sách các tin nhắn MQTT gần nhất đã phát cùng độ trễ (`latency_ms`) và lỗi |
+| `kspcam_mqtt_publish` | `profile_id`, `topic`, `payload`, `qos`, `retain` | Bắn một bản tin kiểm thử có kiểm soát qua profile chỉ định (giới hạn `64 KB`, chặn wildcard `+`/`#`, yêu cầu quyền Admin/Loopback) |
 
 ### Quản lý Shinobi NVR & RedBida
 

@@ -2998,16 +2998,708 @@ details.danger-zone[open] > summary::before { content: '▾ '; }
     padding-top: 4px;
   }
 
+  /* #events Segmented 3 Sub-Tabs & auth_error Badge */
+  .ev-subtabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 5px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  .ev-subtab-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    flex: 1 1 170px;
+    min-width: 0;
+    min-height: 38px;
+    padding: 7px 14px;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text-2);
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background var(--transition), color var(--transition), border-color var(--transition), box-shadow var(--transition);
+  }
+  .ev-subtab-btn:hover {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+  .ev-subtab-btn.is-active {
+    background: var(--surface);
+    color: var(--accent);
+    border-color: var(--glass-border-accent);
+    box-shadow: var(--shadow);
+  }
+  .ev-subtab-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill);
+    font-size: 0.72rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .ev-subtab-pill.is-ok {
+    background: var(--success-bg);
+    border-color: var(--success);
+    color: var(--success);
+  }
+  .ev-subtab-pill.is-warn {
+    background: var(--warning-bg);
+    border-color: var(--warning);
+    color: var(--warning);
+  }
+  .ev-pill-btn {
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 600;
+    transition: border-color var(--transition), transform var(--transition);
+  }
+  .ev-pill-btn:hover {
+    border-color: var(--accent);
+    transform: translateY(-1px);
+  }
+  .ev-badge-auth-err {
+    background: color-mix(in srgb, var(--danger-bg) 70%, var(--warning-bg));
+    border-color: var(--danger);
+    color: var(--danger);
+    font-weight: 700;
+    cursor: help;
+  }
+  .ev-row-auth-err {
+    background: color-mix(in srgb, var(--danger-bg) 35%, transparent);
+  }
+  .ev-mqtt-relay-callout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius);
+    border: 1px dashed var(--glass-border-accent);
+    background: var(--glass-bg-accent);
+  }
+  .sys-mqtt-relay-pill {
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .sys-mqtt-relay-pill:hover {
+    border-color: var(--accent);
+  }
+
+  /* Multi-Broker MQTT Relay Console */
+  .mqtt-console {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .mqtt-topbar-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .mqtt-global-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px 14px;
+    padding: 12px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  .mqtt-global-form .field {
+    margin: 0;
+    min-width: 0;
+  }
+  .mqtt-site-field {
+    flex: 1 1 180px;
+  }
+  .mqtt-spool-dir-field {
+    flex: 1.4 1 220px;
+  }
+  .mqtt-global-save-wrap {
+    display: flex;
+    align-items: flex-end;
+  }
+  .mqtt-master-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 38px;
+    padding: 6px 12px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 0.84rem;
+    cursor: pointer;
+    user-select: none;
+  }
+  .mqtt-master-switch.is-on {
+    border-color: var(--success);
+    background: color-mix(in srgb, var(--success-bg) 45%, var(--surface));
+  }
+  .mqtt-master-switch input[type="checkbox"] {
+    margin: 0;
+    width: 16px;
+    height: 16px;
+    accent-color: var(--success);
+  }
+  .mqtt-preset-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .mqtt-preset-label {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--text-2);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .mqtt-preset-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .mqtt-empty-card {
+    text-align: center;
+    padding: var(--space-6) var(--space-4);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .mqtt-empty-icon {
+    font-size: 2rem;
+    line-height: 1;
+  }
+  .mqtt-empty-card h4 {
+    margin: 0;
+    font-size: 1rem;
+  }
+  .mqtt-empty-card p {
+    max-width: 620px;
+    margin: 0;
+    font-size: 0.84rem;
+  }
+
+  /* Live Broker Status Cards */
+  .mqtt-profiles-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: var(--space-3);
+  }
+  @media (min-width: 1120px) {
+    .mqtt-profiles-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .mqtt-profile-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    border-left: 4px solid var(--border);
+    margin-bottom: 0;
+  }
+  .mqtt-profile-card.is-connected {
+    border-left-color: var(--success);
+  }
+  .mqtt-profile-card.is-offline {
+    border-left-color: var(--danger);
+  }
+  .mqtt-profile-card.is-disabled {
+    border-left-color: var(--muted);
+    opacity: 0.88;
+  }
+  .mqtt-card-head {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .mqtt-card-title-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .mqtt-card-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .mqtt-card-name {
+    margin: 0;
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .mqtt-card-url {
+    font-size: 0.78rem;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .mqtt-card-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .mqtt-card-metrics {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (min-width: 640px) {
+    .mqtt-card-metrics {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  .mqtt-metric {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 10px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    min-width: 0;
+  }
+  .mqtt-metric-label {
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .mqtt-metric-val {
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .mqtt-metric-topic {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mqtt-metric-sub {
+    font-size: 0.7rem;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .mqtt-card-err {
+    padding: 8px 10px;
+    border-radius: var(--radius);
+    border: 1px solid var(--danger);
+    background: var(--danger-bg);
+    color: var(--danger);
+    font-size: 0.78rem;
+    overflow-wrap: anywhere;
+  }
+  .mqtt-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+  }
+
+  /* Inline Test Result & Preview Banners */
+  .mqtt-test-banner {
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    font-size: 0.8rem;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .mqtt-test-banner.is-ok {
+    border-color: var(--success);
+    background: color-mix(in srgb, var(--success-bg) 55%, var(--surface));
+  }
+  .mqtt-test-banner.is-err {
+    border-color: var(--danger);
+    background: color-mix(in srgb, var(--danger-bg) 65%, var(--surface));
+  }
+  .mqtt-test-banner-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .mqtt-test-metrics {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+  }
+  .mqtt-test-meta,
+  .mqtt-preview-topics {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 0.78rem;
+    min-width: 0;
+  }
+  .mqtt-test-meta code,
+  .mqtt-preview-topics code,
+  .mqtt-insp-topic code {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .mqtt-test-err-body {
+    color: var(--danger);
+    overflow-wrap: anywhere;
+  }
+  .mqtt-test-close {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+  }
+  .mqtt-payload-details summary {
+    cursor: pointer;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--accent);
+    user-select: none;
+  }
+  .mqtt-code-pre {
+    margin: 6px 0 0;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--log-bg);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    line-height: 1.45;
+    max-width: 100%;
+    max-height: 220px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  /* Profile Editor SheetModal */
+  dialog.mqtt-profile-dialog[data-size="wide"] {
+    width: min(96vw, 880px);
+  }
+  .mqtt-dialog-footer {
+    justify-content: space-between;
+    align-items: center;
+  }
+  .mqtt-dialog-footer-right {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .mqtt-ed-sections {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .mqtt-ed-group {
+    margin-bottom: 0;
+  }
+  .mqtt-ed-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .mqtt-ed-body .field {
+    margin: 0;
+    min-width: 0;
+  }
+  .mqtt-ed-grid-2 {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 10px;
+    min-width: 0;
+  }
+  .mqtt-ed-grid-3 {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 10px;
+    min-width: 0;
+  }
+  .mqtt-ed-grid-4 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    min-width: 0;
+  }
+  @media (min-width: 720px) {
+    .mqtt-ed-grid-2 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .mqtt-ed-grid-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .mqtt-ed-grid-4 {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  .mqtt-ed-check-cell {
+    display: flex;
+    align-items: center;
+    padding-top: 14px;
+  }
+  .mqtt-auth-box,
+  .mqtt-tls-box,
+  .mqtt-cmd-fields {
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .mqtt-auth-box.mqtt-ed-grid-2 {
+    display: grid;
+  }
+  .mqtt-inline-hint {
+    margin-top: 4px;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 0.77rem;
+    line-height: 1.4;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+  .mqtt-inline-hint.is-ok {
+    border-color: var(--success);
+    background: var(--success-bg);
+    color: var(--success);
+  }
+  .mqtt-inline-hint.is-warn {
+    border-color: var(--warning);
+    background: var(--warning-bg);
+    color: var(--warning);
+  }
+  .mqtt-inline-hint.is-err {
+    border-color: var(--danger);
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
+  .mqtt-inline-hint.is-info {
+    border-color: var(--info);
+    background: var(--glass-bg-accent);
+    color: var(--info);
+  }
+
+  /* Live Preview Box inside Editor */
+  .mqtt-preview-box {
+    padding: 12px;
+    border-radius: var(--radius);
+    border: 1px solid var(--glass-border-accent);
+    background: var(--glass-bg-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .mqtt-preview-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.84rem;
+  }
+  .mqtt-preview-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .mqtt-preview-controls select {
+    padding: 4px 8px;
+    min-height: 32px;
+    font-size: 0.78rem;
+    width: auto;
+    max-width: 100%;
+  }
+  .mqtt-preview-out {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 0.8rem;
+    min-width: 0;
+  }
+  .mqtt-preview-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .mqtt-wan-warn {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--warning);
+  }
+
+  /* Routing Rules Editor */
+  .mqtt-routes-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .mqtt-route-empty {
+    padding: 10px 12px;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius);
+    font-size: 0.8rem;
+  }
+  .mqtt-route-card {
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  .mqtt-route-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .mqtt-route-head-left {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 240px;
+    min-width: 0;
+  }
+  .mqtt-route-name-input {
+    flex: 1 1 160px;
+    min-width: 0;
+  }
+  .mqtt-mini-grid {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+  .mqtt-mini-check {
+    padding: 4px 7px;
+    font-size: 0.75rem;
+  }
+  .mqtt-inline-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .mqtt-cmd-actions-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  @media (min-width: 640px) {
+    .mqtt-cmd-actions-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .mqtt-cmd-action-check {
+    font-size: 0.76rem;
+    justify-content: flex-start;
+  }
+
+  /* Live MQTT Inspector */
+  .mqtt-inspector-card {
+    padding: var(--space-4);
+  }
+  .mqtt-insp-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px;
+  }
+  .mqtt-insp-select-field {
+    flex: 1 1 220px;
+    margin: 0;
+    min-width: 0;
+  }
+  .mqtt-err-inline {
+    color: var(--danger);
+    margin-top: 2px;
+  }
+
   /* Mobile 390px zero-overflow hardening */
   @media (max-width: 767px) {
     #view-events .field-sm,
     #view-events .ev-filter-bar .field,
-    #ce-panel-ai .cam-provision-row .field-sm {
+    #ce-panel-ai .cam-provision-row .field-sm,
+    #mqtt-profile-dialog .field-sm {
       width: 100%;
       max-width: 100%;
       min-width: 0 !important;
     }
     .ev-top-actions {
+      width: 100%;
+    }
+    .ev-subtab-btn {
+      flex: 1 1 100%;
+      justify-content: space-between;
+    }
+    .mqtt-global-form,
+    .mqtt-global-save-wrap,
+    .mqtt-global-save-wrap .btn,
+    .mqtt-master-switch {
+      width: 100%;
+    }
+    .mqtt-preset-buttons .btn {
+      flex: 1 1 100%;
+      text-align: left;
+      justify-content: flex-start;
+    }
+    .mqtt-card-actions .btn {
+      flex: 1 1 calc(50% - 4px);
+    }
+    .mqtt-dialog-footer {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .mqtt-dialog-footer-right {
+      width: 100%;
+    }
+    .mqtt-dialog-footer-right .btn,
+    #mqtt-ed-test-btn {
+      flex: 1 1 auto;
+    }
+    .mqtt-ed-check-cell {
+      padding-top: 0;
+    }
+    .mqtt-preview-controls,
+    .mqtt-preview-controls select,
+    .mqtt-preview-controls .btn {
       width: 100%;
     }
     .ev-col-time {
@@ -3020,7 +3712,8 @@ details.danger-zone[open] > summary::before { content: '▾ '; }
     }
     .ev-feed-table td,
     .ev-collectors-table td,
-    .ev-cam-table td {
+    .ev-cam-table td,
+    .mqtt-insp-table td {
       word-break: break-word;
       overflow-wrap: anywhere;
     }

@@ -210,7 +210,10 @@ function flushPendingOps() {
   if (rendered.has('traffic')) renderTrafficPanel();
   if (rendered.has('scheduler')) renderSchedulerPanel();
   if (rendered.has('system')) renderSystemView();
-  if (rendered.has('events')) showEventsView();
+  if (rendered.has('events')) {
+    const evSub = (location.hash || '').replace(/^#/, '').split('/')[1] || '';
+    showEventsView(evSub);
+  }
 }
 
 function boot() {

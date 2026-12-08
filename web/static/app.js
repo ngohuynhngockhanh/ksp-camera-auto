@@ -118,6 +118,11 @@ function currentAutomationTask() {
   return (parts[0] === 'automation' && AUTOMATION_TASKS.includes(parts[1])) ? parts[1] : 'scheduler';
 }
 
+function currentEventsTab() {
+  const parts = normalizedHash().split('/');
+  return (parts[0] === 'events' && parts[1]) ? parts[1] : '';
+}
+
 // currentDetail parses '#cameras/cam/<encodedId>/<tab>' into {id, tab}, or
 // null when the hash addresses a plain task tab instead. Camera ids contain a
 // colon (host:port) so they are percent-encoded, same as review.js does.
@@ -204,7 +209,7 @@ function setRoute() {
   if (hash === 'nvr') window.__kspNvr?.render?.();
   if (hash === 'automation') renderAutomationTask();
   if (hash === 'dashboard') renderDashboard();
-  if (hash === 'events' && window.__kspEvents?.show) window.__kspEvents.show();
+  if (hash === 'events' && window.__kspEvents?.show) window.__kspEvents.show(currentEventsTab());
   if (hash === 'system' && window.__kspSystem?.show) window.__kspSystem.show();
   if (hash === 'shinobi') renderShinobiView();
   if (hash === 'redbida') {

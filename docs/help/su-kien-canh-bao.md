@@ -3,7 +3,7 @@ id: su-kien-canh-bao
 title: "Sự kiện & Cảnh báo thời gian thực (10 hãng, Telegram, Webhook)"
 section: admin
 order: 32
-keywords: [sự kiện, cảnh báo, events, eventbus, telegram, telegram bot, webhook, hmac, mqtt, hub, sse, thời gian thực, thông báo, ảnh chụp sự kiện, snapshot, đăng ký webhook, provision, ingest, ai edge, camera offline, phát hiện người, phát hiện xe, vượt rào, xâm nhập, seetong, dahua, hikvision, ezviz, tiandy, xiongmai, tvt, uniview, raysharp, tp-link, onvif, cooldown]
+keywords: [sự kiện, cảnh báo, events, eventbus, telegram, telegram bot, webhook, hmac, mqtt, mqtt relay, trạm mqtt, hub, sse, thời gian thực, thông báo, ảnh chụp sự kiện, snapshot, đăng ký webhook, provision, ingest, ai edge, camera offline, auth_error, sai mật khẩu, khóa tài khoản, phát hiện người, phát hiện xe, vượt rào, xâm nhập, seetong, dahua, hikvision, ezviz, tiandy, xiongmai, tvt, uniview, raysharp, tp-link, onvif, cooldown]
 ui: "#events"
 covers:
   - "#events"
@@ -20,7 +20,7 @@ covers:
   - "/api/events/webhook/hikvision"
   - "/api/events/webhook/uniview"
   - "/api/events/webhook/onvif"
-related: [am-thanh-chuyen-dong, raysharp-ai-events, mcp-server, cau-hinh-yaml, giao-dien]
+related: [tram-mqtt-relay, am-thanh-chuyen-dong, raysharp-ai-events, mcp-server, cau-hinh-yaml, giao-dien]
 ---
 ## Mục đích
 
@@ -44,9 +44,17 @@ và đẩy ra **Telegram Bot**, **Outbound HMAC Webhook**, **MQTT Broker** và
 ### Theo dõi luồng sự kiện và trạng thái bộ thu camera
 
 1. Mở tab [Sự kiện](#events) từ thanh điều hướng bên trái (hoặc bấm liên kết từ
-   thẻ EventBus trong trang **Hệ thống**).
-2. Kiểm tra nút bật/tắt nhanh **EventBus: Đang BẬT / Đang TẮT** ở góc trên và 4
-   thẻ chỉ số tổng quan:
+   thẻ EventBus trong trang **Hệ thống**). Giao diện được chia gọn thành **3 tab
+   con**:
+   - **Sự kiện trực tiếp**: xem các chỉ số tổng quan, sức khỏe bộ thu từng
+     camera và dòng cảnh báo SSE thời gian thực.
+   - **Trạm MQTT (Relay)**: quản lý đồng thời nhiều MQTT Broker, kiểm thử 1-chạm
+     và bộ đệm chống mất tin (xem hướng dẫn chi tiết tại
+     [Trạm trung chuyển MQTT Đa Broker](#help/tram-mqtt-relay)).
+   - **Telegram & Webhook & Lõi**: cấu hình lõi EventBus, Telegram Bot, Outbound
+     HMAC Webhook và Hub Push.
+2. Trong tab con **Sự kiện trực tiếp**, kiểm tra nút bật/tắt nhanh **EventBus:
+   Đang BẬT / Đang TẮT** ở góc trên và 4 thẻ chỉ số tổng quan:
    - **Bộ thu Camera (Collectors)**: số camera/đầu ghi đang kết nối nhận cảnh
      báo trực tuyến trên tổng số thiết bị.
    - **Sự kiện ghi nhận / Lưu giữ**: tổng số sự kiện đã nhận và số sự kiện đang
@@ -54,11 +62,13 @@ và đẩy ra **Telegram Bot**, **Outbound HMAC Webhook**, **MQTT Broker** và
    - **Bộ đệm ảnh chụp (LRU)**: số ảnh chụp sự kiện đang lưu sẵn trong RAM (giới
      hạn cứng `3 MB` để bảo vệ bộ nhớ hộp biên).
    - **Kênh gửi cảnh báo (Sinks)**: trạng thái bật/tắt và bộ đếm đã gửi của
-     **MQTT**, **Hub**, **Telegram** và **Webhook**.
+     **MQTT** (bao gồm số profile đang trực tuyến `X/Y`), **Hub**, **Telegram**
+     và **Webhook**.
 3. Mở mục **Trạng thái kết nối Camera** để xem từng camera đang thu sự kiện theo
-   chế độ nào (**Luồng trực tiếp**, **ONVIF PullPoint**, **Long-Poll** hoặc
-   **Webhook đẩy**), số sự kiện đã nhận và lỗi gần nhất (nếu có). Bấm vào tên
-   camera để nhảy thẳng sang tab AI của camera đó.
+   chế độ nào (**Luồng trực tiếp**, **ONVIF PullPoint**, **Long-Poll**,
+   **Webhook đẩy** hoặc nhãn cảnh báo **Sai mật khẩu (đã dừng)** khi cơ chế
+   chống khóa tài khoản tự động ngắt thử lại), số sự kiện đã nhận và lỗi gần
+   nhất (nếu có). Bấm vào tên camera để nhảy thẳng sang tab AI của camera đó.
 4. Trong mục **Luồng Sự kiện Thời gian thực**, dùng các ô lọc theo **Camera**,
    **Hãng**, **Loại sự kiện** hoặc ô tìm kiếm nhanh. Khi sự kiện có ảnh chụp đi
    kèm, bấm vào **ảnh thu nhỏ** để mở ảnh kích thước lớn (hoặc tải về từ
@@ -68,8 +78,11 @@ và đẩy ra **Telegram Bot**, **Outbound HMAC Webhook**, **MQTT Broker** và
 
 ### Cấu hình EventBus, Telegram Bot, Outbound Webhook, MQTT & Hub
 
-1. Cuộn xuống khung **Cấu hình EventBus & Kênh cảnh báo (Sinks)** trong tab
-   [Sự kiện](#events) (yêu cầu tài khoản **Quản trị / Admin**).
+1. Chuyển sang tab con **Telegram & Webhook & Lõi** trong trang
+   [Sự kiện](#events) (yêu cầu tài khoản **Quản trị / Admin**). Để cấu hình đẩy
+   lên nhiều MQTT Broker (iNut Go Industrial, FUXA SCADA, EMQX...), hãy chuyển
+   sang tab con **Trạm MQTT (Relay)** và xem bài
+   [Trạm trung chuyển MQTT Đa Broker](#help/tram-mqtt-relay).
 2. Trong mục **1. Lõi EventBus & Bộ đệm ảnh**:
    - Tick **Bật EventBus (thu thập sự kiện từ toàn bộ camera)** để khởi chạy
      ngay bộ thu mà không cần khởi động lại phần mềm.
@@ -155,19 +168,33 @@ Admin hoặc kết nối loopback nội bộ). Sự kiện nạp vào lập tứ
   - **ONVIF Đa Hãng**: tự nhận **ONVIF PullPoint**, tự gia hạn và hủy đăng ký
     sạch khi tắt; nếu thiết bị không tương thích `PullMessages`, bạn có thể dùng
     nút **Đăng ký Webhook đẩy về kspcam** về `/api/events/webhook/onvif`.
+- **Bảo vệ chống khóa tài khoản camera (Auth-Lockout Guard)**: khi một camera
+  trả lỗi sai mật khẩu hoặc báo tài khoản đang bị khóa, EventBus V2 lập tức
+  **dừng hẳn bộ thu của riêng camera đó với `0` lần thử lại** (chuyển sang nhãn
+  **Sai mật khẩu (đã dừng)** / `auth_error` và không thử chéo sang ONVIF) nhằm
+  tránh làm camera bị khóa tài khoản `30` phút. Ngay khi bạn cập nhật lại đúng
+  mật khẩu hoặc địa chỉ trong [Kho camera](#cameras), bộ thu tự động hoạt động
+  lại.
 - **An toàn bộ nhớ & bí mật**:
   - Toàn bộ **Bot Token Telegram**, **HMAC Secret**, **Hub Secret** và **MQTT
     Password** đều được **mã hóa AES-256-GCM** khi lưu xuống `config.yaml` và
     không bao giờ hiển thị ngược lại dạng rõ trên giao diện. Khi chỉnh các mục
     khác, chỉ cần **bỏ trống ô mật khẩu/token** để giữ nguyên giá trị đã lưu.
-  - Mọi kênh đẩy (MQTT, Hub, Telegram, Webhook) chạy bất đồng bộ có giới hạn
-    hàng đợi — nếu mất mạng Internet, bộ thu camera vẫn chạy mượt và không tăng
-    RAM.
+  - Mọi kênh đẩy (MQTT Relay, Hub, Telegram, Webhook) chạy bất đồng bộ có giới
+    hạn hàng đợi — nếu mất mạng Internet, bộ thu camera vẫn chạy mượt và không
+    tăng RAM. Nút kiểm thử `/api/events/test-sink` hỗ trợ cả `telegram`,
+    `webhook` và `mqtt`.
   - Telegram tự động bỏ qua cạnh **Kết thúc (`end`)** để tránh gửi 2 tin nhắn
     cho cùng một lần báo động.
 
 ## Sự cố thường gặp
 
+- **Bộ thu camera hiện nhãn Sai mật khẩu (đã dừng) (`auth_error`)** → camera vừa
+  bị đổi mật khẩu hoặc tài khoản đang bị khóa, nên hệ thống chủ động dừng thử
+  lại để bảo vệ tài khoản. Vào [Kho camera](#cameras), mở camera đó và cập nhật
+  lại đúng tên đăng nhập/mật khẩu (chỉ đổi tên hiển thị hoặc nhãn `Tags` sẽ
+  không kích hoạt thử lại). Sau khi lưu mật khẩu mới, bộ thu tự động kết nối lại
+  ngay.
 - **Đã bật EventBus nhưng không thấy sự kiện xuất hiện** → mở mục **Trạng thái
   kết nối Camera** xem bộ thu đã báo **Trực tuyến** chưa; kiểm tra trên camera
   đã bật ít nhất một quy tắc (Phát hiện chuyển động, SMD, Vượt rào hoặc Xâm nhập

@@ -21,6 +21,7 @@
 <link rel="modulepreload" href="js/core/router.js">
 <link rel="modulepreload" href="js/components/roi-stage.js">
 <link rel="modulepreload" href="js/views/events.js">
+<link rel="modulepreload" href="js/views/mqtt-relay.js">
 <script>
   // Apply saved theme before first paint (Dark Cockpit default).
   (function () {
@@ -1682,9 +1683,20 @@
           </div>
 
           <div id="ev-kpis-host" class="section-gap"></div>
+
+          <div class="ev-subtabs section-gap" id="ev-subtabs" role="tablist" aria-label="Phân khu Sự kiện &amp; MQTT" data-testid="ev-subtabs">
+            <button type="button" class="ev-subtab-btn is-active" role="tab" aria-selected="true" data-ev-tab="live" data-testid="ev-tab-live">📡 Sự kiện trực tiếp</button>
+            <button type="button" class="ev-subtab-btn" role="tab" aria-selected="false" data-ev-tab="mqtt" data-testid="ev-tab-mqtt">
+              <span>🛰️ Trạm MQTT (Relay)</span>
+              <span class="ev-subtab-pill" id="ev-tab-mqtt-pill" data-testid="ev-tab-mqtt-pill">0/0</span>
+            </button>
+            <button type="button" class="ev-subtab-btn" role="tab" aria-selected="false" data-ev-tab="sinks" data-testid="ev-tab-sinks">🔔 Telegram &amp; Webhook &amp; Lõi</button>
+          </div>
+
+          <div id="ev-mqtt-panel" class="section-gap" data-testid="ev-mqtt-panel" hidden></div>
           <div id="ev-collectors-host" class="section-gap"></div>
 
-          <div class="card ev-feed-card section-gap" data-testid="ev-feed-section">
+          <div class="card ev-feed-card section-gap" id="ev-feed-section" data-testid="ev-feed-section">
             <div class="sys-panel-head">
               <div>
                 <div class="card-title" style="margin:0;">Luồng Sự kiện Thời gian thực (Live Feed)</div>
@@ -1902,6 +1914,26 @@
           <a class="btn btn-ghost" id="ev-snapshot-download" target="_blank" rel="noopener">Mở ảnh gốc ↗</a>
           <button class="btn btn-secondary" type="button" id="ev-snapshot-close">Đóng</button>
         </div>
+      </div>
+    </dialog>
+
+    <dialog id="mqtt-profile-dialog" class="sheet-dialog mqtt-profile-dialog" data-size="wide" data-mobile-sheet="true" data-testid="mqtt-profile-dialog">
+      <div class="sheet-shell">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 id="mqtt-profile-dialog-title">Cấu hình Broker MQTT</h3>
+          <button class="btn-icon btn-ghost" id="mqtt-profile-dialog-close" type="button" aria-label="Đóng">✕</button>
+        </div>
+        <form id="mqtt-profile-form" class="sheet-form" data-testid="mqtt-profile-form">
+          <div class="sheet-body" id="mqtt-profile-dialog-body"></div>
+          <div class="sheet-footer mqtt-dialog-footer">
+            <button class="btn btn-secondary" type="button" id="mqtt-ed-test-btn" data-testid="mqtt-ed-test-btn">🧪 Test cấu hình này</button>
+            <div class="mqtt-dialog-footer-right">
+              <button class="btn btn-ghost" type="button" id="mqtt-ed-cancel-btn">Hủy</button>
+              <button class="btn btn-primary" type="submit" id="mqtt-ed-save-btn" data-testid="mqtt-ed-save-btn">Lưu Profile</button>
+            </div>
+          </div>
+        </form>
       </div>
     </dialog>
 

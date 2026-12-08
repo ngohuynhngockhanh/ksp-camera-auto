@@ -3,10 +3,10 @@ id: cau-hinh-yaml
 title: "Tệp cấu hình config.yaml"
 section: admin
 order: 10
-keywords: [config, cấu hình, config.yaml, yaml, cổng, port, đăng nhập, mật khẩu, password_hash, bcrypt, khóa, mã hóa, timeout, defaults, admin, events, eventbus, telegram, webhook, mqtt]
+keywords: [config, cấu hình, config.yaml, yaml, cổng, port, đăng nhập, mật khẩu, password_hash, bcrypt, khóa, mã hóa, timeout, defaults, admin, events, eventbus, telegram, webhook, mqtt, mqtt relay, client_id_prefix, spool_dir, tags]
 ui: ""
 covers: []
-related: [dong-lenh, su-kien-canh-bao, dang-nhap, outbound-proxy, loi-thuong-gap]
+related: [dong-lenh, su-kien-canh-bao, tram-mqtt-relay, dang-nhap, outbound-proxy, loi-thuong-gap]
 ---
 ## Mục đích
 
@@ -71,14 +71,21 @@ Các nhóm trường chính:
 | `proxy.enabled` / `proxy.url` | Bật/tắt Outbound Proxy toàn cục (`http://`, `https://`, `socks5://`, `socks5h://`); mật khẩu được mã hóa AES-256-GCM khi lưu. Xem [Outbound Proxy](#help/outbound-proxy). |
 | `proxy.no_proxy` / `proxy.strict` | Danh sách CIDR/tên miền bỏ qua proxy toàn cục và chế độ fail-closed (mặc định `true`). |
 | `events.enabled` / `cooldown_seconds` / `capture_snapshots` | Bật/tắt EventBus V2 thu sự kiện 10 hãng, thời gian chống lặp (giây) và tự chụp ảnh lưu đệm LRU (tối đa `3 MB`). Xem [Sự kiện & Cảnh báo thời gian thực](#help/su-kien-canh-bao). |
-| `events.telegram_*` / `events.webhook_*` / `events.mqtt_*` | Cấu hình gửi cảnh báo Telegram Bot, Outbound HMAC Webhook, MQTT Broker và Hub Push; mọi token/secret/mật khẩu được mã hóa AES-256-GCM (`enc:`) khi lưu từ giao diện [Sự kiện](#events). |
+| `events.telegram_*` / `events.webhook_*` / `events.mqtt_*` | Cấu hình gửi cảnh báo Telegram Bot, Outbound HMAC Webhook, MQTT đơn broker cũ và Hub Push; mọi token/secret/mật khẩu được mã hóa AES-256-GCM (`enc:`) khi lưu từ giao diện [Sự kiện](#events). |
+| `mqtt.enabled` / `mqtt.site` / `mqtt.spool_dir` | Bật/tắt Trạm trung chuyển MQTT Đa Broker, đặt mã khu vực (`site`) và thư mục lưu bộ đệm chống mất tin (`spool_dir`, mặc định `/var/lib/kspcam/mqtt-spool`). Xem [Trạm trung chuyển MQTT Đa Broker](#help/tram-mqtt-relay). |
+| `mqtt.profiles[]` | Danh sách các profile MQTT Broker độc lập (`broker_url`, `auth_mode`, `client_id_prefix`, `username`/`password`, `station_name`/`api_secret`, `topic_template`, `payload_preset`, `emit_scalar_state`, `snapshot_policy`, `routes[]`, `spool_enabled`, `commands`). Khi có ít nhất 1 profile bật, hệ thống tự thay thế cấu hình `events.mqtt_*` cũ mà không gửi trùng. |
+| `tags` (trong `cameras.yaml`) | Danh sách nhãn khu vực/vai trò tùy chọn cho từng camera (ví dụ `["cong_chinh", "ai_critical"]`) dùng để lọc định tuyến trong `mqtt.profiles[].routes`. |
 
 ## Lưu ý
 
-> **Lưu ý:** mật khẩu camera trong `cameras.yaml` được **mã hóa AES-256-GCM**
-> bằng khóa lưu ở `~/.kspcam.key` (tự sinh lần đầu, quyền 0600). Nếu **mất khóa
-> này, toàn bộ mật khẩu đã lưu sẽ không đọc lại được**. Bản deploy ghim khóa tại
-> `/opt/ksp-cam/.kspcam.key` — hãy sao lưu khóa cùng với `cameras.yaml`.
+> **Lưu ý:** mật khẩu camera trong `cameras.yaml` cùng các bí mật cấu hình trong
+> `config.yaml` (gồm Telegram Bot Token, Webhook HMAC Secret, Hub Secret,
+> Outbound Proxy và 4 trường nhạy cảm của MQTT Relay: `password`,
+> `client_id_prefix`, `api_secret`, `commands.hmac_secret`) đều được **mã hóa
+> AES-256-GCM** bằng khóa lưu ở `~/.kspcam.key` (tự sinh lần đầu, quyền 0600).
+> Nếu **mất khóa này, toàn bộ bí mật đã lưu sẽ không đọc lại được**. Bản cài đặt
+> chuẩn ghim khóa tại `/opt/ksp-cam/.kspcam.key` — hãy sao lưu khóa cùng với
+> `config.yaml` và `cameras.yaml`.
 
 - Có thể ghi đè khóa mã hóa bằng biến môi trường: `KSPCAM_KEY` (chuỗi base64
   32 byte, hoặc chuỗi bất kỳ sẽ được băm thành 32 byte) hoặc `KSPCAM_KEY_FILE`

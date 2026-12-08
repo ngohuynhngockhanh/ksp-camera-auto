@@ -299,6 +299,13 @@ const DEFAULTS = {
   },
   '/api/events/list': { events: [], status: { enabled: true, running: true, total_events: 0, mqtt_connected: true, mqtt_broker: '127.0.0.1:12369', mqtt_published: 0 } },
   '/api/events/poll': { ok: true, emitted: 3, status: { enabled: true, running: true, mqtt_connected: true } },
+  '/api/mqtt/profiles': { enabled: false, site: '', spool_dir: '/var/lib/kspcam/mqtt-spool', profiles: [] },
+  '/api/mqtt/config': { ok: true, enabled: false, site: '', spool_dir: '/var/lib/kspcam/mqtt-spool' },
+  '/api/mqtt/test': { ok: true, connect_ms: 18, publish_ms: 6, resolved_client_id_masked: 'kspcam-box01-demo', resolved_topic: 'inut/cam/demo/test', payload_bytes: 120, payload_preview: '{"ok":true}' },
+  '/api/mqtt/preview': { matched: true, topic: 'inut/cam/demo/human', payload: '{"type":"human","value":1}', payload_bytes: 26 },
+  '/api/mqtt/recent': { messages: [] },
+  '/api/mqtt/profiles/reconnect': { ok: true },
+  '/api/mqtt/profiles/flush-spool': { ok: true },
   '/api/ai/capabilities': {
     id: 'cam-1',
     channels: [{

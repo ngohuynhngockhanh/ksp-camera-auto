@@ -220,6 +220,7 @@ const CHAT_CHIPS = [
   'đổi mật khẩu hàng loạt',
   'quét mạng tìm camera',
   'cảnh báo telegram sự kiện',
+  'cấu hình trạm mqtt relay',
   'vẽ vùng cấm vượt rào seetong',
   'chỉnh độ phân giải',
   'cấu hình wifi',
