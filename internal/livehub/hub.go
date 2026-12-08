@@ -10,7 +10,10 @@ import (
 	"time"
 )
 
-const lowRAMThresholdMB int64 = 1350
+const (
+	microRAMThresholdMB int64 = 512
+	lowRAMThresholdMB   int64 = 1350
+)
 
 // DetectRAMMB reads MemTotal from /proc/meminfo in megabytes, returning 2048
 // as a safe fallback on non-Linux or restricted environments.
@@ -37,10 +40,13 @@ func parseMemInfoMB(data []byte) int64 {
 }
 
 func defaultMaxStreamsForRAM(ramMB int64) int {
-	if ramMB <= lowRAMThresholdMB {
+	if ramMB <= microRAMThresholdMB {
 		return 4
 	}
-	return 8
+	if ramMB <= lowRAMThresholdMB {
+		return 8
+	}
+	return 12
 }
 
 func normalizeConfig(cfg Config) Config {
@@ -48,13 +54,13 @@ func normalizeConfig(cfg Config) Config {
 		cfg.MaxStreams = defaultMaxStreamsForRAM(DetectRAMMB())
 	}
 	if cfg.MaxTotalViewers <= 0 {
-		cfg.MaxTotalViewers = 16
+		cfg.MaxTotalViewers = 24
 	}
 	if cfg.MaxViewersPerStream <= 0 {
 		cfg.MaxViewersPerStream = 8
 	}
 	if cfg.ViewerQueueSize <= 0 {
-		cfg.ViewerQueueSize = 64
+		cfg.ViewerQueueSize = 192
 	}
 	if cfg.MaxGOPBytes <= 0 {
 		cfg.MaxGOPBytes = 512 << 10

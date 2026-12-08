@@ -340,14 +340,17 @@ func TestRAMAwareCapsAndLimits(t *testing.T) {
 	if got := parseMemInfoMB([]byte("MemTotal:        1024000 kB\n")); got != 1000 {
 		t.Fatalf("parseMemInfoMB(1GB) = %d, want 1000", got)
 	}
-	if got := defaultMaxStreamsForRAM(1024); got != 4 {
-		t.Fatalf("1GB box max streams = %d, want 4", got)
+	if got := defaultMaxStreamsForRAM(512); got != 4 {
+		t.Fatalf("512MB box max streams = %d, want 4", got)
 	}
-	if got := defaultMaxStreamsForRAM(1350); got != 4 {
-		t.Fatalf("1350MB box max streams = %d, want 4", got)
+	if got := defaultMaxStreamsForRAM(1024); got != 8 {
+		t.Fatalf("1GB box max streams = %d, want 8", got)
 	}
-	if got := defaultMaxStreamsForRAM(2048); got != 8 {
-		t.Fatalf("2GB box max streams = %d, want 8", got)
+	if got := defaultMaxStreamsForRAM(1350); got != 8 {
+		t.Fatalf("1350MB box max streams = %d, want 8", got)
+	}
+	if got := defaultMaxStreamsForRAM(2048); got != 12 {
+		t.Fatalf("2GB box max streams = %d, want 12", got)
 	}
 
 	hub := New(func(ctx context.Context, key StreamKey) (StreamSource, error) {

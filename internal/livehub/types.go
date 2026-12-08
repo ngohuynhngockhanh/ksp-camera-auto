@@ -69,13 +69,13 @@ type SourceFactory func(ctx context.Context, key StreamKey) (StreamSource, error
 // Config tunes Hub resource caps and timers. Zero fields receive RAM-aware defaults.
 type Config struct {
 	// MaxStreams caps concurrent upstream camera connections.
-	// Defaults to 4 when system RAM <= 1350 MB, else 8.
+	// Defaults to 4 when system RAM <= 512 MB, 8 when <= 1350 MB, else 12.
 	MaxStreams int
-	// MaxTotalViewers caps total active viewer subscriptions across all streams. Defaults to 16.
+	// MaxTotalViewers caps total active viewer subscriptions across all streams. Defaults to 24.
 	MaxTotalViewers int
 	// MaxViewersPerStream caps viewers sharing one upstream stream. Defaults to 8.
 	MaxViewersPerStream int
-	// ViewerQueueSize is the bounded per-viewer channel buffer. Defaults to 64.
+	// ViewerQueueSize is the bounded per-viewer channel buffer. Defaults to 192.
 	ViewerQueueSize int
 	// MaxGOPBytes bounds cached GOP frames per stream for instant join. Defaults to 512 KiB.
 	MaxGOPBytes int
