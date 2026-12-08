@@ -30,6 +30,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/eventbus"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mcp"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mqttrelay"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/proxy"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/redbida"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/scheduler"
@@ -57,6 +58,9 @@ type Server struct {
 	redbida                   *redbida.Service
 	traffic                   *traffic.Manager
 	events                    *eventbus.Bus
+	mqttRelay                 *mqttrelay.Manager
+	startedAt                 time.Time
+	version                   string
 	telegramTestAPIBase       string
 	uploadsDir                string
 	uploadsStop               chan struct{}
@@ -83,6 +87,8 @@ func New(cfg config.Config, inv *config.Inventory) (*Server, error) {
 		limiter:    newLoginLimiter(cfg.Server.LoginMaxAttempts, time.Duration(cfg.Server.LoginLockoutMinutes)*time.Minute),
 		snaps:      newSnapCache(),
 		dlKey:      make([]byte, 32),
+		startedAt:  time.Now(),
+		version:    resolveServerBuildVersion(""),
 		proxyState: newServerProxyState(cfg.Proxy.ToProxyConfig(), cfg.ConfigPath),
 	}
 	if cfg.ConfigPath != "" {
@@ -128,9 +134,23 @@ func New(cfg config.Config, inv *config.Inventory) (*Server, error) {
 	if s.redbida != nil || s.shinobi != nil {
 		s.events.AddHook(s.handleInternalBridgeEventHook)
 	}
+	// Multi-broker MQTT Relay Manager inherits normalized BoxID dynamically via
+	// SetConfig(..., s.events.GetConfig()) so runtime events.box_id edits propagate.
+	s.mqttRelay = mqttrelay.New(mqttrelay.Options{
+		Version:           s.version,
+		DeviceLookup:      s.inv.Get,
+		DeviceList:        s.inv.List,
+		TelemetryProvider: s.mqttTelemetrySnapshot,
+		CommandHandler:    s.handleMQTTCommand,
+		ProxyDialer:       s.mqttProxyDialer,
+	})
+	s.mqttRelay.SetConfig(cfg.MQTT, s.events.GetConfig())
+	s.mqttRelay.Start()
+	s.events.SetMQTTRelay(s.mqttRelay)
 	s.events.Start(context.Background())
 	s.mcp.SetEventBus(s.events)
 	s.mcp.SetEventProvisioner(s.provisionCameraWebhookMCP)
+	s.mcp.SetMQTTRelay(s.newMCPMQTTRelayAdapter())
 	antiACfgPath := cfg.ConfigPath
 	if antiACfgPath == "" {
 		antiACfgPath = "config.yaml"
@@ -184,6 +204,9 @@ func (s *Server) Close() {
 	}
 	if s.events != nil {
 		s.events.Close()
+	}
+	if s.mqttRelay != nil {
+		s.mqttRelay.Close()
 	}
 	if s.uploadsStop != nil {
 		close(s.uploadsStop)
@@ -316,6 +339,13 @@ func (s *Server) routes() {
 	s.mux.Handle("/api/events/poll", api(s.handleEventsPollNow))
 	s.mux.Handle("/api/events/provision", api(s.handleEventsProvision))
 	s.mux.Handle("/api/events/test-sink", api(s.handleEventsTestSink))
+	s.mux.Handle("/api/mqtt/profiles", api(s.handleMQTTProfiles))
+	s.mux.Handle("/api/mqtt/config", api(s.handleMQTTConfig))
+	s.mux.Handle("/api/mqtt/test", api(s.handleMQTTTest))
+	s.mux.Handle("/api/mqtt/preview", api(s.handleMQTTPreview))
+	s.mux.Handle("/api/mqtt/recent", api(s.handleMQTTRecent))
+	s.mux.Handle("/api/mqtt/profiles/reconnect", api(s.handleMQTTProfileReconnect))
+	s.mux.Handle("/api/mqtt/profiles/flush-spool", api(s.handleMQTTProfileFlushSpool))
 	s.mux.Handle("/api/events/ingest", limitBody(maxEventsIngestBodyBytes, http.HandlerFunc(s.handleEventsIngest)))
 	s.mux.Handle("/api/events/webhook/raysharp", limitBody(8<<20, http.HandlerFunc(s.handleRaysharpWebhook)))
 	s.mux.Handle("/api/events/webhook/hikvision", limitBody(8<<20, http.HandlerFunc(s.handleHikvisionWebhook)))
@@ -390,6 +420,8 @@ func viewerAllowed(path, method string) bool {
 	case "/api/redbida/catalog", "/api/redbida/time-status":
 		return method == http.MethodGet
 	case "/api/events/status", "/api/events/list", "/api/events/stream", "/api/events/snapshot":
+		return method == http.MethodGet
+	case "/api/mqtt/profiles":
 		return method == http.MethodGet
 	case "/api/record-schedule", "/api/audio", "/api/osd-config", "/api/privacy-mask", "/api/motion",
 		"/api/exceptions", "/api/ezviz-cloud", "/api/cloud-p2p", "/api/network-advanced", "/api/security", "/api/capabilities",

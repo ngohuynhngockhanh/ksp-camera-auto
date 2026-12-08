@@ -199,6 +199,12 @@ func TestServer_ToolsList(t *testing.T) {
 		"kspcam_events_status",
 		"kspcam_events_config",
 		"kspcam_events_provision",
+		"kspcam_mqtt_status",
+		"kspcam_mqtt_profiles",
+		"kspcam_mqtt_test",
+		"kspcam_mqtt_preview",
+		"kspcam_mqtt_recent",
+		"kspcam_mqtt_publish",
 	}
 
 	if len(toolsList.Tools) != len(expectedTools) {

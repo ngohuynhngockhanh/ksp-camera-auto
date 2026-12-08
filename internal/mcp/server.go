@@ -40,6 +40,7 @@ type Server struct {
 	registry         *Registry
 	events           *eventbus.Bus
 	eventProvisioner EventProvisionFunc
+	mqttRelay        MQTTRelayService
 	mu               sync.RWMutex
 	sessions         map[string]*Session
 }
@@ -86,6 +87,7 @@ func NewServer(cfg *config.Config, inv *config.Inventory, shinobiClient *shinobi
 		sessions: make(map[string]*Session),
 	}
 	registerAIAndEventTools(registry, cfg, inv, srv)
+	registerMQTTTools(registry, srv)
 	return srv
 }
 
@@ -116,6 +118,21 @@ func (s *Server) EventProvisioner() EventProvisionFunc {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.eventProvisioner
+}
+
+// SetMQTTRelay binds the multi-broker MQTT Relay service backend used by the
+// 6 kspcam_mqtt_* MCP tools.
+func (s *Server) SetMQTTRelay(r MQTTRelayService) {
+	s.mu.Lock()
+	s.mqttRelay = r
+	s.mu.Unlock()
+}
+
+// MQTTRelay returns the bound MQTT Relay service backend (if any).
+func (s *Server) MQTTRelay() MQTTRelayService {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.mqttRelay
 }
 
 // Registry returns the underlying Tool Registry.

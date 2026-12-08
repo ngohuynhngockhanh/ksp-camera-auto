@@ -375,7 +375,6 @@ func (s *Server) handleRaysharpRaw(w http.ResponseWriter, r *http.Request) {
 func (s *Server) saveEventsConfigToDisk(evCfg config.EventsConfig) error {
 	ps := s.ensureProxyState()
 	ps.saveMu.Lock()
-	defer ps.saveMu.Unlock()
 
 	ps.mu.RLock()
 	cfgPath := ps.cfgPath
@@ -383,12 +382,25 @@ func (s *Server) saveEventsConfigToDisk(evCfg config.EventsConfig) error {
 	if cfgPath == "" {
 		cfgPath = s.cfg.ConfigPath
 	}
-	if cfgPath == "" {
-		return nil
+	var saveErr error
+	if cfgPath != "" {
+		fallbackCfg := s.cfg
+		fallbackCfg.Events = evCfg
+		saveErr = config.SaveEventsConfig(cfgPath, evCfg, fallbackCfg)
 	}
-	fallbackCfg := s.cfg
-	fallbackCfg.Events = evCfg
-	return config.SaveEventsConfig(cfgPath, evCfg, fallbackCfg)
+	ps.saveMu.Unlock()
+	if saveErr != nil {
+		return saveErr
+	}
+	// Keep MQTT Relay Manager synchronized with updated legacy events.mqtt_*
+	// settings and events.box_id changes from both HTTP and MCP config writes.
+	if s.mqttRelay != nil {
+		s.mqttRelay.SetConfig(s.mqttRelay.Config(), evCfg)
+		if s.events != nil && s.mqttRelay.HasActiveProfiles() {
+			s.events.SetMQTTRelay(s.mqttRelay)
+		}
+	}
+	return nil
 }
 
 // fetchEventSnapshot reuses s.snaps (4s TTL + per-key single-flight JPEG cache)
@@ -410,12 +422,12 @@ func (s *Server) fetchEventSnapshot(ctx context.Context, deviceID string, channe
 	return s.snaps.get(key, func() ([]byte, error) {
 		src, ch := s.liveSource(d, ch0)
 		snapCtx := s.proxyContextForDevice(ctx, src)
-		cam, err := camera.Open(snapCtx, src, 3*time.Second)
+		cam, err := openCamera(snapCtx, src, 3*time.Second)
 		if err != nil && d.NVRID != "" && d.NVRID != d.ID && src.ID == d.ID {
 			if nvr, ok := s.inv.Get(d.NVRID); ok {
 				src, ch = nvr, d.NVRChannel-1
 				snapCtx = s.proxyContextForDevice(ctx, src)
-				cam, err = camera.Open(snapCtx, src, 3*time.Second)
+				cam, err = openCamera(snapCtx, src, 3*time.Second)
 			}
 		}
 		if err != nil {
@@ -1495,22 +1507,23 @@ func decryptRuntimeSecret(raw string) string {
 
 // handleEventsTestSink handles POST /api/events/test-sink (Admin only).
 // Sends one synthetic test event synchronously through the chosen configured
-// sink ("telegram" or "webhook") and returns {"ok": bool, "error": string}.
+// sink ("telegram", "webhook", or "mqtt") and returns {"ok": bool, "error": string}.
 func (s *Server) handleEventsTestSink(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	var req struct {
-		Sink string `json:"sink"`
+		Sink      string `json:"sink"`
+		ProfileID string `json:"profile_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
 	sink := strings.ToLower(strings.TrimSpace(req.Sink))
-	if sink != "telegram" && sink != "webhook" {
-		writeErr(w, http.StatusBadRequest, "sink must be 'telegram' or 'webhook'")
+	if sink != "telegram" && sink != "webhook" && sink != "mqtt" {
+		writeErr(w, http.StatusBadRequest, "sink must be 'telegram', 'webhook', or 'mqtt'")
 		return
 	}
 
@@ -1563,6 +1576,43 @@ func (s *Server) handleEventsTestSink(w http.ResponseWriter, r *http.Request) {
 			"error":   "",
 			"message": "Đã gửi sự kiện kiểm thử tới Outbound Webhook thành công",
 		})
+
+	case "mqtt":
+		w.Header().Set("Cache-Control", "no-store")
+		if s.mqttRelay == nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":    false,
+				"error": "MQTT Relay chưa sẵn sàng",
+			})
+			return
+		}
+		targetProfile, err := s.resolveMQTTTestSinkProfile(req.ProfileID, cfg)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":    false,
+				"error": err.Error(),
+			})
+			return
+		}
+		res := s.mqttRelay.TestProfile(ctx, targetProfile)
+		res.Error = sanitizeMQTTSecretErr(res.Error, targetProfile)
+		res.PayloadPreview = sanitizeMQTTSecretErr(res.PayloadPreview, targetProfile)
+		resp := map[string]any{
+			"ok":                        res.OK,
+			"error":                     res.Error,
+			"profile_id":                targetProfile.ID,
+			"connect_ms":                res.ConnectMS,
+			"publish_ms":                res.PublishMS,
+			"resolved_client_id_masked": res.ResolvedClientIDMasked,
+			"resolved_topic":            res.ResolvedTopic,
+			"scalar_topic":              res.ScalarTopic,
+			"payload_preview":           res.PayloadPreview,
+			"payload_bytes":             res.PayloadBytes,
+		}
+		if res.OK {
+			resp["message"] = fmt.Sprintf("Đã gửi sự kiện kiểm thử tới MQTT (%s) thành công", targetProfile.ID)
+		}
+		writeJSON(w, http.StatusOK, resp)
 	}
 }
 

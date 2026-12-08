@@ -139,9 +139,14 @@ type deviceView struct {
 	IsNVR               bool          `json:"isNvr,omitempty"`
 	NVRWatchdog         bool          `json:"nvrWatchdog,omitempty"`
 	NVRSyncTimeFromHost bool          `json:"nvrSyncTimeFromHost,omitempty"`
+	Tags                []string      `json:"tags,omitempty"`
 }
 
 func toView(d config.Device) deviceView {
+	var tags []string
+	if len(d.Tags) > 0 {
+		tags = append([]string(nil), d.Tags...)
+	}
 	return deviceView{
 		ID:                  d.ID,
 		Name:                d.Name,
@@ -163,6 +168,7 @@ func toView(d config.Device) deviceView {
 		IsNVR:               d.IsNVR,
 		NVRWatchdog:         d.NVRWatchdog,
 		NVRSyncTimeFromHost: d.NVRSyncTimeFromHost,
+		Tags:                tags,
 	}
 }
 
@@ -222,6 +228,7 @@ type cameraUpsertReq struct {
 	Password string        `json:"password"`
 	Proxy    *string       `json:"proxy,omitempty"`
 	IsNVR    *bool         `json:"isNvr,omitempty"`
+	Tags     *[]string     `json:"tags,omitempty"`
 }
 
 func (s *Server) handleCamerasUpsert(w http.ResponseWriter, r *http.Request) {
@@ -304,10 +311,16 @@ func (s *Server) handleCamerasUpsert(w http.ResponseWriter, r *http.Request) {
 		d.Model = ex.Model
 		d.RTSPPort = ex.RTSPPort
 		d.Proxy = ex.Proxy
+		if len(ex.Tags) > 0 {
+			d.Tags = append([]string(nil), ex.Tags...)
+		}
 	} else if existingOK {
 		existingByID = existing
 		d.RTSPPort = existing.RTSPPort
 		d.Proxy = existing.Proxy
+		if len(existing.Tags) > 0 {
+			d.Tags = append([]string(nil), existing.Tags...)
+		}
 	}
 	if req.RTSPPort != nil {
 		if *req.RTSPPort < 0 || *req.RTSPPort > 65535 {
@@ -332,12 +345,31 @@ func (s *Server) handleCamerasUpsert(w http.ResponseWriter, r *http.Request) {
 	if req.IsNVR != nil {
 		d.IsNVR = *req.IsNVR
 	}
+	if req.Tags != nil {
+		seen := make(map[string]struct{}, len(*req.Tags))
+		clean := make([]string, 0, len(*req.Tags))
+		for _, rawTag := range *req.Tags {
+			tag := strings.TrimSpace(rawTag)
+			if tag == "" {
+				continue
+			}
+			if _, dup := seen[tag]; dup {
+				continue
+			}
+			seen[tag] = struct{}{}
+			clean = append(clean, tag)
+		}
+		d.Tags = clean
+	}
 	if err := s.inv.Upsert(d); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if s.events != nil {
 		s.events.SyncInventory()
+	}
+	if s.mqttRelay != nil {
+		s.mqttRelay.PublishInventoryNow()
 	}
 	// Upsert derives the ID (host:port) for new entries; mirror that so we
 	// echo back the saved device rather than an empty lookup.
@@ -399,8 +431,13 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 			added = append(added, toView(saved))
 		}
 	}
-	if len(added) > 0 && s.events != nil {
-		s.events.SyncInventory()
+	if len(added) > 0 {
+		if s.events != nil {
+			s.events.SyncInventory()
+		}
+		if s.mqttRelay != nil {
+			s.mqttRelay.PublishInventoryNow()
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"added": added, "skipped": res.Skipped})
 }
@@ -673,6 +710,9 @@ func (s *Server) handleCamerasDelete(w http.ResponseWriter, r *http.Request) {
 	if s.events != nil {
 		s.events.SyncInventory()
 	}
+	if s.mqttRelay != nil {
+		s.mqttRelay.PublishInventoryNow()
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -696,8 +736,13 @@ func (s *Server) handleCamerasDeleteBulk(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if deleted > 0 && s.events != nil {
-		s.events.SyncInventory()
+	if deleted > 0 {
+		if s.events != nil {
+			s.events.SyncInventory()
+		}
+		if s.mqttRelay != nil {
+			s.mqttRelay.PublishInventoryNow()
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "deleted": deleted, "skipped": skipped,

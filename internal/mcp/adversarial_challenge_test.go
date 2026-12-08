@@ -153,7 +153,7 @@ func TestAdversarialChallenge_RedbidaJSONRPC_AllTools(t *testing.T) {
 		}
 	})
 
-	t.Run("2. tools/list contains all 6 redbida tools and total 93 tools", func(t *testing.T) {
+	t.Run("2. tools/list contains all 6 redbida tools, 6 mqtt tools, and total 99 tools", func(t *testing.T) {
 		req := JSONRPCRequest{
 			JSONRPC: "2.0",
 			ID:      2,
@@ -167,25 +167,31 @@ func TestAdversarialChallenge_RedbidaJSONRPC_AllTools(t *testing.T) {
 		if !ok {
 			t.Fatalf("invalid result type: %T", resp.Result)
 		}
-		if len(listRes.Tools) != 93 {
-			t.Errorf("expected 93 tools, got %d", len(listRes.Tools))
+		if len(listRes.Tools) != 99 {
+			t.Errorf("expected 99 tools, got %d", len(listRes.Tools))
 		}
 
-		expectedRedbida := []string{
+		expectedTools := []string{
 			"redbida_list_catalog",
 			"redbida_get_keys",
 			"redbida_set_keys",
 			"redbida_apply_onboarding_preset",
 			"redbida_trigger_go2rtc",
 			"redbida_get_time_status",
+			"kspcam_mqtt_status",
+			"kspcam_mqtt_profiles",
+			"kspcam_mqtt_test",
+			"kspcam_mqtt_preview",
+			"kspcam_mqtt_recent",
+			"kspcam_mqtt_publish",
 		}
 		toolMap := make(map[string]bool)
 		for _, tool := range listRes.Tools {
 			toolMap[tool.Name] = true
 		}
-		for _, name := range expectedRedbida {
+		for _, name := range expectedTools {
 			if !toolMap[name] {
-				t.Errorf("missing redbida tool: %s", name)
+				t.Errorf("missing expected tool: %s", name)
 			}
 		}
 	})
