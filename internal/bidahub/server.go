@@ -38,6 +38,9 @@ type Config struct {
 	MQTTTopic                 string
 	AnalyticsCoalesceWindow   time.Duration
 	AnalyticsCoalesceMaxBatch int
+	ARBaseURL                 string
+	ARAdminToken              string
+	ARAdminTokenFile          string
 }
 
 // Server is the Central Fleet Management Hub HTTP server for inut-bida-hub (:2090).
@@ -138,6 +141,25 @@ func NewServer(cfg Config) (*Server, error) {
 				cfg.MailAPIKey = v
 				break
 			}
+		}
+	}
+	if strings.TrimSpace(cfg.ARBaseURL) == "" {
+		if v := strings.TrimSpace(os.Getenv("INUT_AR_BASE_URL")); v != "" {
+			cfg.ARBaseURL = v
+		} else {
+			cfg.ARBaseURL = DefaultARBaseURL
+		}
+	}
+	if strings.TrimSpace(cfg.ARAdminToken) == "" {
+		if v := strings.TrimSpace(os.Getenv("INUT_AR_ADMIN_TOKEN")); v != "" {
+			cfg.ARAdminToken = v
+		}
+	}
+	if strings.TrimSpace(cfg.ARAdminTokenFile) == "" {
+		if v := strings.TrimSpace(os.Getenv("INUT_AR_ADMIN_TOKEN_FILE")); v != "" {
+			cfg.ARAdminTokenFile = v
+		} else {
+			cfg.ARAdminTokenFile = DefaultARAdminTokenFile
 		}
 	}
 	if cfg.DialTimeout <= 0 {
@@ -336,6 +358,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Streaming Reverse Proxy: /fleet/proxy/{box_id}/{service}/*
 	if strings.HasPrefix(path, "/fleet/proxy/") {
 		s.handleBoxProxy(w, r, principal)
+		return
+	}
+
+	// 1-Click AR Admin SSO issuer
+	if path == "/fleet/api/ar-admin/sso" || path == "/api/ar-admin/sso" {
+		s.handleARAdminSSO(w, r, principal)
 		return
 	}
 

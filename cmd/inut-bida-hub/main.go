@@ -35,6 +35,8 @@ func main() {
 		mqttUser      = flag.String("mqtt-user", "", "MQTT username")
 		mqttPass      = flag.String("mqtt-pass", "", "MQTT password")
 		mqttTopic     = flag.String("mqtt-topic", "kspcam/events/#", "MQTT subscription topic filter")
+		arBaseURL     = flag.String("ar-base-url", "", "AR Admin base URL (overrides INUT_AR_BASE_URL, default https://ar.a.inut.io.vn)")
+		arTokenFile   = flag.String("ar-admin-token-file", "", "Path to AR Admin token file (overrides INUT_AR_ADMIN_TOKEN_FILE, default /opt/inut-ar-billiard/admin.token)")
 		showVersion   = flag.Bool("version", false, "Print version and exit")
 	)
 	flag.Parse()
@@ -62,9 +64,11 @@ func main() {
 		APIKey:        *apiKey,
 		MQTTBroker:    *mqttBroker,
 		MQTTUser:      *mqttUser,
-		MQTTPass:      *mqttPass,
-		MQTTTopic:     *mqttTopic,
-		PollInterval:  30 * time.Second,
+		MQTTPass:         *mqttPass,
+		MQTTTopic:        *mqttTopic,
+		ARBaseURL:        *arBaseURL,
+		ARAdminTokenFile: *arTokenFile,
+		PollInterval:     30 * time.Second,
 		DialTimeout:   1500 * time.Millisecond,
 	}
 

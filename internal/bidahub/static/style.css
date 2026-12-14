@@ -454,6 +454,30 @@ code {
   border-color: var(--cyan-border);
 }
 
+[data-admin-only="1"][hidden] {
+  display: none !important;
+}
+
+.nav-tab-ar-sso {
+  text-decoration: none;
+  margin-left: auto;
+  color: var(--amber);
+}
+
+.nav-tab-ar-sso:hover {
+  color: var(--amber);
+  background: var(--amber-bg);
+  border-bottom-color: var(--amber);
+}
+
+.nav-badge-ar {
+  background: var(--amber-bg);
+  color: var(--amber);
+  border-color: var(--amber-border);
+  font-size: 10px;
+  letter-spacing: 0.03em;
+}
+
 /* ============================================================================
    Buttons, Inputs & Controls
    ============================================================================ */

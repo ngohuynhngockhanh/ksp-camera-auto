@@ -80,6 +80,8 @@
 
   var state = {
     activeView: 'fleet',
+    authRole: '',
+    authUsername: '',
     drawerBoxId: null,
     fleetFilter: 'all',
     fleetSearch: '',
@@ -4120,6 +4122,8 @@
         if (fs) fs.value = target;
         switchView('fleet', true);
         renderFleetMatrix({ force: true });
+      } else if (t === 'ext_sso') {
+        if (target) window.open(target, '_blank', 'noopener');
       } else {
         switchView(target, true);
       }
@@ -4136,6 +4140,13 @@
         { type: 'view', icon: 'qr', target: 'handover', title: 'Gói Bàn Giao Zalo & Mã QR Chủ Quán', sub: '#handover' },
         { type: 'view', icon: 'chart', target: 'analytics', title: 'Thống Kê & Analytics (QR · CheckVAR · AI)', sub: '#analytics' }
       ];
+
+      if (state.authRole !== 'viewer') {
+        items.push(
+          { type: 'ext_sso', icon: 'external', target: '/fleet/api/ar-admin/sso?tab=proshop', title: 'Mở Quản Trị Hành Vi Pro-Shop & Đơn Hàng (1-Click AR SSO)', sub: 'AR Admin SSO · tab=proshop' },
+          { type: 'ext_sso', icon: 'trophy', target: '/fleet/api/ar-admin/sso?tab=fleet', title: 'Mở Quản Trị BXH & Chứng Chỉ AR (1-Click AR SSO)', sub: 'AR Admin SSO · tab=fleet' }
+        );
+      }
 
       (state.clubs || []).forEach(function (c) {
         var cname = c.name || c.club_name || c.id || '';
@@ -5552,6 +5563,36 @@
     window.addEventListener('hashchange', handleHashRoute);
   }
 
+  function applyAdminOnlyVisibility() {
+    var isViewer = state.authRole === 'viewer';
+    document.querySelectorAll('[data-admin-only="1"]').forEach(function (el) {
+      el.hidden = isViewer;
+    });
+  }
+
+  function loadAuthMe() {
+    if (state.authRole) {
+      applyAdminOnlyVisibility();
+      return Promise.resolve(state.authRole);
+    }
+    return fetch('/api/auth/me', {
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' }
+    }).then(function (res) {
+      if (!res.ok) return null;
+      return res.json();
+    }).then(function (data) {
+      if (data && data.role) {
+        state.authRole = String(data.role).toLowerCase();
+        if (data.username) state.authUsername = String(data.username);
+        applyAdminOnlyVisibility();
+      }
+      return state.authRole;
+    }).catch(function () {
+      return '';
+    });
+  }
+
   /* Initialize Application */
   document.addEventListener('DOMContentLoaded', function () {
     initTheme();
@@ -5561,6 +5602,7 @@
     initStickyCockpitBar();
     initAnalyticsTooltip();
     bindEvents();
+    loadAuthMe();
     loadFleetSummary().then(function () {
       handleHashRoute();
     });
