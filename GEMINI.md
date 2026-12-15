@@ -1055,3 +1055,14 @@ func (m *MockISAPIServer) Close() {
 │   make build-all        # Đảm bảo compile tĩnh thành công amd64/armv7/arm64│
 └────────────────────────────────────────────────────────────────────────────┘
 ```
+
+---
+
+## 8. Bida Hub (`:2090`) — Zero-Shell Gemini Compact MCP & 1-Click AR SSO
+
+- **Tài liệu đầy đủ:** [docs/BIDAHUB-MCP.md](docs/BIDAHUB-MCP.md) (cập nhật 2026-12-15).
+- **Zero-Shell MCP Server (`internal/bidahub/mcp_{keys,server,tools}.go`):**
+  - Endpoints: `/mcp/<MCP_TOKEN>`, `/mcp-compact/<MCP_TOKEN>`, `/sse/<MCP_TOKEN>` + `/messages/<MCP_TOKEN>`, `/.well-known/*` JSON 404 Guard.
+  - Compact Mode mặc định xuất 2 tool (`bidahub_snapshot`, `bidahub_operate` với `ToolAnnotations` không `omitempty`), Full Mode (`?mode=full`) xuất 12 tool; `read_only` key bị ẩn/chặn `bidahub_operate`.
+  - Bảng `mcp_keys` SQLite (`202612150001`) lưu `SHA-256` hash + `token_hint`; tách biệt hoàn toàn khỏi `INUT_BIDA_API_KEY` và session web; quản trị qua `#btnMcpKeys` (`MCP AI`) / `/fleet/api/mcp/keys*`.
+- **1-Click AR Admin SSO (`internal/bidahub/ar_sso.go`):** `GET /fleet/api/ar-admin/sso?tab=proshop|fleet` cấp vé `sso1.` `60s` sang `https://ar.a.inut.io.vn/admin/sso`.

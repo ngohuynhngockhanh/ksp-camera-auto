@@ -1300,3 +1300,13 @@ Khi người dùng yêu cầu **"nâng cấp full go cho `<node_id>`"** (ví d�
        - Ứng dụng `com.loc4atnt.cameralive` chạy trong Capacitor WebView với **`Origin: http://localhost`** và gọi cross-origin `fetch("http://<ip>:2023/api/v1/<id>?id=<device_id>&model=<model>&manufacturer=...")`.
        - Server `:2023` (`redbida-go`) **BẮT BUỘC phải trả về `Access-Control-Allow-Origin: *`** trên mọi phản hồi HTTP (bao gồm `OPTIONS`). Nếu thiếu `Access-Control-Allow-Origin: *`, WebView chặn `fetch()` do lỗi CORS khiến hàm `TC()` trả về `null` $\to$ `source.type` rơi về `"url"` thay vì `"dict"` $\to$ app hiểu nhầm là không có license và văng thông báo `landing.invalidLicense`!
        - Trong hàm `E3(deviceInfo, valid_license)` của `Cameralive`: chuỗi `valid_license` được tách theo `\n` (`split('\n').map(s => s.trim()).filter(Boolean)`). **Nếu `valid_license` rỗng (`""`), `lines.length === 0` trả về `true` — nghĩa là màn hình nào cũng dùng được bảng điểm**. Nếu `valid_license` khác rỗng, dòng cấu hình phải khớp `id` và `model` của màn hình (`resolveScoreboardValidLicense` trong `redbida-go` tự động chuẩn hóa cả hai trường hợp).
+
+---
+
+## 13. Bida Hub (`:2090`) — Zero-Shell Gemini Compact MCP, Named Keys & AR Admin SSO
+
+- **MCP Server (`v1.1.0`, chi tiết xem [docs/BIDAHUB-MCP.md](docs/BIDAHUB-MCP.md))**:
+  - `inut-bida-hub` tích hợp Streamable HTTP (`2025-06-18`/`2025-03-26`/`2024-11-05`) tại `/mcp/<MCP_TOKEN>` & `/mcp-compact/<MCP_TOKEN>`, Legacy SSE tại `/sse/<MCP_TOKEN>` + `/messages/<MCP_TOKEN>`, `202 Accepted` body rỗng cho `notifications/*`, và guard `/.well-known/*` trả `404 application/json` (tránh redirect `/login` làm hỏng Gemini Connectors).
+  - **Zero-Shell & Tách miền SHA-256 (`mcp_keys`)**: Bảng SQLite `mcp_keys` (migration `202612150001`) lưu SHA-256 hash + `token_hint`; token `bmcp_*` **không thể** gọi `/fleet/api/*` hay `/fleet/proxy/*`, và `INUT_BIDA_API_KEY` bị từ chối trên `/mcp*`. `0%` `os/exec`, `0%` format đĩa, `0-PII`, lọc sạch mọi `DLHMACKey`/`ShinobiAPIKey`/`FRPCConfig` secret.
+  - **Gemini Compact (2 Tools) vs Full (`?mode=full`, 12 Tools)**: Compact mặc định lộ `bidahub_snapshot` + `bidahub_operate` (ẩn với `read_only`); quản lý khóa trên UI qua nút **`MCP AI`** (`#btnMcpKeys` → `#mcpKeysModal`) hoặc `/fleet/api/mcp/keys*`.
+- **1-Click AR Admin SSO (`internal/bidahub/ar_sso.go`)**: `GET /fleet/api/ar-admin/sso?tab=proshop|fleet` ký vé `sso1.` HMAC-SHA256 sống `60s` bằng `/opt/inut-ar-billiard/admin.token` để đăng nhập thẳng sang `https://ar.a.inut.io.vn/admin/sso`.

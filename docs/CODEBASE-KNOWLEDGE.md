@@ -1,4 +1,4 @@
-# KSP Camera Auto - Codebase Knowledge (verified 2026-12-07)
+# KSP Camera Auto - Codebase Knowledge (verified 2026-12-15)
 
 Tai lieu nay la ban do hien tai cua repo, duoc doi chieu tu source code va cac
 test/fixture dang co. Khi tai lieu cu mau thuan voi code, uu tien code thuc te.
@@ -23,6 +23,8 @@ va 10 tai lieu API cau hinh day du (`docs/EZVIZ-IVMS-CONFIG-API.md`,
 - expose **88/89 MCP tools** (core + picture + 30 shared iVMS/SmartPSS + 14 NVR superpowers + Shinobi + RedBida) qua Stdio va HTTP/SSE.
 
 Binary mac dinh duoc build hoan toan pure-Go voi `CGO_ENABLED=0` (khong can C SDK, 0 phu thuoc ngoai moi trong `go.mod`, ke ca Hikvision/EZVIZ cong `8000` nho `internal/hik8000` va Raysharp `TransKey` dung Go `1.25+` stdlib), web assets duoc nhung qua `web/embed.go` (**`38` bai Help Center**). Build `-tags hiksdk` chi con la tuy chon legacy.
+
+- `inut-bida-hub` (`cmd/inut-bida-hub`, `:2090`) phục vụ Central Fleet Hub (`https://inut-bida.p2p.inut.io.vn`), SQLite WAL state/analytics, 1-Click AR Admin SSO (`internal/bidahub/ar_sso.go`), và **Zero-Shell Gemini Compact MCP Server** (`internal/bidahub/mcp_server.go`, `mcp_keys.go`, `mcp_tools.go`). Chi tiết xem [docs/BIDAHUB-MCP.md](docs/BIDAHUB-MCP.md).
 
 ## 2. Runtime Map
 
@@ -79,7 +81,7 @@ but currently have no Go source and are not part of `go test ./...`.
 | `internal/mcp` | JSON-RPC 2.0 / MCP registry (**88/89 tools**), 10-vendor enums & `tplink` scan, Stdio, HTTP/SSE | `Server`, `tools_ivms*.go`, `tools_smartpss.go` |
 | `internal/redbida` | MQTT / Node-RED catalog & onboarding preset bridge | pure Go MQTT |
 | `internal/traffic` | On-demand AF_PACKET raw socket `iftop`-style live bandwidth monitor (`0%` idle CPU) | pure Go |
-| `internal/bidahub` | Analytics edge agent & hub ingest/realtime aggregation | pure Go |
+| `internal/bidahub` | Central Fleet Hub (`cmd/inut-bida-hub` `:2090`): SQLite WAL fleet/analytics, 8-step hardening & 17-rule RedBida audits, 1-Click AR Admin SSO (`ar_sso.go`), and Zero-Shell Gemini Compact MCP (`mcp_keys.go`, `mcp_server.go`, `mcp_tools.go`) | pure Go HTTP/SQLite/MCP |
 | `internal/nvrhealth` | Recording/storage/time & HDD S.M.A.R.T. thermal health classification | report/status model |
 | `internal/livehub` | Fan-out realtime WebSocket live stream hub (`/api/live/ws`) across all 10 vendors: native local-protocol drivers (`source_dahua.go`, `source_hik8000.go`, `source_tiandy.go`, `source_xiongmai.go`, `source_seetong.go`, `source_raysharp.go`, `source_tvt.go`, `source_tplink.go`, `source_uniview.go`, `source_onvif.go`) + pure-Go TCP-interleaved RTSP (`source_rtsp.go`), fMP4/raw fan-out, and `Transport()` telemetry | `Hub`, `StreamSource`, `New*Source` |
 | `internal/mediaexport` | Parallel RTSP chunk fetch + ffmpeg MP4/MKV remux | `FastMP4Range`, `FastNativeRange` |
@@ -328,6 +330,7 @@ Current verified suite (`2026-12-07`, 10-vendor pure-Go Vietnam Camera Fleet): *
 | Change Generic ONVIF S/T/G | `internal/onvif/*`, `internal/camera/onvif*.go`, and `docs/PROTOCOL-ONVIF.md` / `docs/ONVIF-CONFIG-API.md` |
 | Change inventory/config | `internal/config/config.go`, `inventory.go`, `crypto.go` |
 | Add MCP tool | `internal/mcp/tools_*.go`, then `internal/mcp/*_test.go` |
+| Change Bida Hub / Bida Hub MCP | `internal/bidahub/{server,mcp_keys,mcp_server,mcp_tools,ar_sso,sqlite,store}.go`, `internal/bidahub/static/*`, tests in `mcp_test.go`, and `docs/BIDAHUB-MCP.md` |
 | Change Shinobi mapping/sync | `internal/shinobi/sync.go`, `client.go`, `internal/importer/shinobi.go`, tests |
 | Change UI | `web/static/js/core/vendors.js`, `components/live-player.js`, `components/live-preview.js`, `views/camera-detail.js`, `detail/*.js`, matching `tests/ui/live_ws.spec.js`, `detail.spec.js` & `fixtures.js` |
 | Change help content | `docs/help/*.md`, run `CGO_ENABLED=0 go run ./tools/docgen && CGO_ENABLED=0 go run ./tools/docgen -check` |
