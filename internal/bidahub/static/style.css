@@ -1589,6 +1589,443 @@ code {
 }
 
 /* ============================================================================
+   Gemini Compact MCP & API Keys Modal (#mcpKeysModal)
+   ============================================================================ */
+.mcp-modal {
+  width: min(100%, 1060px);
+  max-height: calc(100vh - 8vh - 20px);
+  display: flex;
+  flex-direction: column;
+}
+
+.mcp-modal-header {
+  flex-shrink: 0;
+  align-items: flex-start;
+}
+
+.mcp-security-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.mcp-modal-body {
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.mcp-section {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mcp-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mcp-section-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mcp-section-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.mcp-section-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.mcp-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mcp-create-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 1fr;
+  gap: 10px;
+}
+
+.mcp-create-grid .select {
+  width: 100%;
+}
+
+.mcp-create-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@keyframes mcp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.mcp-spinner {
+  display: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: mcp-spin 0.7s linear infinite;
+}
+
+.btn.is-loading .mcp-spinner {
+  display: inline-block;
+}
+
+.btn.is-loading .mcp-submit-icon {
+  display: none;
+}
+
+/* One-time Created Key Banner */
+.mcp-new-key-banner[hidden] {
+  display: none;
+}
+
+.mcp-new-key-banner {
+  background: var(--amber-bg);
+  border: 1px solid var(--amber-border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mcp-new-key-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mcp-new-key-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mcp-new-key-name {
+  font-size: 13.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.mcp-new-key-warning {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--amber);
+}
+
+.mcp-new-key-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mcp-new-key-url-row .input {
+  flex: 1 1 280px;
+  font-size: 12px;
+  background: var(--surface);
+}
+
+.mcp-new-key-copy-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mcp-setup-guide {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* Active Keys Table & Interactive Toggle Pills */
+.mcp-table-scroll {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.mcp-keys-table th,
+.mcp-keys-table td {
+  padding: 8px 8px;
+}
+
+.mcp-keys-table td:first-child {
+  overflow-wrap: anywhere;
+}
+
+.mcp-keys-table td:last-child {
+  white-space: nowrap;
+}
+
+.mcp-token-hint {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.mcp-row-disabled {
+  opacity: 0.72;
+}
+
+.mcp-row-busy {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.mcp-toggle-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  transition: transform var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out);
+}
+
+.mcp-toggle-pill:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  filter: brightness(1.08);
+}
+
+.mcp-toggle-pill:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.mcp-toggle-pill.is-purple {
+  background: var(--purple-bg);
+  color: var(--purple);
+  border-color: var(--purple-border);
+}
+
+.mcp-toggle-pill.is-cyan {
+  background: var(--cyan-bg);
+  color: var(--cyan);
+  border-color: var(--cyan-border);
+}
+
+.mcp-toggle-pill.is-amber {
+  background: var(--amber-bg);
+  color: var(--amber);
+  border-color: var(--amber-border);
+}
+
+.mcp-toggle-pill.is-emerald {
+  background: var(--emerald-bg);
+  color: var(--emerald);
+  border-color: var(--emerald-border);
+}
+
+.mcp-toggle-pill.is-crimson {
+  background: var(--crimson-bg);
+  color: var(--crimson);
+  border-color: var(--crimson-border);
+}
+
+.mcp-toggle-pill.is-neutral {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  border-color: var(--border);
+}
+
+.mcp-confirm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.mcp-empty-state {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+/* Mobile Keys Cards */
+.mcp-mobile-cards {
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mcp-key-mcard {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mcp-key-mcard-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mcp-key-mcard-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mcp-key-mcard-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mcp-key-mcard-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+/* Collapsible Recent MCP Activity */
+.mcp-activity-details {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mcp-activity-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.mcp-activity-summary::-webkit-details-marker {
+  display: none;
+}
+
+.mcp-activity-summary .ui-icon-sm {
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.mcp-activity-details[open] .mcp-activity-summary .ui-icon-sm {
+  transform: rotate(90deg);
+}
+
+.mcp-activity-wrap {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.mcp-act-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.mcp-act-row {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mcp-act-row:last-child {
+  border-bottom: none;
+}
+
+.mcp-act-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mcp-act-tool {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.mcp-act-target {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.mcp-act-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.mcp-act-error {
+  font-size: 11.5px;
+  color: var(--crimson);
+  overflow-wrap: anywhere;
+}
+
+/* ============================================================================
    Analytics View (#analytics) — GA4 Console & Pure Inline SVG Visualizations
    ============================================================================ */
 .ga-control-bar {
@@ -4502,6 +4939,47 @@ input[type="search"]::-webkit-search-decoration {
     right: 10px;
     bottom: 10px;
     max-width: none;
+  }
+
+  .mcp-modal {
+    max-height: calc(100vh - 20px);
+  }
+
+  .mcp-modal-body {
+    padding: 12px;
+    gap: 12px;
+  }
+
+  .mcp-section {
+    padding: 12px;
+  }
+
+  .mcp-create-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .mcp-create-actions .btn {
+    width: 100%;
+  }
+
+  .mcp-new-key-url-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .mcp-new-key-url-row .input {
+    flex: none;
+    width: 100%;
+  }
+
+  .mcp-new-key-copy-btns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .mcp-new-key-copy-btns .btn {
+    width: 100%;
   }
 }
 

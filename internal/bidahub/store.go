@@ -46,6 +46,7 @@ type Store struct {
 	sessions       map[string]*Session
 	enrollments    map[string]*EnrollmentRequest
 	aiEvents       []*AIEvent
+	mcpKeys        map[string]*MCPKey
 }
 
 const telemetrySaveDebounce = 5 * time.Second
@@ -67,6 +68,7 @@ func NewStore(dataPath string, watchlistPath string) (*Store, error) {
 		lockouts:       make(map[string]*LockoutEntry),
 		sessions:       make(map[string]*Session),
 		enrollments:    make(map[string]*EnrollmentRequest),
+		mcpKeys:        make(map[string]*MCPKey),
 	}
 
 	if sqlitePath != "" {
@@ -81,7 +83,7 @@ func NewStore(dataPath string, watchlistPath string) (*Store, error) {
 
 	loaded := false
 	if s.db != nil {
-		if st, ok, err := loadStateFromSQLite(s.db); err == nil && ok {
+		if st, mcpKeys, ok, err := loadStateFromSQLite(s.db); err == nil && ok {
 			s.clubs = st.Clubs
 			s.boxes = st.Boxes
 			if st.Users != nil {
@@ -101,6 +103,9 @@ func NewStore(dataPath string, watchlistPath string) (*Store, error) {
 			}
 			if st.AIEvents != nil {
 				s.aiEvents = st.AIEvents
+			}
+			if mcpKeys != nil {
+				s.mcpKeys = mcpKeys
 			}
 			loaded = true
 		}

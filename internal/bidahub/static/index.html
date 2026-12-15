@@ -77,6 +77,11 @@
           <span class="btn-label-desktop">Poll</span>
         </button>
 
+        <button type="button" id="btnMcpKeys" class="btn btn-topbar" data-admin-only="1" title="Quản lý Gemini Compact MCP &amp; Cấp Key kết nối AI (Zero-Shell)" aria-label="Quản lý Gemini Compact MCP">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+          <span class="btn-label-desktop">MCP AI</span>
+        </button>
+
         <button type="button" id="theme-toggle" class="btn btn-topbar btn-icon" title="Chuyển giao diện Sáng / Tối" aria-label="Chuyển giao diện Sáng / Tối">
           <svg class="ui-icon" id="theme-toggle-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
         </button>
@@ -1251,6 +1256,134 @@
           <button type="submit" id="btnSubmitChangePassword" class="btn btn-primary">Cập nhật mật khẩu</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       Gemini Compact MCP & AI API Keys Modal (#mcpKeysModal)
+       ======================================================================== -->
+  <div id="mcpKeysModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Quản lý Gemini Compact MCP và API Keys">
+    <div class="cmd-modal cmd-modal-wide mcp-modal">
+      <div class="drawer-header mcp-modal-header">
+        <div class="drawer-header-info">
+          <h3 class="drawer-title">Gemini Compact MCP · Kết Nối AI Bida Hub</h3>
+          <div class="mono drawer-sub">Streamable HTTP · 0% Shell · 0% Format · Bảo mật SHA-256 theo từng tài khoản</div>
+          <div class="mcp-security-pills" id="mcpSecurityPills">
+            <span class="badge badge-emerald">0-Shell</span>
+            <span class="badge badge-cyan">SHA-256 Key</span>
+            <span class="badge badge-purple">Compact 2-Tool</span>
+            <span class="badge badge-neutral tabular-nums" id="mcpHeaderStatsPill">0 calls · 0 sessions</span>
+          </div>
+        </div>
+        <button type="button" id="btnCloseMcpKeys" class="btn btn-xs" aria-label="Đóng hộp thoại quản lý MCP Keys">
+          <svg class="ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          <span>Đóng</span>
+        </button>
+      </div>
+
+      <div class="mcp-modal-body">
+        <!-- Create Key Form -->
+        <section class="mcp-section" aria-label="Tạo khóa MCP mới">
+          <div class="mcp-section-head">
+            <h4 class="mcp-section-title">Cấp Khóa Kết Nối AI Mới</h4>
+            <span class="mono mcp-section-meta" id="mcpEndpointMeta">--</span>
+          </div>
+          <form id="mcpCreateKeyForm" autocomplete="off" class="mcp-create-form">
+            <div class="mcp-create-grid">
+              <div class="form-field mcp-field-name">
+                <label for="mcpKeyName">Tên khóa / Tài khoản AI</label>
+                <input type="text" id="mcpKeyName" name="name" class="input" required maxlength="80" autocomplete="off" data-lpignore="true" data-1p-ignore="true" placeholder="mysmarthome@gmail.com hoặc gemini-task-ops">
+              </div>
+              <div class="form-field">
+                <label for="mcpKeyMode">Chế độ Tool Catalog</label>
+                <select id="mcpKeyMode" name="default_mode" class="select">
+                  <option value="compact" selected>Gemini Compact (2 Tools — Tối ưu Gemini/Claude)</option>
+                  <option value="full">Full Catalog (12 Tools chi tiết)</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="mcpKeyScope">Phạm vi quyền (Zero-Shell)</label>
+                <select id="mcpKeyScope" name="scope" class="select">
+                  <option value="operator" selected>Operator (Đọc + Tác vụ chuẩn hóa an toàn · 0-Shell)</option>
+                  <option value="read_only">Read-Only (100% Chỉ đọc báo cáo &amp; thống kê)</option>
+                </select>
+              </div>
+            </div>
+            <div id="mcpCreateErrorMsg" class="cp-error-banner" role="alert" aria-live="polite" style="display:none;"></div>
+            <div class="mcp-create-actions">
+              <button type="submit" id="btnSubmitCreateMcpKey" class="btn btn-primary">
+                <svg class="ui-icon-sm mcp-submit-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                <span class="mcp-spinner" aria-hidden="true"></span>
+                <span class="mcp-submit-label">Tạo MCP Key</span>
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- One-Time Created Key Callout -->
+        <section id="mcpNewKeyBanner" class="mcp-new-key-banner" role="status" aria-live="polite" hidden>
+          <div class="mcp-new-key-top">
+            <div class="mcp-new-key-title-row">
+              <span class="badge badge-amber">Hiển thị 1 lần</span>
+              <strong id="mcpNewKeyName" class="mcp-new-key-name">--</strong>
+              <span id="mcpNewKeyMeta" class="badge badge-cyan">Compact · Operator</span>
+            </div>
+            <button type="button" id="btnDismissNewMcpKey" class="btn btn-xs" aria-label="Ẩn thông báo khóa mới">
+              <svg class="ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+          <p class="mcp-new-key-warning">
+            Sao chép ngay — khóa bí mật chỉ hiển thị 1 lần duy nhất (hệ thống chỉ lưu băm SHA-256).
+          </p>
+          <div class="mcp-new-key-url-row">
+            <input type="text" id="mcpNewKeyUrl" class="input mono" readonly aria-label="URL kết nối Gemini MCP">
+            <div class="mcp-new-key-copy-btns">
+              <button type="button" id="btnCopyMcpUrl" class="btn btn-primary btn-xs">
+                <svg class="ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span>Sao chép Link MCP</span>
+              </button>
+              <button type="button" id="btnCopyMcpToken" class="btn btn-cyan btn-xs">
+                <svg class="ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
+                <span>Sao chép Token</span>
+              </button>
+            </div>
+          </div>
+          <div class="mcp-setup-guide">
+            <div><strong>Cài đặt Gemini:</strong> <code>gemini.google.com</code> -&gt; <code>Cài đặt &amp; Kết nối / Gemini Tasks</code> -&gt; <code>Thêm MCP URL</code></div>
+            <div class="text-muted">Dán trực tiếp Link MCP ở trên (hoặc dùng Bearer Token trong header <code>Authorization</code> cho Claude/Cursor).</div>
+          </div>
+        </section>
+
+        <!-- Active Keys List -->
+        <section class="mcp-section" aria-label="Danh sách khóa MCP đang hoạt động">
+          <div class="mcp-section-head">
+            <div class="mcp-section-title-group">
+              <h4 class="mcp-section-title">Danh Sách API Keys</h4>
+              <span class="badge badge-neutral tabular-nums" id="mcpKeysCountBadge">0</span>
+            </div>
+            <button type="button" id="btnRefreshMcpKeys" class="btn btn-xs" title="Làm mới danh sách khóa MCP">
+              <svg class="ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              <span>Làm mới</span>
+            </button>
+          </div>
+          <div id="mcpKeysListWrap" class="mcp-keys-list-wrap"></div>
+        </section>
+
+        <!-- Recent MCP Activity (Collapsible) -->
+        <section class="mcp-section" aria-label="Nhật ký gọi MCP gần đây">
+          <details class="mcp-activity-details" id="mcpActivityDetails" open>
+            <summary class="mcp-activity-summary">
+              <span class="mcp-section-title-group">
+                <svg class="ui-icon-sm text-cyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+                <span class="mcp-section-title">Hoạt Động MCP Gần Đây</span>
+                <span class="badge badge-neutral tabular-nums" id="mcpActivityCountBadge">0</span>
+              </span>
+              <span class="mono mcp-section-meta" id="mcpActivitySummaryMeta">Audit log 0-Shell</span>
+            </summary>
+            <div id="mcpRecentActivityWrap" class="mcp-activity-wrap"></div>
+          </details>
+        </section>
+      </div>
     </div>
   </div>
 

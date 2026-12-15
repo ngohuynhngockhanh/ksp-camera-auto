@@ -58,7 +58,11 @@
     share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>',
     compass: '<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>',
     funnel: '<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>',
-    play: '<circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/>'
+    play: '<circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/>',
+    plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+    copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+    refresh: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>'
   };
 
   function svgIcon(name, cls) {
@@ -445,6 +449,45 @@
     setTimeout(function () {
       if (el.parentNode) el.parentNode.removeChild(el);
     }, 3600);
+  }
+
+  function copyTextToClipboard(text, successMsg, failMsg) {
+    var val = String(text || '');
+    if (!val) {
+      showToast(failMsg || 'Không có dữ liệu để sao chép.', true);
+      return Promise.resolve(false);
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(val).then(function () {
+        showToast(successMsg || 'Đã sao chép vào bộ nhớ tạm!');
+        return true;
+      }).catch(function () {
+        return fallbackCopyText(val, successMsg, failMsg);
+      });
+    }
+    return Promise.resolve(fallbackCopyText(val, successMsg, failMsg));
+  }
+
+  function fallbackCopyText(val, successMsg, failMsg) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = val;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (ok) {
+        showToast(successMsg || 'Đã sao chép vào bộ nhớ tạm!');
+        return true;
+      }
+    } catch (_e) {}
+    showToast(failMsg || 'Không thể tự động sao chép, vui lòng sao chép thủ công.', true);
+    return false;
   }
 
   function apiFetch(url, opts) {
@@ -4124,6 +4167,8 @@
         renderFleetMatrix({ force: true });
       } else if (t === 'ext_sso') {
         if (target) window.open(target, '_blank', 'noopener');
+      } else if (t === 'modal') {
+        if (target === 'mcpKeysModal') openMcpKeysModal();
       } else {
         switchView(target, true);
       }
@@ -4143,6 +4188,7 @@
 
       if (state.authRole !== 'viewer') {
         items.push(
+          { type: 'modal', icon: 'plug', target: 'mcpKeysModal', title: 'Mở Quản lý Gemini Compact MCP & API Keys', sub: 'Zero-Shell · SHA-256 · Compact 2-Tool' },
           { type: 'ext_sso', icon: 'external', target: '/fleet/api/ar-admin/sso?tab=proshop', title: 'Mở Quản Trị Hành Vi Pro-Shop & Đơn Hàng (1-Click AR SSO)', sub: 'AR Admin SSO · tab=proshop' },
           { type: 'ext_sso', icon: 'trophy', target: '/fleet/api/ar-admin/sso?tab=fleet', title: 'Mở Quản Trị BXH & Chứng Chỉ AR (1-Click AR SSO)', sub: 'AR Admin SSO · tab=fleet' }
         );
@@ -4286,6 +4332,7 @@
         var rbModal = document.getElementById('redbida-editor-modal');
         if (rbModal) rbModal.classList.remove('open');
         closeChangePasswordModal();
+        closeMcpKeysModal();
       }
     });
   }
@@ -4413,6 +4460,512 @@
         }).finally(function () {
           if (submitBtn) submitBtn.disabled = false;
         });
+      });
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+     Gemini Compact MCP & API Keys Modal (#mcpKeysModal)
+     -------------------------------------------------------------------------- */
+  var mcpKeysState = {
+    data: null,
+    loading: false,
+    creating: false,
+    pendingOps: {},
+    confirmDeleteId: null,
+    newSecret: null
+  };
+
+  function setMcpCreateError(msg) {
+    var el = document.getElementById('mcpCreateErrorMsg');
+    if (!el) return;
+    if (!msg) {
+      el.textContent = '';
+      el.style.display = 'none';
+    } else {
+      el.textContent = msg;
+      el.style.display = 'block';
+    }
+  }
+
+  function clearMcpNewSecretBanner() {
+    mcpKeysState.newSecret = null;
+    var banner = document.getElementById('mcpNewKeyBanner');
+    var urlInput = document.getElementById('mcpNewKeyUrl');
+    var nameEl = document.getElementById('mcpNewKeyName');
+    if (urlInput) urlInput.value = '';
+    if (nameEl) nameEl.textContent = '--';
+    if (banner) banner.hidden = true;
+  }
+
+  function fmtMcpModeLabel(mode) {
+    return mode === 'full' ? 'Full 12-Tool' : 'Compact 2-Tool';
+  }
+
+  function fmtMcpScopeLabel(scope) {
+    return scope === 'read_only' ? 'Read-Only' : 'Operator 0-Shell';
+  }
+
+  function openMcpKeysModal() {
+    if (state.authRole === 'viewer') {
+      showToast('Chỉ tài khoản quản trị mới được quản lý MCP API Keys.', true);
+      return;
+    }
+    var modal = document.getElementById('mcpKeysModal');
+    if (!modal) return;
+    setMcpCreateError('');
+    mcpKeysState.confirmDeleteId = null;
+    modal.classList.add('open');
+    loadMcpKeys();
+    var nameInput = document.getElementById('mcpKeyName');
+    if (nameInput) {
+      setTimeout(function () { nameInput.focus(); }, 30);
+    }
+  }
+
+  function closeMcpKeysModal() {
+    var modal = document.getElementById('mcpKeysModal');
+    if (modal) modal.classList.remove('open');
+    setMcpCreateError('');
+    clearMcpNewSecretBanner();
+    mcpKeysState.confirmDeleteId = null;
+  }
+
+  function renderMcpHeaderMeta(data) {
+    var statsEl = document.getElementById('mcpHeaderStatsPill');
+    var epEl = document.getElementById('mcpEndpointMeta');
+    var pillsEl = document.getElementById('mcpSecurityPills');
+    var stats = (data && data.stats) || {};
+    var calls = Number(stats.calls) || 0;
+    var sessions = Number(stats.sessions) || 0;
+    var errors = Number(stats.errors) || 0;
+    if (statsEl) {
+      statsEl.textContent = fmtInt(calls) + ' calls · ' + fmtInt(sessions) + ' sessions' + (errors > 0 ? (' · ' + fmtInt(errors) + ' err') : '');
+    }
+    if (epEl) {
+      var base = (data && data.public_base_url) || '';
+      var srv = (data && data.server_name) || 'bidahub-mcp';
+      epEl.textContent = base ? (base + '/mcp') : srv;
+    }
+    if (pillsEl && data && data.security_policy) {
+      var pol = data.security_policy;
+      var compactLen = Array.isArray(data.tools_compact) ? data.tools_compact.length : 2;
+      var fullLen = Array.isArray(data.tools_full) ? data.tools_full.length : 12;
+      pillsEl.innerHTML =
+        '<span class="badge ' + (pol.shell_execution ? 'badge-amber' : 'badge-emerald') + '">' + (pol.shell_execution ? 'Shell Restricted' : '0-Shell') + '</span>' +
+        '<span class="badge badge-cyan">SHA-256 Key</span>' +
+        '<span class="badge badge-purple" title="Compact ' + compactLen + ' tools / Full ' + fullLen + ' tools">Compact ' + compactLen + '-Tool</span>' +
+        (pol.disk_format === false ? '<span class="badge badge-emerald">0-Format</span>' : '') +
+        '<span class="badge badge-neutral tabular-nums" id="mcpHeaderStatsPill">' +
+          esc(fmtInt(calls) + ' calls · ' + fmtInt(sessions) + ' sessions' + (errors > 0 ? (' · ' + fmtInt(errors) + ' err') : '')) +
+        '</span>';
+    }
+  }
+
+  function renderMcpKeysList() {
+    var wrap = document.getElementById('mcpKeysListWrap');
+    var countBadge = document.getElementById('mcpKeysCountBadge');
+    if (!wrap) return;
+
+    var data = mcpKeysState.data;
+    if (!data && mcpKeysState.loading) {
+      wrap.innerHTML = '<div class="mcp-empty-state">Đang tải danh sách API Keys MCP...</div>';
+      return;
+    }
+
+    var keys = (data && Array.isArray(data.keys)) ? data.keys : [];
+    if (countBadge) countBadge.textContent = fmtInt(keys.length);
+
+    if (!keys.length) {
+      wrap.innerHTML = '<div class="mcp-empty-state">Chưa có khóa kết nối AI nào. Tạo khóa mới ở phía trên để kết nối Gemini hoặc Claude.</div>';
+      return;
+    }
+
+    var rowsHtml = keys.map(function (k) {
+      var id = String(k.id || '');
+      var isBusy = !!mcpKeysState.pendingOps[id];
+      var isConfirmDel = mcpKeysState.confirmDeleteId === id;
+      var isEnabled = k.enabled !== false;
+      var isFull = k.default_mode === 'full';
+      var isReadOnly = k.scope === 'read_only';
+      var lastUsed = k.last_used_at ? fmtIngestTime(k.last_used_at) : 'Chưa sử dụng';
+      var createdMeta = [
+        k.created_by ? ('bởi ' + k.created_by) : '',
+        k.created_at ? fmtIngestTime(k.created_at) : ''
+      ].filter(Boolean).join(' · ');
+
+      var modeBtn = '<button type="button" class="mcp-toggle-pill ' + (isFull ? 'is-cyan' : 'is-purple') + '"' +
+        ' data-mcp-toggle-mode="' + esc(id) + '"' + (isBusy ? ' disabled' : '') +
+        ' title="Nhấn để chuyển đổi giữa Compact 2-Tool và Full 12-Tool">' +
+        esc(fmtMcpModeLabel(k.default_mode)) + '</button>';
+
+      var scopeBtn = '<button type="button" class="mcp-toggle-pill ' + (isReadOnly ? 'is-neutral' : 'is-amber') + '"' +
+        ' data-mcp-toggle-scope="' + esc(id) + '"' + (isBusy ? ' disabled' : '') +
+        ' title="Nhấn để chuyển đổi giữa Operator 0-Shell và Read-Only">' +
+        esc(fmtMcpScopeLabel(k.scope)) + '</button>';
+
+      var statusBtn = '<button type="button" class="mcp-toggle-pill ' + (isEnabled ? 'is-emerald' : 'is-crimson') + '"' +
+        ' data-mcp-toggle-enabled="' + esc(id) + '"' + (isBusy ? ' disabled' : '') +
+        ' title="Nhấn để bật hoặc tạm khóa">' +
+        esc(isEnabled ? 'Hoạt động' : 'Tạm khóa') + '</button>';
+
+      var deleteHtml = isConfirmDel
+        ? ('<div class="mcp-confirm-group">' +
+            '<button type="button" class="btn btn-crimson btn-xs" data-mcp-delete-confirm="' + esc(id) + '"' + (isBusy ? ' disabled' : '') + '>' + (isBusy ? 'Đang xóa...' : 'Xác nhận xóa') + '</button>' +
+            '<button type="button" class="btn btn-xs" data-mcp-delete-cancel="' + esc(id) + '"' + (isBusy ? ' disabled' : '') + '>Hủy</button>' +
+          '</div>')
+        : ('<button type="button" class="btn btn-crimson btn-xs" data-mcp-delete-init="' + esc(id) + '"' + (isBusy ? ' disabled' : '') + ' title="Thu hồi và xóa vĩnh viễn khóa này">' +
+            svgIcon('trash', 'ui-icon-sm') + '<span>Thu hồi</span>' +
+          '</button>');
+
+      return '<tr class="' + (isEnabled ? '' : 'mcp-row-disabled') + (isBusy ? ' mcp-row-busy' : '') + '">' +
+        '<td>' +
+          '<div class="cell-primary">' + esc(k.name || id) + '</div>' +
+          (createdMeta ? ('<div class="cell-sub">' + esc(createdMeta) + '</div>') : '') +
+        '</td>' +
+        '<td><code class="mono mcp-token-hint">' + esc(k.token_hint || '--') + '</code></td>' +
+        '<td>' + modeBtn + '</td>' +
+        '<td>' + scopeBtn + '</td>' +
+        '<td>' +
+          '<div class="mono">' + esc(fmtInt(k.calls_count || 0)) + ' lượt</div>' +
+          '<div class="cell-sub" title="' + esc(k.last_used_ip || '') + '">' + esc(lastUsed) + (k.last_used_ip ? (' · ' + esc(k.last_used_ip)) : '') + '</div>' +
+        '</td>' +
+        '<td>' + statusBtn + '</td>' +
+        '<td>' + deleteHtml + '</td>' +
+      '</tr>';
+    }).join('');
+
+    var mobileCardsHtml = keys.map(function (k) {
+      var id = String(k.id || '');
+      var isBusy = !!mcpKeysState.pendingOps[id];
+      var isConfirmDel = mcpKeysState.confirmDeleteId === id;
+      var isEnabled = k.enabled !== false;
+      var isFull = k.default_mode === 'full';
+      var isReadOnly = k.scope === 'read_only';
+      var lastUsed = k.last_used_at ? fmtIngestTime(k.last_used_at) : 'Chưa dùng';
+
+      var deleteHtml = isConfirmDel
+        ? ('<div class="mcp-confirm-group">' +
+            '<button type="button" class="btn btn-crimson btn-xs" data-mcp-delete-confirm="' + esc(id) + '"' + (isBusy ? ' disabled' : '') + '>' + (isBusy ? 'Đang xóa...' : 'Xác nhận xóa') + '</button>' +
+            '<button type="button" class="btn btn-xs" data-mcp-delete-cancel="' + esc(id) + '"' + (isBusy ? ' disabled' : '') + '>Hủy</button>' +
+          '</div>')
+        : ('<button type="button" class="btn btn-crimson btn-xs" data-mcp-delete-init="' + esc(id) + '"' + (isBusy ? ' disabled' : '') + '>' +
+            svgIcon('trash', 'ui-icon-sm') + '<span>Thu hồi</span>' +
+          '</button>');
+
+      return '<article class="mcp-key-mcard' + (isEnabled ? '' : ' mcp-row-disabled') + (isBusy ? ' mcp-row-busy' : '') + '">' +
+        '<div class="mcp-key-mcard-head">' +
+          '<div class="mcp-key-mcard-title-wrap">' +
+            '<div class="cell-primary">' + esc(k.name || id) + '</div>' +
+            '<code class="mono mcp-token-hint">' + esc(k.token_hint || '--') + '</code>' +
+          '</div>' +
+          '<button type="button" class="mcp-toggle-pill ' + (isEnabled ? 'is-emerald' : 'is-crimson') + '"' +
+            ' data-mcp-toggle-enabled="' + esc(id) + '"' + (isBusy ? ' disabled' : '') + '>' +
+            esc(isEnabled ? 'Hoạt động' : 'Tạm khóa') +
+          '</button>' +
+        '</div>' +
+        '<div class="mcp-key-mcard-toggles">' +
+          '<button type="button" class="mcp-toggle-pill ' + (isFull ? 'is-cyan' : 'is-purple') + '"' +
+            ' data-mcp-toggle-mode="' + esc(id) + '"' + (isBusy ? ' disabled' : '') + '>' +
+            esc(fmtMcpModeLabel(k.default_mode)) +
+          '</button>' +
+          '<button type="button" class="mcp-toggle-pill ' + (isReadOnly ? 'is-neutral' : 'is-amber') + '"' +
+            ' data-mcp-toggle-scope="' + esc(id) + '"' + (isBusy ? ' disabled' : '') + '>' +
+            esc(fmtMcpScopeLabel(k.scope)) +
+          '</button>' +
+        '</div>' +
+        '<div class="mcp-key-mcard-foot">' +
+          '<div class="cell-sub mono">' + esc(fmtInt(k.calls_count || 0)) + ' lượt · ' + esc(lastUsed) + '</div>' +
+          deleteHtml +
+        '</div>' +
+      '</article>';
+    }).join('');
+
+    wrap.innerHTML =
+      '<div class="table-scroll desktop-only-table mcp-table-scroll">' +
+        '<table class="scada-table mcp-keys-table tabular-nums">' +
+          '<thead><tr>' +
+            '<th>Tên khóa</th>' +
+            '<th>Token Hint</th>' +
+            '<th>Chế độ</th>' +
+            '<th>Phạm vi</th>' +
+            '<th>Sử dụng</th>' +
+            '<th>Trạng thái</th>' +
+            '<th>Hành động</th>' +
+          '</tr></thead>' +
+          '<tbody>' + rowsHtml + '</tbody>' +
+        '</table>' +
+      '</div>' +
+      '<div class="mobile-only-cards mcp-mobile-cards">' + mobileCardsHtml + '</div>';
+  }
+
+  function renderMcpRecentActivity() {
+    var wrap = document.getElementById('mcpRecentActivityWrap');
+    var countBadge = document.getElementById('mcpActivityCountBadge');
+    if (!wrap) return;
+    var list = (mcpKeysState.data && Array.isArray(mcpKeysState.data.recent_activity)) ? mcpKeysState.data.recent_activity : [];
+    if (countBadge) countBadge.textContent = fmtInt(list.length);
+
+    if (!list.length) {
+      wrap.innerHTML = '<div class="mcp-empty-state">Chưa có lượt gọi công cụ MCP nào được ghi nhận.</div>';
+      return;
+    }
+
+    var itemsHtml = list.slice(0, 25).map(function (ev) {
+      var st = String(ev.status || 'ok').toLowerCase();
+      var isOk = st === 'ok' || st === 'success';
+      var dur = (ev.duration_ms !== undefined && ev.duration_ms !== null) ? (fmtInt(ev.duration_ms) + ' ms') : '--';
+      var ts = ev.timestamp ? fmtIngestTime(ev.timestamp) : '--';
+      return '<div class="mcp-act-row">' +
+        '<div class="mcp-act-main">' +
+          '<span class="badge ' + (isOk ? 'badge-emerald' : 'badge-crimson') + '">' + esc(ev.status || 'ok') + '</span>' +
+          '<code class="mono mcp-act-tool">' + esc(ev.tool || '--') + '</code>' +
+          (ev.target ? ('<span class="mono mcp-act-target">' + esc(ev.target) + '</span>') : '') +
+        '</div>' +
+        '<div class="mcp-act-meta mono">' +
+          '<span>' + esc(ev.key_name || '--') + '</span>' +
+          '<span>·</span>' +
+          '<span>' + esc(dur) + '</span>' +
+          '<span>·</span>' +
+          '<span>' + esc(ts) + '</span>' +
+        '</div>' +
+        (ev.error ? ('<div class="mcp-act-error">' + esc(ev.error) + '</div>') : '') +
+      '</div>';
+    }).join('');
+
+    wrap.innerHTML = '<div class="mcp-act-list tabular-nums">' + itemsHtml + '</div>';
+  }
+
+  function loadMcpKeys() {
+    mcpKeysState.loading = true;
+    var refreshBtn = document.getElementById('btnRefreshMcpKeys');
+    if (refreshBtn) refreshBtn.disabled = true;
+    if (!mcpKeysState.data) renderMcpKeysList();
+
+    return apiFetch('/fleet/api/mcp/keys').then(function (data) {
+      mcpKeysState.data = data || {};
+      renderMcpHeaderMeta(mcpKeysState.data);
+      renderMcpKeysList();
+      renderMcpRecentActivity();
+    }).catch(function (err) {
+      showToast('Không thể tải danh sách MCP Keys: ' + err.message, true);
+      var wrap = document.getElementById('mcpKeysListWrap');
+      if (wrap && !mcpKeysState.data) {
+        wrap.innerHTML = '<div class="mcp-empty-state text-crimson">Lỗi tải dữ liệu MCP: ' + esc(err.message) + '</div>';
+      }
+    }).finally(function () {
+      mcpKeysState.loading = false;
+      if (refreshBtn) refreshBtn.disabled = false;
+    });
+  }
+
+  function patchMcpKey(keyId, patchBody, okMsg) {
+    if (!keyId || mcpKeysState.pendingOps[keyId]) return Promise.resolve();
+    mcpKeysState.pendingOps[keyId] = true;
+    mcpKeysState.confirmDeleteId = null;
+    renderMcpKeysList();
+    return apiFetch('/fleet/api/mcp/keys/' + encodeURIComponent(keyId), {
+      method: 'PATCH',
+      body: patchBody
+    }).then(function (res) {
+      if (mcpKeysState.data && Array.isArray(mcpKeysState.data.keys) && res && res.key) {
+        mcpKeysState.data.keys = mcpKeysState.data.keys.map(function (item) {
+          return String(item.id) === String(keyId) ? res.key : item;
+        });
+      }
+      showToast(okMsg || 'Đã cập nhật khóa MCP.');
+      return loadMcpKeys();
+    }).catch(function (err) {
+      showToast('Lỗi cập nhật khóa MCP: ' + err.message, true);
+    }).finally(function () {
+      delete mcpKeysState.pendingOps[keyId];
+      renderMcpKeysList();
+    });
+  }
+
+  function deleteMcpKey(keyId) {
+    if (!keyId || mcpKeysState.pendingOps[keyId]) return Promise.resolve();
+    mcpKeysState.pendingOps[keyId] = true;
+    renderMcpKeysList();
+    return apiFetch('/fleet/api/mcp/keys/' + encodeURIComponent(keyId), {
+      method: 'DELETE'
+    }).then(function () {
+      mcpKeysState.confirmDeleteId = null;
+      showToast('Đã thu hồi và xóa khóa MCP.');
+      return loadMcpKeys();
+    }).catch(function (err) {
+      showToast('Lỗi thu hồi khóa MCP: ' + err.message, true);
+    }).finally(function () {
+      delete mcpKeysState.pendingOps[keyId];
+      renderMcpKeysList();
+    });
+  }
+
+  function initMcpKeysModal() {
+    var openBtn = document.getElementById('btnMcpKeys');
+    var closeBtn = document.getElementById('btnCloseMcpKeys');
+    var modal = document.getElementById('mcpKeysModal');
+    var form = document.getElementById('mcpCreateKeyForm');
+    var refreshBtn = document.getElementById('btnRefreshMcpKeys');
+    var dismissBannerBtn = document.getElementById('btnDismissNewMcpKey');
+    var copyUrlBtn = document.getElementById('btnCopyMcpUrl');
+    var copyTokenBtn = document.getElementById('btnCopyMcpToken');
+    var listWrap = document.getElementById('mcpKeysListWrap');
+
+    if (openBtn) openBtn.addEventListener('click', openMcpKeysModal);
+    if (closeBtn) closeBtn.addEventListener('click', closeMcpKeysModal);
+    if (modal) {
+      modal.addEventListener('click', function (e) {
+        if (e.target === modal) closeMcpKeysModal();
+      });
+    }
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', function () {
+        loadMcpKeys();
+      });
+    }
+    if (dismissBannerBtn) {
+      dismissBannerBtn.addEventListener('click', clearMcpNewSecretBanner);
+    }
+    if (copyUrlBtn) {
+      copyUrlBtn.addEventListener('click', function () {
+        var urlEl = document.getElementById('mcpNewKeyUrl');
+        var val = (urlEl && urlEl.value) || (mcpKeysState.newSecret && mcpKeysState.newSecret.mcp_url) || '';
+        copyTextToClipboard(val, 'Đã sao chép Link MCP vào bộ nhớ tạm!');
+      });
+    }
+    if (copyTokenBtn) {
+      copyTokenBtn.addEventListener('click', function () {
+        var tok = (mcpKeysState.newSecret && mcpKeysState.newSecret.token) || '';
+        copyTextToClipboard(tok, 'Đã sao chép Bearer Token vào bộ nhớ tạm!');
+      });
+    }
+
+    if (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (mcpKeysState.creating) return;
+        setMcpCreateError('');
+
+        var nameEl = document.getElementById('mcpKeyName');
+        var modeEl = document.getElementById('mcpKeyMode');
+        var scopeEl = document.getElementById('mcpKeyScope');
+        var submitBtn = document.getElementById('btnSubmitCreateMcpKey');
+        var submitLabel = submitBtn ? submitBtn.querySelector('.mcp-submit-label') : null;
+
+        var name = nameEl ? String(nameEl.value || '').trim() : '';
+        var defaultMode = modeEl ? (modeEl.value || 'compact') : 'compact';
+        var scope = scopeEl ? (scopeEl.value || 'operator') : 'operator';
+
+        if (!name) {
+          setMcpCreateError('Vui lòng nhập tên khóa hoặc email tài khoản AI.');
+          if (nameEl) nameEl.focus();
+          return;
+        }
+
+        mcpKeysState.creating = true;
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.classList.add('is-loading');
+        }
+        if (submitLabel) submitLabel.textContent = 'Đang tạo khóa...';
+
+        apiFetch('/fleet/api/mcp/keys', {
+          method: 'POST',
+          body: {
+            name: name,
+            scope: scope,
+            default_mode: defaultMode
+          }
+        }).then(function (res) {
+          if (nameEl) nameEl.value = '';
+          mcpKeysState.newSecret = {
+            token: (res && res.token) || '',
+            mcp_url: (res && res.mcp_url) || '',
+            mcp_compact_url: (res && res.mcp_compact_url) || '',
+            mcp_full_url: (res && res.mcp_full_url) || '',
+            sse_url: (res && res.sse_url) || ''
+          };
+
+          var banner = document.getElementById('mcpNewKeyBanner');
+          var newNameEl = document.getElementById('mcpNewKeyName');
+          var newMetaEl = document.getElementById('mcpNewKeyMeta');
+          var newUrlEl = document.getElementById('mcpNewKeyUrl');
+          var createdKey = (res && res.key) || {};
+
+          if (newNameEl) newNameEl.textContent = createdKey.name || name;
+          if (newMetaEl) {
+            newMetaEl.textContent = fmtMcpModeLabel(createdKey.default_mode || defaultMode) + ' · ' + fmtMcpScopeLabel(createdKey.scope || scope);
+          }
+          if (newUrlEl) newUrlEl.value = (res && res.mcp_url) || '';
+          if (banner) banner.hidden = false;
+
+          showToast('Đã tạo MCP Key mới! Vui lòng sao chép ngay.');
+          loadMcpKeys();
+        }).catch(function (err) {
+          setMcpCreateError(err.message || 'Không thể tạo khóa MCP.');
+          showToast(err.message || 'Không thể tạo khóa MCP.', true);
+        }).finally(function () {
+          mcpKeysState.creating = false;
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.classList.remove('is-loading');
+          }
+          if (submitLabel) submitLabel.textContent = 'Tạo MCP Key';
+        });
+      });
+    }
+
+    if (listWrap) {
+      listWrap.addEventListener('click', function (e) {
+        var modeBtn = e.target.closest('[data-mcp-toggle-mode]');
+        if (modeBtn) {
+          var mid = modeBtn.getAttribute('data-mcp-toggle-mode');
+          var mk = ((mcpKeysState.data && mcpKeysState.data.keys) || []).find(function (x) { return String(x.id) === String(mid); });
+          if (!mk) return;
+          var nextMode = mk.default_mode === 'full' ? 'compact' : 'full';
+          patchMcpKey(mid, { default_mode: nextMode }, 'Đã chuyển ' + (mk.name || mid) + ' sang ' + fmtMcpModeLabel(nextMode) + '.');
+          return;
+        }
+
+        var scopeBtn = e.target.closest('[data-mcp-toggle-scope]');
+        if (scopeBtn) {
+          var sid = scopeBtn.getAttribute('data-mcp-toggle-scope');
+          var sk = ((mcpKeysState.data && mcpKeysState.data.keys) || []).find(function (x) { return String(x.id) === String(sid); });
+          if (!sk) return;
+          var nextScope = sk.scope === 'read_only' ? 'operator' : 'read_only';
+          patchMcpKey(sid, { scope: nextScope }, 'Đã chuyển quyền ' + (sk.name || sid) + ' sang ' + fmtMcpScopeLabel(nextScope) + '.');
+          return;
+        }
+
+        var enabledBtn = e.target.closest('[data-mcp-toggle-enabled]');
+        if (enabledBtn) {
+          var eid = enabledBtn.getAttribute('data-mcp-toggle-enabled');
+          var ek = ((mcpKeysState.data && mcpKeysState.data.keys) || []).find(function (x) { return String(x.id) === String(eid); });
+          if (!ek) return;
+          var nextEnabled = ek.enabled === false;
+          patchMcpKey(eid, { enabled: nextEnabled }, (nextEnabled ? 'Đã kích hoạt khóa ' : 'Đã tạm khóa ') + (ek.name || eid) + '.');
+          return;
+        }
+
+        var delInitBtn = e.target.closest('[data-mcp-delete-init]');
+        if (delInitBtn) {
+          mcpKeysState.confirmDeleteId = delInitBtn.getAttribute('data-mcp-delete-init');
+          renderMcpKeysList();
+          return;
+        }
+
+        var delCancelBtn = e.target.closest('[data-mcp-delete-cancel]');
+        if (delCancelBtn) {
+          mcpKeysState.confirmDeleteId = null;
+          renderMcpKeysList();
+          return;
+        }
+
+        var delConfirmBtn = e.target.closest('[data-mcp-delete-confirm]');
+        if (delConfirmBtn) {
+          deleteMcpKey(delConfirmBtn.getAttribute('data-mcp-delete-confirm'));
+        }
       });
     }
   }
@@ -5598,6 +6151,7 @@
     initTheme();
     initCommandPalette();
     initChangePasswordModal();
+    initMcpKeysModal();
     initMobileKpiToggle();
     initStickyCockpitBar();
     initAnalyticsTooltip();

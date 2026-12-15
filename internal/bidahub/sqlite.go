@@ -303,6 +303,37 @@ var bidahubSQLiteMigrations = []sqliteMigration{
 			return nil
 		},
 	},
+	{
+		Version: 202612150001,
+		Name:    "add_bidahub_mcp_keys_table",
+		Source:  "CREATE TABLE IF NOT EXISTS mcp_keys (...); CREATE INDEX IF NOT EXISTS idx_mcp_keys_token_hash ON mcp_keys(token_hash);",
+		Up: func(tx *sql.Tx) error {
+			stmts := []string{
+				`CREATE TABLE IF NOT EXISTS mcp_keys (
+					id TEXT PRIMARY KEY,
+					name TEXT NOT NULL,
+					token_hash TEXT NOT NULL UNIQUE,
+					token_hint TEXT NOT NULL,
+					scope TEXT NOT NULL DEFAULT 'operator',
+					default_mode TEXT NOT NULL DEFAULT 'compact',
+					enabled INTEGER NOT NULL DEFAULT 1,
+					created_by TEXT NOT NULL DEFAULT 'admin',
+					created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+					last_used_at DATETIME,
+					last_used_ip TEXT NOT NULL DEFAULT '',
+					calls_count INTEGER NOT NULL DEFAULT 0,
+					payload_json TEXT NOT NULL
+				);`,
+				`CREATE INDEX IF NOT EXISTS idx_mcp_keys_token_hash ON mcp_keys(token_hash);`,
+			}
+			for _, stmt := range stmts {
+				if _, err := tx.Exec(stmt); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 func resolveSQLiteAndJSONPaths(dataPath string) (sqlitePath, legacyJSONPath, mirrorJSONPath string) {
@@ -425,22 +456,23 @@ func runSQLiteMigrations(db *sql.DB) error {
 	return nil
 }
 
-func loadStateFromSQLite(db *sql.DB) (persistedState, bool, error) {
+func loadStateFromSQLite(db *sql.DB) (persistedState, map[string]*MCPKey, bool, error) {
 	var st persistedState
+	mcpKeys := make(map[string]*MCPKey)
 	if db == nil {
-		return st, false, nil
+		return st, mcpKeys, false, nil
 	}
 
 	// 1. Clubs
 	cRows, err := db.Query("SELECT payload_json FROM clubs ORDER BY rowid ASC")
 	if err != nil {
-		return st, false, err
+		return st, mcpKeys, false, err
 	}
 	for cRows.Next() {
 		var raw string
 		if err := cRows.Scan(&raw); err != nil {
 			_ = cRows.Close()
-			return st, false, err
+			return st, mcpKeys, false, err
 		}
 		var c Club
 		if err := json.Unmarshal([]byte(raw), &c); err == nil && c.ID != "" {
@@ -452,13 +484,13 @@ func loadStateFromSQLite(db *sql.DB) (persistedState, bool, error) {
 	// 2. Boxes
 	bRows, err := db.Query("SELECT payload_json FROM boxes ORDER BY rowid ASC")
 	if err != nil {
-		return st, false, err
+		return st, mcpKeys, false, err
 	}
 	for bRows.Next() {
 		var raw string
 		if err := bRows.Scan(&raw); err != nil {
 			_ = bRows.Close()
-			return st, false, err
+			return st, mcpKeys, false, err
 		}
 		var b Box
 		if err := json.Unmarshal([]byte(raw), &b); err == nil && b.ID != "" {
@@ -468,7 +500,7 @@ func loadStateFromSQLite(db *sql.DB) (persistedState, bool, error) {
 	_ = bRows.Close()
 
 	if len(st.Clubs) == 0 || len(st.Boxes) == 0 {
-		return st, false, nil
+		return st, mcpKeys, false, nil
 	}
 
 	// 3. Users
@@ -560,7 +592,55 @@ func loadStateFromSQLite(db *sql.DB) (persistedState, bool, error) {
 		_ = rows.Close()
 	}
 
-	return st, true, nil
+	// 9. MCPKeys (scan token_hash, calls_count, last_used_ip, last_used_at explicitly because TokenHash has json:"-")
+	if rows, err := db.Query(`
+		SELECT id, name, token_hash, token_hint, scope, default_mode, enabled,
+		       created_by, created_at, last_used_at, last_used_ip, calls_count, payload_json
+		FROM mcp_keys
+		ORDER BY created_at ASC, id ASC
+	`); err == nil {
+		for rows.Next() {
+			var id, name, tokenHash, tokenHint, scope, defaultMode, createdBy, lastUsedIP, raw string
+			var enabledInt int
+			var createdAt time.Time
+			var lastUsedAt sql.NullTime
+			var callsCount int64
+			if rows.Scan(
+				&id, &name, &tokenHash, &tokenHint, &scope, &defaultMode, &enabledInt,
+				&createdBy, &createdAt, &lastUsedAt, &lastUsedIP, &callsCount, &raw,
+			) == nil && id != "" {
+				var k MCPKey
+				if raw != "" {
+					_ = json.Unmarshal([]byte(raw), &k)
+				}
+				k.ID = id
+				if name != "" {
+					k.Name = name
+				}
+				k.TokenHash = tokenHash
+				k.TokenHint = tokenHint
+				k.Scope = scope
+				k.DefaultMode = defaultMode
+				k.Enabled = enabledInt != 0
+				k.CreatedBy = createdBy
+				if !createdAt.IsZero() {
+					k.CreatedAt = createdAt.UTC()
+				}
+				if lastUsedAt.Valid {
+					t := lastUsedAt.Time.UTC()
+					k.LastUsedAt = &t
+				} else {
+					k.LastUsedAt = nil
+				}
+				k.LastUsedIP = lastUsedIP
+				k.CallsCount = callsCount
+				mcpKeys[k.ID] = &k
+			}
+		}
+		_ = rows.Close()
+	}
+
+	return st, mcpKeys, true, nil
 }
 
 func upsertClubTx(tx *sql.Tx, c *Club, now time.Time) error {

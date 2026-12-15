@@ -63,6 +63,7 @@ type Server struct {
 	analyticsEpochsMu    sync.RWMutex
 	analyticsKnownEpochs map[string]string
 	coalescer            *analyticsCoalescer
+	mcp                  *MCPServer
 	stopOnce             sync.Once
 	stopCh               chan struct{}
 }
@@ -187,6 +188,7 @@ func NewServer(cfg Config) (*Server, error) {
 		analyticsKnownEpochs: make(map[string]string),
 		stopCh:               make(chan struct{}),
 	}
+	s.mcp = NewMCPServer(s)
 
 	if cfg.PollInterval > 0 {
 		go s.backgroundPollLoop(cfg.PollInterval)
@@ -250,6 +252,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 1. Public health check
 	if path == "/api/health" || path == "/healthz" {
 		s.handleHealth(w, r)
+		return
+	}
+
+	// 1b. OAuth / OIDC well-known discovery (MCP clients probe before using capability URL)
+	if isWellKnownOAuthPath(path) {
+		handleWellKnownOAuth(w, r)
+		return
+	}
+
+	// 1c. Capability-authenticated MCP endpoints (before web session auth so bad/missing tokens get 401 JSON)
+	if isMCPRoutePath(path) {
+		s.mcp.ServeHTTP(w, r)
 		return
 	}
 
@@ -364,6 +378,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 1-Click AR Admin SSO issuer
 	if path == "/fleet/api/ar-admin/sso" || path == "/api/ar-admin/sso" {
 		s.handleARAdminSSO(w, r, principal)
+		return
+	}
+
+	// Named MCP Keys Admin Management
+	if path == "/fleet/api/mcp/keys" || path == "/api/mcp/keys" ||
+		strings.HasPrefix(path, "/fleet/api/mcp/keys/") || strings.HasPrefix(path, "/api/mcp/keys/") {
+		s.handleMCPKeysRoute(w, r, principal)
 		return
 	}
 
