@@ -933,7 +933,6 @@
       text-decoration: none;
       overflow-wrap: anywhere;
       word-break: normal;
-      flex: 1 1 180px;
     }
 
     .portal-nvr-url:hover {
@@ -957,6 +956,155 @@
       font-size: 11px;
       line-height: 1.4;
       color: var(--text-muted);
+    }
+
+    .portal-nvr-row-main {
+      min-width: 0;
+      flex: 1 1 180px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .portal-nvr-row-lbl {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--text-muted);
+    }
+
+    .portal-nvr-cam-section {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm, 6px);
+      background: var(--surface);
+      overflow: hidden;
+    }
+
+    .portal-nvr-cam-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 6px 8px;
+      background: var(--bg-subtle);
+    }
+
+    .portal-nvr-cam-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .portal-nvr-cam-panel {
+      border-top: 1px solid var(--border);
+    }
+
+    .portal-nvr-cam-table-wrap {
+      max-height: 280px;
+      overflow-y: auto;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .portal-nvr-cam-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+    }
+
+    .portal-nvr-cam-table thead th {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      text-align: left;
+      padding: 5px 6px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--text-muted);
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    .portal-nvr-cam-table tbody td {
+      padding: 5px 6px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+
+    .portal-nvr-cam-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .portal-nvr-cam-head {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 2px;
+    }
+
+    .portal-nvr-cam-name {
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .portal-nvr-cam-meta {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .portal-nvr-cam-main-url {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--cyan);
+      text-decoration: none;
+      overflow-wrap: anywhere;
+      word-break: normal;
+    }
+
+    .portal-nvr-cam-main-url:hover {
+      text-decoration: underline;
+    }
+
+    .portal-nvr-cam-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      max-width: 145px;
+    }
+
+    @media (max-width: 640px) {
+      .portal-nvr-cam-table thead {
+        display: none;
+      }
+      .portal-nvr-cam-table,
+      .portal-nvr-cam-table tbody,
+      .portal-nvr-cam-table tr,
+      .portal-nvr-cam-table td {
+        display: block;
+        width: 100%;
+      }
+      .portal-nvr-cam-table tbody tr {
+        padding: 8px;
+        border-bottom: 1px solid var(--border);
+      }
+      .portal-nvr-cam-table tbody td {
+        padding: 2px 0;
+        border-bottom: none;
+      }
+      .portal-nvr-cam-actions {
+        max-width: none;
+      }
     }
 
     .portal-box-head {
@@ -2461,17 +2609,21 @@
             else if (btn) btn.textContent = orig;
           }, 1600);
         }
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(markCopied).catch(function () {});
-        } else {
+        function fallbackCopy() {
           var ta = document.createElement('textarea');
           ta.value = text;
+          ta.setAttribute('readonly', '');
           ta.style.position = 'fixed';
           ta.style.opacity = '0';
           document.body.appendChild(ta);
           ta.select();
           try { document.execCommand('copy'); markCopied(); } catch (_e) {}
           document.body.removeChild(ta);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(markCopied).catch(fallbackCopy);
+        } else {
+          fallbackCopy();
         }
       }
 
@@ -2538,6 +2690,155 @@
       var currentStoreUrl = '#';
       var currentCstoreUrl = '#';
       var currentModalQrUrl = '';
+      var expandedPortalCamKeys = {};
+
+      function sanitizePortalNvrUrl(raw) {
+        var s = String(raw || '').trim();
+        if (!s) return '';
+        try {
+          var u = new URL(s);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+          u.username = '';
+          u.password = '';
+          var parts = [];
+          var sawNvr = false;
+          u.searchParams.forEach(function (v, k) {
+            var kl = String(k || '').toLowerCase();
+            if (kl === 'key' || kl === 'token' || kl === 'pass') return;
+            if (kl === 'nvr') {
+              if (!sawNvr) { parts.push('nvr'); sawNvr = true; }
+              return;
+            }
+            parts.push(v === '' ? encodeURIComponent(k) : (encodeURIComponent(k) + '=' + encodeURIComponent(v)));
+          });
+          var cleanHash = '';
+          if (u.hash && u.hash.indexOf('#!/') === 0) {
+            var hqIdx = u.hash.indexOf('?');
+            var hPath = hqIdx >= 0 ? u.hash.slice(0, hqIdx) : u.hash;
+            if (/^#!\/\d+$/.test(hPath)) {
+              cleanHash = hPath;
+              if (hqIdx >= 0) {
+                var hParams = new URLSearchParams(u.hash.slice(hqIdx + 1));
+                var hParts = [];
+                hParams.forEach(function (hv, hk) {
+                  var hkl = String(hk || '').toLowerCase();
+                  if (hkl === 'key' || hkl === 'token' || hkl === 'pass') return;
+                  hParts.push(hv === '' ? encodeURIComponent(hk) : (encodeURIComponent(hk) + '=' + encodeURIComponent(hv)));
+                });
+                if (hParts.length) cleanHash += '?' + hParts.join('&');
+              }
+            }
+          }
+          return u.origin + (u.pathname || '/') + (parts.length ? ('?' + parts.join('&')) : '') + cleanHash;
+        } catch (_e) {
+          return '';
+        }
+      }
+
+      function renderPortalNvrRowHtml(labelText, url, copyText, openText, isPrimary) {
+        if (!url) return '';
+        var copyCls = isPrimary ? 'p-btn p-btn-primary portal-nvr-btn' : 'p-btn p-btn-subtle portal-nvr-btn';
+        return '<div class="portal-nvr-row">' +
+          '<div class="portal-nvr-row-main">' +
+            '<span class="portal-nvr-row-lbl">' + esc(labelText) + '</span>' +
+            '<a href="' + esc(url) + '" target="_blank" rel="noopener" class="portal-nvr-url mono">' + esc(url) + '</a>' +
+          '</div>' +
+          '<div class="portal-nvr-actions">' +
+            '<button type="button" class="' + copyCls + '" data-portal-copy-url="' + esc(url) + '">' + esc(copyText) + '</button>' +
+            '<a href="' + esc(url) + '" target="_blank" rel="noopener" class="p-btn portal-nvr-btn">' + esc(openText) + '</a>' +
+          '</div>' +
+        '</div>';
+      }
+
+      function renderPortalNvrBlock(boxId, item, isRescue) {
+        if (!item) return '';
+        var lanLiveUrl = sanitizePortalNvrUrl(item.lan_live_url);
+        var lanUrl = sanitizePortalNvrUrl(item.lan_nvr_url);
+        var pubLiveUrl = sanitizePortalNvrUrl(item.public_live_url);
+        var pubUrl = sanitizePortalNvrUrl(item.public_nvr_url);
+        var cams = Array.isArray(item.cameras) ? item.cameras : [];
+        if (!lanLiveUrl && !lanUrl && !pubLiveUrl && !pubUrl && !cams.length) return '';
+        var badgeText = item.ip_source === 'host_vip_proxy'
+          ? ('ARP Guard · VIP ' + esc(item.virtual_ip || ''))
+          : (item.ip_source === 'direct_vip'
+            ? ('VIP Rescue · ' + esc(item.virtual_ip || ''))
+            : (item.virtual_ip ? ('IP ảo ' + esc(item.virtual_ip)) : 'Link ?nvr'));
+        var badgeCls = item.ip_source === 'host_vip_proxy' || item.ip_source === 'public_only' ? 'p-badge-amber' : 'p-badge-cyan';
+        var takeoverBadge = item.auto_takeover_vip
+          ? (' <span class="p-badge mono" title="VIP dự phòng tự tiếp quản khi mất kết nối">Auto-Takeover · ' + esc(item.auto_takeover_vip) + '</span>')
+          : '';
+        var titleText = isRescue
+          ? ('Box Rescue: ' + (item.label || item.id || 'Rescue'))
+          : 'Xem Trực Tiếp, Cắt Cam (:2023) & Đầu Ghi (?nvr)';
+
+        var rowsHtml = '';
+        rowsHtml += renderPortalNvrRowHtml('Xem Trực Tiếp & Cắt Cam (:2023/#!/0)', lanLiveUrl, 'Copy Cắt Cam', 'Mở', true);
+        rowsHtml += renderPortalNvrRowHtml('Xem Đầu Ghi (:2023/?nvr)', lanUrl, 'Copy ?nvr', 'Mở ?nvr', false);
+        rowsHtml += renderPortalNvrRowHtml('Tên miền công khai — Cắt Cam (#!/0)', pubLiveUrl, 'Copy Public Live', 'Mở', false);
+        rowsHtml += renderPortalNvrRowHtml('Tên miền công khai — Đầu Ghi (?nvr)', pubUrl, 'Copy Public ?nvr', 'Mở', false);
+
+        var camSectionHtml = '';
+        if (cams.length > 0) {
+          var camKey = String(boxId || '') + '|' + (isRescue ? 'rescue' : 'box') + '|' + String(item.id || '') + '|' + String(item.virtual_ip || '');
+          var isOpen = !!expandedPortalCamKeys[camKey];
+          var firstTab = cams[0].tab_id || '0';
+          var lastTab = cams[cams.length - 1].tab_id || firstTab;
+          var camRows = cams.map(function (c) {
+            var cutUrl = sanitizePortalNvrUrl(c.lan_cut_url || c.public_cut_url || '');
+            var tabletUrl = sanitizePortalNvrUrl(c.lan_tablet_url || '');
+            var nvrCamUrl = sanitizePortalNvrUrl(c.lan_nvr_cam_url || '');
+            var pubCutUrl = sanitizePortalNvrUrl(c.public_cut_url || '');
+            var camTitle = c.name || c.cam_id || ('Bàn ' + c.index);
+            var copyLine = camTitle + (c.cam_id ? (' (' + c.cam_id + ')') : '') + ': ' + cutUrl;
+            return '<tr data-portal-cam-line="' + esc(copyLine) + '">' +
+              '<td>' +
+                '<div class="portal-nvr-cam-head">' +
+                  '<span class="portal-nvr-cam-name">' + esc(camTitle) + '</span>' +
+                  '<span class="portal-nvr-cam-meta mono">' + esc(c.cam_id || '') + ' · #!/' + esc(c.tab_id || '0') + '</span>' +
+                '</div>' +
+                (cutUrl
+                  ? ('<a href="' + esc(cutUrl) + '" target="_blank" rel="noopener" class="portal-nvr-cam-main-url mono">' + esc(cutUrl) + '</a>')
+                  : '<span class="portal-nvr-note">--</span>') +
+              '</td>' +
+              '<td>' +
+                '<div class="portal-nvr-cam-actions">' +
+                  (cutUrl ? ('<button type="button" class="p-btn p-btn-primary portal-nvr-btn" data-portal-copy-url="' + esc(cutUrl) + '">Copy Cắt Cam</button>') : '') +
+                  (tabletUrl ? ('<button type="button" class="p-btn p-btn-subtle portal-nvr-btn" data-portal-copy-url="' + esc(tabletUrl) + '" title="' + esc(tabletUrl) + '">Tablet</button>') : '') +
+                  (nvrCamUrl ? ('<button type="button" class="p-btn p-btn-subtle portal-nvr-btn" data-portal-copy-url="' + esc(nvrCamUrl) + '" title="' + esc(nvrCamUrl) + '">1-Cam NVR</button>') : '') +
+                  (pubCutUrl && pubCutUrl !== cutUrl ? ('<button type="button" class="p-btn p-btn-subtle portal-nvr-btn" data-portal-copy-url="' + esc(pubCutUrl) + '" title="' + esc(pubCutUrl) + '">Public</button>') : '') +
+                '</div>' +
+              '</td>' +
+            '</tr>';
+          }).join('');
+
+          camSectionHtml = '<div class="portal-nvr-cam-section' + (isOpen ? ' is-open' : '') + '">' +
+            '<div class="portal-nvr-cam-bar">' +
+              '<button type="button" class="p-btn p-btn-subtle portal-nvr-btn portal-nvr-cam-toggle" data-portal-toggle-cams="' + esc(camKey) + '" aria-expanded="' + (isOpen ? 'true' : 'false') + '">' +
+                '<span>' + (isOpen ? '▾' : '▸') + ' Từng camera (' + esc(cams.length) + ' · #!/' + esc(firstTab) + '..' + esc(lastTab) + ')</span>' +
+              '</button>' +
+              '<button type="button" class="p-btn p-btn-primary portal-nvr-btn" data-portal-copy-all="1">Copy tất cả (' + esc(cams.length) + ')</button>' +
+            '</div>' +
+            '<div class="portal-nvr-cam-panel"' + (isOpen ? '' : ' hidden') + '>' +
+              '<div class="portal-nvr-cam-table-wrap">' +
+                '<table class="portal-nvr-cam-table">' +
+                  '<thead><tr><th>Bàn / Link Cắt Cam (:2023/#!/…)</th><th>Sao chép nhanh</th></tr></thead>' +
+                  '<tbody>' + camRows + '</tbody>' +
+                '</table>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+        }
+
+        return '<div class="portal-nvr-box' + (isRescue ? ' is-rescue' : '') + '">' +
+          '<div class="portal-nvr-head">' +
+            '<span>' + esc(titleText) + (isRescue && item.camera_range ? (' · <span class="mono">' + esc(item.camera_range) + '</span>') : '') + '</span>' +
+            '<span><span class="p-badge ' + badgeCls + ' mono">' + badgeText + '</span>' + takeoverBadge + '</span>' +
+          '</div>' +
+          rowsHtml +
+          camSectionHtml +
+          (item.note ? ('<div class="portal-nvr-note">' + esc(item.note) + '</div>') : '') +
+        '</div>';
+      }
 
       function loadPortalStatus() {
         var token = getPortalToken();
@@ -2642,78 +2943,9 @@
                   '<div class="portal-tele-kv"><span class="portal-tele-k">Đầu ghi NVR</span><span class="portal-tele-v mono">' + esc(b.nvr_host || 'Trực tiếp Camera') + '</span></div>';
               }
 
-              function sanitizePortalNvrUrl(raw) {
-                var s = String(raw || '').trim();
-                if (!s) return '';
-                try {
-                  var u = new URL(s);
-                  if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
-                  u.username = '';
-                  u.password = '';
-                  u.hash = '';
-                  var parts = [];
-                  var sawNvr = false;
-                  u.searchParams.forEach(function (v, k) {
-                    var kl = String(k || '').toLowerCase();
-                    if (kl === 'key' || kl === 'token') return;
-                    if (kl === 'nvr') {
-                      if (!sawNvr) { parts.push('nvr'); sawNvr = true; }
-                      return;
-                    }
-                    parts.push(v === '' ? encodeURIComponent(k) : (encodeURIComponent(k) + '=' + encodeURIComponent(v)));
-                  });
-                  return u.origin + (u.pathname || '/') + (parts.length ? ('?' + parts.join('&')) : '');
-                } catch (_e) {
-                  return '';
-                }
-              }
-
-              function renderPortalNvrBlock(item, isRescue) {
-                if (!item) return '';
-                var lanUrl = sanitizePortalNvrUrl(item.lan_nvr_url);
-                var pubUrl = sanitizePortalNvrUrl(item.public_nvr_url);
-                if (!lanUrl && !pubUrl) return '';
-                var badgeText = item.ip_source === 'host_vip_proxy'
-                  ? ('ARP Guard · VIP ' + esc(item.virtual_ip || ''))
-                  : (item.ip_source === 'direct_vip'
-                    ? ('VIP Rescue · ' + esc(item.virtual_ip || ''))
-                    : (item.virtual_ip ? ('IP ảo ' + esc(item.virtual_ip)) : 'Link ?nvr'));
-                var badgeCls = item.ip_source === 'host_vip_proxy' || item.ip_source === 'public_only' ? 'p-badge-amber' : 'p-badge-cyan';
-                var titleText = isRescue
-                  ? ('Box Rescue: ' + (item.label || item.id || 'Rescue'))
-                  : 'Xem Đầu Ghi (?nvr · IP ảo LAN)';
-                var rowsHtml = '';
-                if (lanUrl) {
-                  rowsHtml += '<div class="portal-nvr-row">' +
-                    '<a href="' + esc(lanUrl) + '" target="_blank" rel="noopener" class="portal-nvr-url mono">' + esc(lanUrl) + '</a>' +
-                    '<div class="portal-nvr-actions">' +
-                      '<button type="button" class="p-btn p-btn-subtle portal-nvr-btn" data-portal-copy-url="' + esc(lanUrl) + '">Copy LAN</button>' +
-                      '<a href="' + esc(lanUrl) + '" target="_blank" rel="noopener" class="p-btn p-btn-primary portal-nvr-btn">Mở ?nvr</a>' +
-                    '</div>' +
-                  '</div>';
-                }
-                if (pubUrl) {
-                  rowsHtml += '<div class="portal-nvr-row">' +
-                    '<a href="' + esc(pubUrl) + '" target="_blank" rel="noopener" class="portal-nvr-url mono">' + esc(pubUrl) + '</a>' +
-                    '<div class="portal-nvr-actions">' +
-                      '<button type="button" class="p-btn p-btn-subtle portal-nvr-btn" data-portal-copy-url="' + esc(pubUrl) + '">Copy Public</button>' +
-                      '<a href="' + esc(pubUrl) + '" target="_blank" rel="noopener" class="p-btn portal-nvr-btn">Mở</a>' +
-                    '</div>' +
-                  '</div>';
-                }
-                return '<div class="portal-nvr-box' + (isRescue ? ' is-rescue' : '') + '">' +
-                  '<div class="portal-nvr-head">' +
-                    '<span>' + esc(titleText) + (isRescue && item.camera_range ? (' · <span class="mono">' + esc(item.camera_range) + '</span>') : '') + '</span>' +
-                    '<span class="p-badge ' + badgeCls + ' mono">' + badgeText + '</span>' +
-                  '</div>' +
-                  rowsHtml +
-                  (item.note ? ('<div class="portal-nvr-note">' + esc(item.note) + '</div>') : '') +
-                '</div>';
-              }
-
-              var nvrBlockHtml = renderPortalNvrBlock(b.nvr_link, false);
+              var nvrBlockHtml = renderPortalNvrBlock(b.id, b.nvr_link, false);
               var rescueBlocksHtml = Array.isArray(b.rescue_nvr_links)
-                ? b.rescue_nvr_links.map(function (r) { return renderPortalNvrBlock(r, true); }).join('')
+                ? b.rescue_nvr_links.map(function (r) { return renderPortalNvrBlock(b.id, r, true); }).join('')
                 : '';
 
               return '<article class="portal-box-card' + (isOnline ? '' : ' offline') + '">' +
@@ -3194,6 +3426,42 @@
       var portalBoxesGridEl = document.getElementById('portal-boxes-grid');
       if (portalBoxesGridEl) {
         portalBoxesGridEl.addEventListener('click', function (e) {
+          var toggleBtn = e.target.closest('[data-portal-toggle-cams]');
+          if (toggleBtn) {
+            e.preventDefault();
+            var camKey = toggleBtn.getAttribute('data-portal-toggle-cams') || '';
+            var sec = toggleBtn.closest('.portal-nvr-cam-section');
+            var panel = sec ? sec.querySelector('.portal-nvr-cam-panel') : null;
+            var nextOpen = panel ? panel.hasAttribute('hidden') : !expandedPortalCamKeys[camKey];
+            if (camKey) {
+              if (nextOpen) expandedPortalCamKeys[camKey] = true;
+              else delete expandedPortalCamKeys[camKey];
+            }
+            if (sec) sec.classList.toggle('is-open', nextOpen);
+            toggleBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+            var span = toggleBtn.querySelector('span');
+            if (span) {
+              span.textContent = span.textContent.replace(/^[▸▾]/, nextOpen ? '▾' : '▸');
+            }
+            if (panel) {
+              if (nextOpen) panel.removeAttribute('hidden');
+              else panel.setAttribute('hidden', '');
+            }
+            return;
+          }
+          var copyAllBtn = e.target.closest('[data-portal-copy-all]');
+          if (copyAllBtn) {
+            e.preventDefault();
+            var boxEl = copyAllBtn.closest('.portal-nvr-box');
+            if (!boxEl) return;
+            var lines = [];
+            boxEl.querySelectorAll('[data-portal-cam-line]').forEach(function (tr) {
+              var line = (tr.getAttribute('data-portal-cam-line') || '').trim();
+              if (line) lines.push(line);
+            });
+            if (lines.length) copyTextWithFeedback(lines.join('\n'), copyAllBtn);
+            return;
+          }
           var btn = e.target.closest('[data-portal-copy-url]');
           if (!btn) return;
           e.preventDefault();

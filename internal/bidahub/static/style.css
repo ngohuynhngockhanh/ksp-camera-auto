@@ -1649,6 +1649,138 @@ code {
   flex-wrap: wrap;
 }
 
+.nvr-cam-section {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle, rgba(15, 23, 42, 0.28));
+  overflow: hidden;
+}
+
+.nvr-cam-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+}
+
+.nvr-cam-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.nvr-cam-chevron {
+  transition: transform 0.16s ease;
+}
+
+.nvr-cam-section.is-open .nvr-cam-chevron {
+  transform: rotate(180deg);
+}
+
+.nvr-cam-panel {
+  border-top: 1px solid var(--border);
+  background: var(--surface, var(--card));
+}
+
+.nvr-cam-table-wrap {
+  max-height: 320px;
+  overflow-y: auto;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.nvr-cam-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.nvr-cam-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  text-align: left;
+  padding: 6px 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary);
+  background: var(--bg-subtle, rgba(15, 23, 42, 0.92));
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.nvr-cam-table tbody td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.nvr-cam-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.nvr-cam-name {
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.nvr-cam-meta {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.nvr-cam-main-url {
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--cyan);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.nvr-cam-main-url:hover {
+  text-decoration: underline;
+}
+
+.nvr-cam-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 175px;
+}
+
+@media (max-width: 640px) {
+  .nvr-cam-table thead {
+    display: none;
+  }
+  .nvr-cam-table,
+  .nvr-cam-table tbody,
+  .nvr-cam-table tr,
+  .nvr-cam-table td {
+    display: block;
+    width: 100%;
+  }
+  .nvr-cam-table tbody tr {
+    padding: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .nvr-cam-table tbody td {
+    padding: 2px 0;
+    border-bottom: none;
+  }
+  .nvr-cam-actions {
+    max-width: none;
+  }
+}
+
 .qr-card-url:hover {
   text-decoration: underline;
 }

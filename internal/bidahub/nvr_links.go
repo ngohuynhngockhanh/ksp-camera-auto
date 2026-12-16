@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 )
+
+const redbidaLANPort = "2023"
 
 func bareVIPHost(vip string) string {
 	v := strings.TrimSpace(vip)
@@ -128,6 +131,149 @@ func formatCamID(num int) string {
 	return fmt.Sprintf("camera%d", num)
 }
 
+func cameraTabID(localNum int) string {
+	if localNum <= 0 {
+		return "0"
+	}
+	if localNum <= 20 {
+		return strconv.Itoa(localNum - 1)
+	}
+	return strconv.Itoa(localNum + 3)
+}
+
+func sanitizeRescueVIPField(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if firstValidIPv4(s, false) != "" || firstValidIPv4(bareVIPHost(s), true) != "" {
+		return s
+	}
+	return ""
+}
+
+type boxCamNameLookup struct {
+	unitLabel string
+	byCamID   map[string]*Camera
+	byTableNo map[int]*Camera
+	monByMID  map[string]*ShinobiMonitor
+}
+
+func newBoxCamNameLookup(b *Box) boxCamNameLookup {
+	unitLabel := "Bàn"
+	if b != nil && (strings.EqualFold(b.Branding, "pickleball") || strings.Contains(strings.ToLower(b.ClubName), "pickleball")) {
+		unitLabel = "Sân"
+	}
+	l := boxCamNameLookup{unitLabel: unitLabel}
+	if b == nil {
+		return l
+	}
+	if len(b.Cameras) > 0 {
+		l.byCamID = make(map[string]*Camera, len(b.Cameras))
+		l.byTableNo = make(map[int]*Camera, len(b.Cameras))
+		for _, c := range b.Cameras {
+			if c == nil {
+				continue
+			}
+			if c.TableNo > 0 {
+				if _, exists := l.byTableNo[c.TableNo]; !exists {
+					l.byTableNo[c.TableNo] = c
+				}
+			}
+			if nameKey := strings.ToLower(strings.TrimSpace(c.Name)); nameKey != "" {
+				if _, exists := l.byCamID[nameKey]; !exists {
+					l.byCamID[nameKey] = c
+				}
+			}
+		}
+	}
+	if len(b.Monitors) > 0 {
+		l.monByMID = make(map[string]*ShinobiMonitor, len(b.Monitors))
+		for _, m := range b.Monitors {
+			if m == nil {
+				continue
+			}
+			if midKey := strings.ToLower(strings.TrimSpace(m.MID)); midKey != "" {
+				if _, exists := l.monByMID[midKey]; !exists {
+					l.monByMID[midKey] = m
+				}
+			}
+		}
+	}
+	return l
+}
+
+func (l boxCamNameLookup) friendlyName(globalNum int, camID string, localIdx int) string {
+	key := strings.ToLower(strings.TrimSpace(camID))
+	var c *Camera
+	if l.byCamID != nil {
+		c = l.byCamID[key]
+	}
+	if c == nil && l.byTableNo != nil {
+		c = l.byTableNo[globalNum]
+	}
+	if c != nil {
+		if tn := strings.TrimSpace(c.TableName); tn != "" {
+			return tn
+		}
+		if cn := strings.TrimSpace(c.Name); cn != "" && !strings.EqualFold(cn, camID) {
+			return cn
+		}
+	}
+	if l.monByMID != nil {
+		if m := l.monByMID[key]; m != nil {
+			if mn := strings.TrimSpace(m.Name); mn != "" && !strings.EqualFold(mn, camID) {
+				return mn
+			}
+		}
+	}
+	return fmt.Sprintf("%s %02d", l.unitLabel, localIdx)
+}
+
+func buildNVRLinkCameras(lookup boxCamNameLookup, count, offset int, lanHost, rescuePeer, pubOrigin string) []NVRLinkCamera {
+	if count <= 0 {
+		return nil
+	}
+	lanBase := ""
+	if lanHost != "" {
+		lanBase = "http://" + lanHost + ":" + redbidaLANPort
+	}
+	escapedPeer := ""
+	if rescuePeer != "" {
+		escapedPeer = url.QueryEscape(rescuePeer)
+	}
+
+	out := make([]NVRLinkCamera, 0, count)
+	for localIdx := 1; localIdx <= count; localIdx++ {
+		globalNum := offset + localIdx
+		camID := formatCamID(globalNum)
+		tabID := cameraTabID(localIdx)
+
+		item := NVRLinkCamera{
+			Index: localIdx,
+			CamID: camID,
+			Name:  lookup.friendlyName(globalNum, camID, localIdx),
+			TabID: tabID,
+		}
+		if lanBase != "" {
+			if escapedPeer != "" {
+				item.LANCutURL = fmt.Sprintf("%s/?rescue_peer=%s#!/%s", lanBase, escapedPeer, tabID)
+				item.LANTabletURL = fmt.Sprintf("%s/?rescue_peer=%s&show_toolbar_open=0#!/%s", lanBase, escapedPeer, tabID)
+				item.LANNVRCamURL = fmt.Sprintf("%s/nvr/%s?rescue_peer=%s", lanBase, url.PathEscape(camID), escapedPeer)
+			} else {
+				item.LANCutURL = fmt.Sprintf("%s/#!/%s", lanBase, tabID)
+				item.LANTabletURL = fmt.Sprintf("%s/?show_toolbar_open=0#!/%s", lanBase, tabID)
+				item.LANNVRCamURL = fmt.Sprintf("%s/nvr/%s", lanBase, url.PathEscape(camID))
+			}
+		}
+		if pubOrigin != "" {
+			item.PublicCutURL = fmt.Sprintf("%s/#!/%s", pubOrigin, tabID)
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
 // ParseRescuePeersJSON parses redbida-go's rescue_box_json value (either an array or single object),
 // returning enabled peers with CameraOffset > 0 and sanitized public URLs (zero secrets).
 func ParseRescuePeersJSON(raw string) []RescuePeer {
@@ -154,6 +300,7 @@ func ParseRescuePeersJSON(raw string) []RescuePeer {
 		p.Name = strings.TrimSpace(p.Name)
 		p.Iface = strings.TrimSpace(p.Iface)
 		p.VIP = strings.TrimSpace(p.VIP)
+		p.AutoTakeoverVIP = sanitizeRescueVIPField(p.AutoTakeoverVIP)
 		p.FRPCSubdomain = strings.TrimSpace(p.FRPCSubdomain)
 		p.UITitle = strings.TrimSpace(p.UITitle)
 		if p.PublicSiteURL != "" {
@@ -193,6 +340,7 @@ func SanitizeRescuePeers(peers []RescuePeer) []RescuePeer {
 	out := make([]RescuePeer, len(peers))
 	for i, p := range peers {
 		cp := p
+		cp.AutoTakeoverVIP = sanitizeRescueVIPField(cp.AutoTakeoverVIP)
 		if len(p.MatchHosts) > 0 {
 			cp.MatchHosts = append([]string(nil), p.MatchHosts...)
 		}
@@ -285,11 +433,12 @@ func rescuePeerPublicOrigin(p RescuePeer) string {
 	return ""
 }
 
-// BuildBoxNVRLinks builds secret-free ?nvr links for a Box and all of its active rescue peers.
+// BuildBoxNVRLinks builds secret-free :2023 Live/Cut and ?nvr links for a Box and all of its active rescue peers.
 func BuildBoxNVRLinks(b *Box) (NVRLinkInfo, []NVRLinkInfo) {
 	if b == nil {
 		return NVRLinkInfo{}, nil
 	}
+	lookup := newBoxCamNameLookup(b)
 	vip, ipSource := ResolveBoxVirtualIP(b)
 	label := strings.TrimSpace(b.Name)
 	if label == "" {
@@ -309,9 +458,12 @@ func BuildBoxNVRLinks(b *Box) (NVRLinkInfo, []NVRLinkInfo) {
 	}
 
 	lanURL := ""
+	lanLiveURL := ""
 	note := "Chưa cấu hình IP ảo LAN"
 	if vip != "" {
-		lanURL = "http://" + vip + "/?nvr"
+		lanBase := "http://" + vip + ":" + redbidaLANPort
+		lanURL = lanBase + "/?nvr"
+		lanLiveURL = lanBase + "/#!/0"
 		if ipSource == "virtual_ip" {
 			note = "IP ảo LAN cố định của Box"
 		} else {
@@ -319,24 +471,31 @@ func BuildBoxNVRLinks(b *Box) (NVRLinkInfo, []NVRLinkInfo) {
 		}
 	}
 
+	pubOrigin := ""
 	pubURL := ""
+	pubLiveURL := ""
 	if dom := strings.TrimSpace(b.StoreDomain); dom != "" {
 		if origin := sanitizePublicOriginURL(dom); origin != "" {
+			pubOrigin = origin
 			pubURL = origin + "/?nvr"
+			pubLiveURL = origin + "/#!/0"
 		}
 	}
 
 	primary := NVRLinkInfo{
-		ID:          b.ID,
-		Label:       label,
-		Kind:        "box",
-		VirtualIP:   vip,
-		IPSource:    ipSource,
-		LANURL:      lanURL,
-		PublicURL:   pubURL,
-		CameraCount: camCount,
-		CameraRange: camRange,
-		Note:        note,
+		ID:            b.ID,
+		Label:         label,
+		Kind:          "box",
+		VirtualIP:     vip,
+		IPSource:      ipSource,
+		LANURL:        lanURL,
+		LANLiveURL:    lanLiveURL,
+		PublicURL:     pubURL,
+		PublicLiveURL: pubLiveURL,
+		CameraCount:   camCount,
+		CameraRange:   camRange,
+		Cameras:       buildNVRLinkCameras(lookup, camCount, 0, vip, "", pubOrigin),
+		Note:          note,
 	}
 
 	peers := EffectiveBoxRescuePeers(b)
@@ -366,34 +525,57 @@ func BuildBoxNVRLinks(b *Box) (NVRLinkInfo, []NVRLinkInfo) {
 		if peerVIP == "" {
 			peerVIP = firstValidIPv4(bareVIPHost(p.VIP), true)
 		}
+		takeoverVIP := firstValidIPv4(p.AutoTakeoverVIP, false)
+		if takeoverVIP == "" {
+			takeoverVIP = firstValidIPv4(bareVIPHost(p.AutoTakeoverVIP), true)
+		}
 		origVIP := extractMatchHostIPv4(p.MatchHosts)
+		rPubOrigin := rescuePeerPublicOrigin(p)
 		rPubURL := ""
-		if origin := rescuePeerPublicOrigin(p); origin != "" {
-			rPubURL = origin + "/?nvr"
+		rPubLiveURL := ""
+		if rPubOrigin != "" {
+			rPubURL = rPubOrigin + "/?nvr"
+			rPubLiveURL = rPubOrigin + "/#!/0"
 		}
 
 		info := NVRLinkInfo{
-			ID:           peerName,
-			Label:        peerLabel,
-			Kind:         "rescue",
-			HostedBy:     b.ID,
-			OriginalVIP:  origVIP,
-			PublicURL:    rPubURL,
-			CameraOffset: p.CameraOffset,
-			CameraCount:  cnt,
-			CameraRange:  rRange,
+			ID:              peerName,
+			Label:           peerLabel,
+			Kind:            "rescue",
+			HostedBy:        b.ID,
+			OriginalVIP:     origVIP,
+			AutoTakeoverVIP: takeoverVIP,
+			PublicURL:       rPubURL,
+			PublicLiveURL:   rPubLiveURL,
+			CameraOffset:    p.CameraOffset,
+			CameraCount:     cnt,
+			CameraRange:     rRange,
 		}
 
+		camHost := ""
+		camRescuePeer := ""
 		if peerVIP != "" {
 			info.VirtualIP = peerVIP
 			info.IPSource = "direct_vip"
-			info.LANURL = "http://" + peerVIP + "/?nvr"
-			info.Note = fmt.Sprintf("IP ảo riêng đại diện Rescue trên LAN (qua %s)", b.ID)
+			lanBase := "http://" + peerVIP + ":" + redbidaLANPort
+			info.LANURL = lanBase + "/?nvr"
+			info.LANLiveURL = lanBase + "/#!/0"
+			camHost = peerVIP
+			if takeoverVIP != "" {
+				info.Note = fmt.Sprintf("IP ảo riêng đại diện Rescue trên LAN (qua %s · tự chiếm %s khi offline)", b.ID, takeoverVIP)
+			} else {
+				info.Note = fmt.Sprintf("IP ảo riêng đại diện Rescue trên LAN (qua %s)", b.ID)
+			}
 		} else if vip != "" {
 			info.VirtualIP = vip
 			info.IPSource = "host_vip_proxy"
 			if peerName != "" {
-				info.LANURL = "http://" + vip + "/?nvr&rescue_peer=" + url.QueryEscape(peerName)
+				qPeer := url.QueryEscape(peerName)
+				lanBase := "http://" + vip + ":" + redbidaLANPort
+				info.LANURL = lanBase + "/?nvr&rescue_peer=" + qPeer
+				info.LANLiveURL = lanBase + "/?rescue_peer=" + qPeer + "#!/0"
+				camHost = vip
+				camRescuePeer = peerName
 			}
 			if origVIP != "" {
 				info.Note = fmt.Sprintf("Giữ ARP LAN %s (vip trống) — mở LAN qua IP ảo máy đại diện %s (%s)", origVIP, vip, b.ID)
@@ -408,13 +590,14 @@ func BuildBoxNVRLinks(b *Box) (NVRLinkInfo, []NVRLinkInfo) {
 				info.Note = "Chưa có IP ảo LAN — sử dụng tên miền công khai"
 			}
 		}
+		info.Cameras = buildNVRLinkCameras(lookup, cnt, p.CameraOffset, camHost, camRescuePeer, rPubOrigin)
 		rescues = append(rescues, info)
 	}
 
 	return primary, rescues
 }
 
-// BuildClubNVRLinks collects all primary box and rescue peer ?nvr links for a club.
+// BuildClubNVRLinks collects all primary box and rescue peer ?nvr and :2023 Live/Cut links for a club.
 func BuildClubNVRLinks(boxes []*Box) []NVRLinkInfo {
 	if len(boxes) == 0 {
 		return nil
@@ -422,7 +605,7 @@ func BuildClubNVRLinks(boxes []*Box) []NVRLinkInfo {
 	out := make([]NVRLinkInfo, 0, len(boxes))
 	for _, b := range boxes {
 		primary, rescues := BuildBoxNVRLinks(b)
-		if primary.LANURL != "" || primary.PublicURL != "" {
+		if primary.LANURL != "" || primary.LANLiveURL != "" || primary.PublicURL != "" || primary.PublicLiveURL != "" {
 			out = append(out, primary)
 		}
 		out = append(out, rescues...)

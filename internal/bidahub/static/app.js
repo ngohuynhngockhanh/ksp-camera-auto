@@ -96,6 +96,7 @@
     expandedCameraIds: {},
     expandedRedbidaDomainIds: {},
     expandedRedbidaBoxIds: {},
+    expandedNvrCamCardKeys: {},
     lastFleetRenderSig: '',
     openCardMenuId: null,
     pendingFleetRender: false,
@@ -1090,7 +1091,7 @@
   }
 
   /* --------------------------------------------------------------------------
-     Billiard ?nvr Virtual IP & Rescue Copyable Link Helpers (Zero-Secret)
+     Billiard :2023 Live/Cut & ?nvr Virtual IP / Rescue Link Helpers (Zero-Secret)
      -------------------------------------------------------------------------- */
   function sanitizeNvrDisplayUrl(raw) {
     var s = String(raw || '').trim();
@@ -1100,12 +1101,11 @@
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
       u.username = '';
       u.password = '';
-      u.hash = '';
       var parts = [];
       var sawNvr = false;
       u.searchParams.forEach(function (v, k) {
         var kl = String(k || '').toLowerCase();
-        if (kl === 'key' || kl === 'token') return;
+        if (kl === 'key' || kl === 'token' || kl === 'pass') return;
         if (kl === 'nvr') {
           if (!sawNvr) {
             parts.push('nvr');
@@ -1115,7 +1115,25 @@
         }
         parts.push(v === '' ? encodeURIComponent(k) : (encodeURIComponent(k) + '=' + encodeURIComponent(v)));
       });
-      return u.origin + (u.pathname || '/') + (parts.length ? ('?' + parts.join('&')) : '');
+      var cleanHash = '';
+      if (u.hash && u.hash.indexOf('#!/') === 0) {
+        var hqIdx = u.hash.indexOf('?');
+        var hPath = hqIdx >= 0 ? u.hash.slice(0, hqIdx) : u.hash;
+        if (/^#!\/\d+$/.test(hPath)) {
+          cleanHash = hPath;
+          if (hqIdx >= 0) {
+            var hParams = new URLSearchParams(u.hash.slice(hqIdx + 1));
+            var hParts = [];
+            hParams.forEach(function (hv, hk) {
+              var hkl = String(hk || '').toLowerCase();
+              if (hkl === 'key' || hkl === 'token' || hkl === 'pass') return;
+              hParts.push(hv === '' ? encodeURIComponent(hk) : (encodeURIComponent(hk) + '=' + encodeURIComponent(hv)));
+            });
+            if (hParts.length) cleanHash += '?' + hParts.join('&');
+          }
+        }
+      }
+      return u.origin + (u.pathname || '/') + (parts.length ? ('?' + parts.join('&')) : '') + cleanHash;
     } catch (_e) {
       return '';
     }
@@ -1197,6 +1215,82 @@
     }
   }
 
+  function cameraTabIdClient(localNum) {
+    var n = Number(localNum || 0);
+    if (n <= 0) return '0';
+    if (n <= 20) return String(n - 1);
+    return String(n + 3);
+  }
+
+  function formatCamIdClient(num) {
+    var n = Number(num || 0);
+    return n < 10 ? ('camera0' + n) : ('camera' + n);
+  }
+
+  function resolveCamFriendlyNameClient(b, globalNum, camId, localIdx) {
+    var unitLabel = (b && (String(b.branding || '').toLowerCase() === 'pickleball' || String(b.club_name || '').toLowerCase().indexOf('pickleball') !== -1))
+      ? 'Sân'
+      : 'Bàn';
+    var cams = (b && Array.isArray(b.cameras)) ? b.cameras : [];
+    var camKey = String(camId || '').toLowerCase();
+    for (var i = 0; i < cams.length; i++) {
+      var c = cams[i];
+      if (!c) continue;
+      if (String(c.name || '').trim().toLowerCase() === camKey || Number(c.table_no || 0) === globalNum) {
+        if (c.table_name && String(c.table_name).trim()) return String(c.table_name).trim();
+        if (c.name && String(c.name).trim() && String(c.name).trim().toLowerCase() !== camKey) return String(c.name).trim();
+      }
+    }
+    var mons = (b && Array.isArray(b.monitors)) ? b.monitors : [];
+    for (var j = 0; j < mons.length; j++) {
+      var m = mons[j];
+      if (!m) continue;
+      if (String(m.mid || '').trim().toLowerCase() === camKey && m.name && String(m.name).trim() && String(m.name).trim().toLowerCase() !== camKey) {
+        return String(m.name).trim();
+      }
+    }
+    return unitLabel + ' ' + (localIdx < 10 ? ('0' + localIdx) : String(localIdx));
+  }
+
+  function buildClientNvrCameras(b, count, offset, lanHost, rescuePeer, pubOrigin) {
+    var cnt = Number(count || 0);
+    if (cnt <= 0) return [];
+    var lanBase = lanHost ? ('http://' + lanHost + ':2023') : '';
+    var escPeer = rescuePeer ? encodeURIComponent(rescuePeer) : '';
+    var list = [];
+    for (var localIdx = 1; localIdx <= cnt; localIdx++) {
+      var globalNum = offset + localIdx;
+      var camId = formatCamIdClient(globalNum);
+      var tabId = cameraTabIdClient(localIdx);
+      var row = {
+        index: localIdx,
+        cam_id: camId,
+        name: resolveCamFriendlyNameClient(b, globalNum, camId, localIdx),
+        tab_id: tabId,
+        lan_cut_url: '',
+        lan_tablet_url: '',
+        lan_nvr_cam_url: '',
+        public_cut_url: ''
+      };
+      if (lanBase) {
+        if (escPeer) {
+          row.lan_cut_url = lanBase + '/?rescue_peer=' + escPeer + '#!/' + tabId;
+          row.lan_tablet_url = lanBase + '/?rescue_peer=' + escPeer + '&show_toolbar_open=0#!/' + tabId;
+          row.lan_nvr_cam_url = lanBase + '/nvr/' + encodeURIComponent(camId) + '?rescue_peer=' + escPeer;
+        } else {
+          row.lan_cut_url = lanBase + '/#!/' + tabId;
+          row.lan_tablet_url = lanBase + '/?show_toolbar_open=0#!/' + tabId;
+          row.lan_nvr_cam_url = lanBase + '/nvr/' + encodeURIComponent(camId);
+        }
+      }
+      if (pubOrigin) {
+        row.public_cut_url = pubOrigin + '/#!/' + tabId;
+      }
+      list.push(row);
+    }
+    return list;
+  }
+
   function resolveBoxNvrLinksClient(b, serverNvrLinks) {
     if (serverNvrLinks && serverNvrLinks.primary) {
       return {
@@ -1214,7 +1308,11 @@
     }
     var storeOrigin = sanitizePublicOriginUrlClient((b && b.store_domain) || '');
     var pubUrl = storeOrigin ? (storeOrigin + '/?nvr') : '';
-    var lanUrl = vip ? ('http://' + vip + '/?nvr') : '';
+    var pubLiveUrl = storeOrigin ? (storeOrigin + '/#!/0') : '';
+    var lanUrl = vip ? ('http://' + vip + ':2023/?nvr') : '';
+    var lanLiveUrl = vip ? ('http://' + vip + ':2023/#!/0') : '';
+    var camCount = Number((b && b.cameras_count) || (b && Array.isArray(b.cameras) ? b.cameras.length : 0) || 0);
+    var camRange = camCount > 0 ? (formatCamIdClient(1) + '..' + formatCamIdClient(camCount)) : '';
     var primary = {
       id: boxId,
       label: (b && (b.name || b.box_name || b.club_name)) || boxId,
@@ -1222,8 +1320,12 @@
       virtual_ip: vip,
       ip_source: ipSource,
       lan_nvr_url: lanUrl,
+      lan_live_url: lanLiveUrl,
       public_nvr_url: pubUrl,
-      camera_count: (b && b.cameras_count) || 0,
+      public_live_url: pubLiveUrl,
+      camera_count: camCount,
+      camera_range: camRange,
+      cameras: buildClientNvrCameras(b, camCount, 0, vip, '', storeOrigin),
       note: vip ? (ipSource === 'virtual_ip' ? 'IP ảo LAN cố định của Box' : 'IP LAN của Box (chưa cấu hình IP ảo riêng)') : 'Chưa cấu hình IP ảo LAN'
     };
 
@@ -1231,6 +1333,7 @@
     var rescues = peers.map(function (p) {
       var pName = String(p.name || '').trim();
       var pVip = extractFirstBareIPv4(p.vip || '', false) || extractFirstBareIPv4(p.vip || '', true);
+      var takeoverVip = extractFirstBareIPv4(p.auto_takeover_vip || '', false) || extractFirstBareIPv4(p.auto_takeover_vip || '', true);
       var matchHosts = Array.isArray(p.match_hosts) ? p.match_hosts : [];
       var origVip = '';
       var matchDom = '';
@@ -1247,23 +1350,36 @@
         rOrigin = sanitizePublicOriginUrlClient(matchDom);
       }
       var rPub = rOrigin ? (rOrigin + '/?nvr') : '';
+      var rPubLive = rOrigin ? (rOrigin + '/#!/0') : '';
       var offset = Number(p.camera_offset || 0);
       var cnt = Number(p.camera_count || 0) || 16;
-      var fmtCam = function (n) { return n < 10 ? ('camera0' + n) : ('camera' + n); };
-      var rRange = fmtCam(offset + 1) + '..' + fmtCam(offset + cnt);
+      var rRange = formatCamIdClient(offset + 1) + '..' + formatCamIdClient(offset + cnt);
       var rLan = '';
+      var rLanLive = '';
       var rSource = 'public_only';
       var rNote = 'Chưa có IP ảo LAN — sử dụng tên miền công khai';
       var effVip = '';
+      var camHost = '';
+      var camPeer = '';
       if (pVip) {
         effVip = pVip;
         rSource = 'direct_vip';
-        rLan = 'http://' + pVip + '/?nvr';
-        rNote = 'IP ảo riêng đại diện Rescue trên LAN (qua ' + boxId + ')';
+        rLan = 'http://' + pVip + ':2023/?nvr';
+        rLanLive = 'http://' + pVip + ':2023/#!/0';
+        camHost = pVip;
+        rNote = takeoverVip
+          ? ('IP ảo riêng đại diện Rescue trên LAN (qua ' + boxId + ' · tự chiếm ' + takeoverVip + ' khi offline)')
+          : ('IP ảo riêng đại diện Rescue trên LAN (qua ' + boxId + ')');
       } else if (vip) {
         effVip = vip;
         rSource = 'host_vip_proxy';
-        rLan = pName ? ('http://' + vip + '/?nvr&rescue_peer=' + encodeURIComponent(pName)) : '';
+        if (pName) {
+          var escP = encodeURIComponent(pName);
+          rLan = 'http://' + vip + ':2023/?nvr&rescue_peer=' + escP;
+          rLanLive = 'http://' + vip + ':2023/?rescue_peer=' + escP + '#!/0';
+          camHost = vip;
+          camPeer = pName;
+        }
         rNote = origVip
           ? ('Giữ ARP LAN ' + origVip + ' (vip trống) — mở LAN qua IP ảo máy đại diện ' + vip + ' (' + boxId + ')')
           : ('Chưa gán VIP riêng — mở LAN qua IP ảo máy đại diện ' + vip + ' (' + boxId + ')');
@@ -1277,12 +1393,16 @@
         hosted_by: boxId,
         virtual_ip: effVip,
         original_vip: origVip,
+        auto_takeover_vip: takeoverVip,
         ip_source: rSource,
         lan_nvr_url: rLan,
+        lan_live_url: rLanLive,
         public_nvr_url: rPub,
+        public_live_url: rPubLive,
         camera_offset: offset,
         camera_count: cnt,
         camera_range: rRange,
+        cameras: buildClientNvrCameras(b, cnt, offset, camHost, camPeer, rOrigin),
         note: rNote
       };
     });
@@ -1291,33 +1411,100 @@
 
   function nvrSourceBadgeHtml(item) {
     if (!item) return '';
+    var mainBadge = '';
     switch (item.ip_source) {
       case 'virtual_ip':
-        return '<span class="badge badge-emerald mono">IP ảo · ' + esc(item.virtual_ip) + '</span>';
+        mainBadge = '<span class="badge badge-emerald mono">IP ảo · ' + esc(item.virtual_ip) + '</span>';
+        break;
       case 'lan_ip':
-        return '<span class="badge badge-cyan mono">LAN · ' + esc(item.virtual_ip) + '</span>';
+        mainBadge = '<span class="badge badge-cyan mono">LAN · ' + esc(item.virtual_ip) + '</span>';
+        break;
       case 'direct_vip':
-        return '<span class="badge badge-emerald mono">VIP Rescue · ' + esc(item.virtual_ip) + '</span>';
+        mainBadge = '<span class="badge badge-emerald mono">VIP Rescue · ' + esc(item.virtual_ip) + '</span>';
+        break;
       case 'host_vip_proxy':
-        return '<span class="badge badge-amber mono">ARP Guard · qua VIP ' + esc(item.virtual_ip) + '</span>';
+        mainBadge = '<span class="badge badge-amber mono">ARP Guard · qua VIP ' + esc(item.virtual_ip) + '</span>';
+        break;
       case 'public_only':
-        return '<span class="badge badge-amber">Tên miền công khai</span>';
+        mainBadge = '<span class="badge badge-amber">Tên miền công khai</span>';
+        break;
       default:
-        return item.virtual_ip ? ('<span class="badge badge-cyan mono">' + esc(item.virtual_ip) + '</span>') : '';
+        mainBadge = item.virtual_ip ? ('<span class="badge badge-cyan mono">' + esc(item.virtual_ip) + '</span>') : '';
     }
+    var takeoverBadge = item.auto_takeover_vip
+      ? (' <span class="badge badge-neutral mono" title="VIP dự phòng tự tiếp quản khi trạm gốc mất kết nối">Auto-Takeover · ' + esc(item.auto_takeover_vip) + '</span>')
+      : '';
+    return mainBadge + takeoverBadge;
   }
 
-  function renderNvrLinkRowHtml(kindLabel, rawUrl, copyBtnText) {
+  function renderNvrLinkRowHtml(kindLabel, rawUrl, copyBtnText, isPrimaryAction) {
     var url = sanitizeNvrDisplayUrl(rawUrl);
     if (!url) return '';
+    var copyCls = isPrimaryAction ? 'btn btn-xs btn-cyan' : 'btn btn-xs';
     return '<div class="nvr-vip-row">' +
       '<div class="nvr-vip-row-main">' +
         '<span class="nvr-vip-row-lbl">' + esc(kindLabel) + '</span>' +
         '<a href="' + esc(url) + '" target="_blank" rel="noopener" class="mono nvr-vip-url">' + esc(url) + '</a>' +
       '</div>' +
       '<div class="nvr-vip-row-actions">' +
-        '<button type="button" class="btn btn-xs btn-cyan" data-copy-nvr-url="' + esc(url) + '">' + esc(copyBtnText || 'Copy ?nvr') + '</button>' +
+        '<button type="button" class="' + copyCls + '" data-copy-nvr-url="' + esc(url) + '">' + esc(copyBtnText || 'Copy') + '</button>' +
         '<a href="' + esc(url) + '" target="_blank" rel="noopener" class="btn btn-xs">Mở</a>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderNvrCamerasTableHtml(item) {
+    var cams = (item && Array.isArray(item.cameras)) ? item.cameras : [];
+    if (!cams.length) return '';
+    var cardKey = (item.kind || 'box') + '|' + (item.id || '') + '|' + (item.virtual_ip || '');
+    var isOpen = !!state.expandedNvrCamCardKeys[cardKey];
+    var firstTab = cams[0].tab_id || '0';
+    var lastTab = cams[cams.length - 1].tab_id || firstTab;
+
+    var rowsHtml = cams.map(function (c) {
+      var cutUrl = sanitizeNvrDisplayUrl(c.lan_cut_url || c.public_cut_url || '');
+      var tabletUrl = sanitizeNvrDisplayUrl(c.lan_tablet_url || '');
+      var nvrCamUrl = sanitizeNvrDisplayUrl(c.lan_nvr_cam_url || '');
+      var pubCutUrl = sanitizeNvrDisplayUrl(c.public_cut_url || '');
+      var camTitle = c.name || c.cam_id || ('Bàn ' + c.index);
+      var copyLine = camTitle + (c.cam_id ? (' (' + c.cam_id + ')') : '') + ': ' + cutUrl;
+
+      return '<tr data-cam-copy-line="' + esc(copyLine) + '">' +
+        '<td>' +
+          '<div class="nvr-cam-name">' + esc(camTitle) + '</div>' +
+          '<div class="mono nvr-cam-meta">' + esc(c.cam_id || '') + ' · #!/<span>' + esc(c.tab_id || '0') + '</span></div>' +
+        '</td>' +
+        '<td>' +
+          (cutUrl
+            ? ('<a href="' + esc(cutUrl) + '" target="_blank" rel="noopener" class="mono nvr-cam-main-url">' + esc(cutUrl) + '</a>')
+            : '<span class="text-secondary">--</span>') +
+        '</td>' +
+        '<td>' +
+          '<div class="nvr-cam-actions">' +
+            (cutUrl ? ('<button type="button" class="btn btn-xs btn-cyan" data-copy-nvr-url="' + esc(cutUrl) + '">Copy Cắt Cam</button>') : '') +
+            (tabletUrl ? ('<button type="button" class="btn btn-xs" data-copy-nvr-url="' + esc(tabletUrl) + '" title="Màn hình Tablet ẩn thanh công cụ: ' + esc(tabletUrl) + '">Tablet</button>') : '') +
+            (nvrCamUrl ? ('<button type="button" class="btn btn-xs" data-copy-nvr-url="' + esc(nvrCamUrl) + '" title="Mở nhanh 1-Cam NVR: ' + esc(nvrCamUrl) + '">1-Cam NVR</button>') : '') +
+            (pubCutUrl && pubCutUrl !== cutUrl ? ('<button type="button" class="btn btn-xs" data-copy-nvr-url="' + esc(pubCutUrl) + '" title="Link QR công khai: ' + esc(pubCutUrl) + '">Public</button>') : '') +
+          '</div>' +
+        '</td>' +
+      '</tr>';
+    }).join('');
+
+    return '<div class="nvr-cam-section' + (isOpen ? ' is-open' : '') + '">' +
+      '<div class="nvr-cam-bar">' +
+        '<button type="button" class="btn btn-xs nvr-cam-toggle" data-toggle-nvr-cams="' + esc(cardKey) + '" aria-expanded="' + (isOpen ? 'true' : 'false') + '">' +
+          svgIcon('chevronDown', 'ui-icon-sm nvr-cam-chevron') +
+          '<span>Từng camera (' + esc(cams.length) + ' · #!/<span>' + esc(firstTab) + '..' + esc(lastTab) + '</span>)</span>' +
+        '</button>' +
+        '<button type="button" class="btn btn-xs btn-cyan" data-copy-nvr-all="1">Copy tất cả (' + esc(cams.length) + ')</button>' +
+      '</div>' +
+      '<div class="nvr-cam-panel"' + (isOpen ? '' : ' hidden') + '>' +
+        '<div class="nvr-cam-table-wrap">' +
+          '<table class="nvr-cam-table">' +
+            '<thead><tr><th>Bàn / Kênh</th><th>Link Trực Tiếp &amp; Cắt Cam (:2023/#!/…)</th><th>Sao chép nhanh</th></tr></thead>' +
+            '<tbody>' + rowsHtml + '</tbody>' +
+          '</table>' +
+        '</div>' +
       '</div>' +
     '</div>';
   }
@@ -1341,11 +1528,17 @@
       metaParts.push('IP gốc ARP: ' + item.original_vip);
     }
 
-    var lanLabel = item.ip_source === 'host_vip_proxy'
-      ? 'Link ?nvr LAN (qua IP ảo máy đại diện)'
-      : 'Link ?nvr IP ảo LAN';
-    var lanRow = renderNvrLinkRowHtml(lanLabel, item.lan_nvr_url, 'Copy LAN');
-    var pubRow = renderNvrLinkRowHtml('Link ?nvr Tên miền công khai', item.public_nvr_url, 'Copy Public');
+    var lanLiveLabel = item.ip_source === 'host_vip_proxy'
+      ? 'Xem Trực Tiếp & Cắt Cam (:2023/#!/0 · qua VIP đại diện)'
+      : 'Xem Trực Tiếp & Cắt Cam (:2023/#!/0)';
+    var lanNvrLabel = item.ip_source === 'host_vip_proxy'
+      ? 'Xem Đầu Ghi (:2023/?nvr · qua VIP đại diện)'
+      : 'Xem Đầu Ghi (:2023/?nvr)';
+    var lanLiveRow = renderNvrLinkRowHtml(lanLiveLabel, item.lan_live_url, 'Copy Cắt Cam', true);
+    var lanNvrRow = renderNvrLinkRowHtml(lanNvrLabel, item.lan_nvr_url, 'Copy ?nvr', false);
+    var pubLiveRow = renderNvrLinkRowHtml('Tên miền công khai — Cắt Cam (#!/0)', item.public_live_url, 'Copy Public Live', false);
+    var pubNvrRow = renderNvrLinkRowHtml('Tên miền công khai — Đầu Ghi (?nvr)', item.public_nvr_url, 'Copy Public ?nvr', false);
+    var camTableHtml = renderNvrCamerasTableHtml(item);
 
     return '<article class="nvr-vip-card' + (isRescue ? ' is-rescue' : '') + '" data-nvr-card-id="' + esc(item.id || '') + '" data-nvr-card-kind="' + esc(item.kind || '') + '">' +
       '<div class="nvr-vip-card-head">' +
@@ -1355,15 +1548,18 @@
         '</div>' +
         '<div>' + nvrSourceBadgeHtml(item) + '</div>' +
       '</div>' +
-      lanRow +
-      pubRow +
+      lanLiveRow +
+      lanNvrRow +
+      pubLiveRow +
+      pubNvrRow +
+      camTableHtml +
       (item.note ? ('<div class="nvr-vip-note">' + esc(item.note) + '</div>') : '') +
     '</article>';
   }
 
-  function copyNvrLinkWithFeedback(url, btn) {
-    var clean = sanitizeNvrDisplayUrl(url);
-    if (!clean) return;
+  function copyRawTextWithFeedback(text, btn, toastMsg) {
+    var val = String(text || '').trim();
+    if (!val) return;
     var finish = function () {
       if (btn) {
         if (!btn.dataset.origText) btn.dataset.origText = btn.textContent;
@@ -1372,15 +1568,15 @@
         btn.textContent = 'Đã copy!';
         btn._copyTimer = setTimeout(function () {
           btn.classList.remove('btn-copied');
-          btn.textContent = btn.dataset.origText || 'Copy ?nvr';
+          btn.textContent = btn.dataset.origText || 'Copy';
         }, 1800);
       }
-      showToast('Đã sao chép link ?nvr: ' + clean);
+      showToast(toastMsg || ('Đã sao chép: ' + val));
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(clean).then(finish).catch(function () {
+      navigator.clipboard.writeText(val).then(finish).catch(function () {
         var ta = document.createElement('textarea');
-        ta.value = clean;
+        ta.value = val;
         ta.setAttribute('readonly', '');
         ta.style.position = 'fixed';
         ta.style.top = '-9999px';
@@ -1392,7 +1588,7 @@
       });
     } else {
       var ta = document.createElement('textarea');
-      ta.value = clean;
+      ta.value = val;
       ta.setAttribute('readonly', '');
       ta.style.position = 'fixed';
       ta.style.top = '-9999px';
@@ -1402,6 +1598,12 @@
       document.body.removeChild(ta);
       finish();
     }
+  }
+
+  function copyNvrLinkWithFeedback(url, btn) {
+    var clean = sanitizeNvrDisplayUrl(url);
+    if (!clean) return;
+    copyRawTextWithFeedback(clean, btn, 'Đã sao chép link: ' + clean);
   }
 
   /* 7-column consolidated Fleet table — Desktop (>=768px) */
@@ -1450,6 +1652,7 @@
       var rxMbps = b.rx_mbps !== undefined ? Number(b.rx_mbps).toFixed(1) : '0.0';
       var nvrBundle = resolveBoxNvrLinksClient(b);
       var bestNvrUrl = sanitizeNvrDisplayUrl((nvrBundle.primary && (nvrBundle.primary.lan_nvr_url || nvrBundle.primary.public_nvr_url)) || '');
+      var bestLiveUrl = sanitizeNvrDisplayUrl((nvrBundle.primary && (nvrBundle.primary.lan_live_url || nvrBundle.primary.public_live_url)) || '');
       var vipDisplay = (nvrBundle.primary && nvrBundle.primary.virtual_ip) || '';
       var rescueCount = nvrBundle.rescues.length;
 
@@ -1484,6 +1687,7 @@
         '<td data-label="Thao Tác">' +
           '<div class="action-btn-row">' +
             '<button type="button" class="btn btn-xs btn-cyan" data-open-box="' + esc(boxId) + '">Chi tiết</button>' +
+            (bestLiveUrl ? ('<button type="button" class="btn btn-xs" data-copy-nvr-url="' + esc(bestLiveUrl) + '" title="Sao chép link Cắt Cam IP ảo: ' + esc(bestLiveUrl) + '">Cắt Cam</button>') : '') +
             (bestNvrUrl ? ('<button type="button" class="btn btn-xs" data-copy-nvr-url="' + esc(bestNvrUrl) + '" title="Sao chép link ?nvr IP ảo: ' + esc(bestNvrUrl) + '">Copy ?nvr</button>') : '') +
             '<a href="/fleet/proxy/' + encodeURIComponent(boxId) + '/kspcam/" target="_blank" rel="noopener" class="btn btn-xs">kspcam</a>' +
             '<a href="/fleet/proxy/' + encodeURIComponent(boxId) + '/shinobi/" target="_blank" rel="noopener" class="btn btn-xs">Shinobi</a>' +
@@ -1581,6 +1785,7 @@
         : '';
       var mNvrBundle = resolveBoxNvrLinksClient(b);
       var mBestNvr = sanitizeNvrDisplayUrl((mNvrBundle.primary && (mNvrBundle.primary.lan_nvr_url || mNvrBundle.primary.public_nvr_url)) || '');
+      var mBestLive = sanitizeNvrDisplayUrl((mNvrBundle.primary && (mNvrBundle.primary.lan_live_url || mNvrBundle.primary.public_live_url)) || '');
       var mVip = (mNvrBundle.primary && mNvrBundle.primary.virtual_ip) || '';
       var mRescueCount = mNvrBundle.rescues.length;
 
@@ -1641,6 +1846,7 @@
 
           '<div class="mrow-actions">' +
             '<button type="button" class="btn btn-cyan mrow-act-btn" data-open-box="' + esc(boxId) + '">Chi tiết</button>' +
+            (mBestLive ? ('<button type="button" class="btn mrow-act-btn" data-copy-nvr-url="' + esc(mBestLive) + '">Cắt Cam</button>') : '') +
             (mBestNvr ? ('<button type="button" class="btn mrow-act-btn" data-copy-nvr-url="' + esc(mBestNvr) + '">Copy ?nvr</button>') : '') +
             '<a href="/fleet/proxy/' + encodeURIComponent(boxId) + '/kspcam/" target="_blank" rel="noopener" class="btn mrow-act-btn">kspcam</a>' +
             '<a href="/fleet/proxy/' + encodeURIComponent(boxId) + '/shinobi/" target="_blank" rel="noopener" class="btn mrow-act-btn">Shinobi</a>' +
@@ -2543,11 +2749,14 @@
           var rbNvr = b.nvr_link || resolveBoxNvrLinksClient(b).primary;
           var rbRescues = Array.isArray(b.rescue_nvr_links) ? b.rescue_nvr_links : resolveBoxNvrLinksClient(b).rescues;
           var rbNvrUrl = sanitizeNvrDisplayUrl((rbNvr && (rbNvr.lan_nvr_url || rbNvr.public_nvr_url)) || '');
+          var rbLiveUrl = sanitizeNvrDisplayUrl((rbNvr && (rbNvr.lan_live_url || rbNvr.public_live_url)) || '');
           var rbRescueChips = rbRescues.map(function (r) {
+            var rLive = sanitizeNvrDisplayUrl(r.lan_live_url || r.public_live_url || '');
             var rUrl = sanitizeNvrDisplayUrl(r.lan_nvr_url || r.public_nvr_url || '');
-            return rUrl
-              ? '<button type="button" class="btn btn-xs" data-copy-nvr-url="' + esc(rUrl) + '" title="' + esc(r.note || rUrl) + '">Rescue ' + esc(r.id || r.label) + ' ?nvr</button>'
-              : '';
+            var chip = '';
+            if (rLive) chip += '<button type="button" class="btn btn-xs btn-cyan" data-copy-nvr-url="' + esc(rLive) + '" title="' + esc(r.note || rLive) + '">Rescue ' + esc(r.id || r.label) + ' Cắt Cam</button>';
+            if (rUrl) chip += '<button type="button" class="btn btn-xs" data-copy-nvr-url="' + esc(rUrl) + '" title="' + esc(r.note || rUrl) + '">Rescue ?nvr</button>';
+            return chip;
           }).join('');
 
           return '<tr>' +
@@ -2565,9 +2774,10 @@
             '</td>' +
             '<td class="mono" style="font-size:12px;">' +
               '<div>VIP: <code>' + esc(vip) + '</code> · Grp: <code>' + esc(grp) + '</code> · GG: <code>' + esc(gg) + '</code> · [C01..C20]</div>' +
-              ((rbNvrUrl || rbRescueChips)
+              ((rbLiveUrl || rbNvrUrl || rbRescueChips)
                 ? '<div class="nvr-vip-inline-chip">' +
-                    (rbNvrUrl ? ('<a href="' + esc(rbNvrUrl) + '" target="_blank" rel="noopener" class="nvr-vip-url">' + esc(rbNvrUrl) + '</a> <button type="button" class="btn btn-xs btn-cyan" data-copy-nvr-url="' + esc(rbNvrUrl) + '">Copy ?nvr</button>') : '') +
+                    (rbLiveUrl ? ('<a href="' + esc(rbLiveUrl) + '" target="_blank" rel="noopener" class="nvr-vip-url">' + esc(rbLiveUrl) + '</a> <button type="button" class="btn btn-xs btn-cyan" data-copy-nvr-url="' + esc(rbLiveUrl) + '">Copy Cắt Cam</button>') : '') +
+                    (rbNvrUrl ? ('<button type="button" class="btn btn-xs" data-copy-nvr-url="' + esc(rbNvrUrl) + '" title="' + esc(rbNvrUrl) + '">Copy ?nvr</button>') : '') +
                     rbRescueChips +
                   '</div>'
                 : '') +
@@ -2594,6 +2804,7 @@
           var gg = keys.ggcode || b.ggcode || 'GG-BIDA';
           var mRbNvr = b.nvr_link || resolveBoxNvrLinksClient(b).primary;
           var mRbNvrUrl = sanitizeNvrDisplayUrl((mRbNvr && (mRbNvr.lan_nvr_url || mRbNvr.public_nvr_url)) || '');
+          var mRbLiveUrl = sanitizeNvrDisplayUrl((mRbNvr && (mRbNvr.lan_live_url || mRbNvr.public_live_url)) || '');
 
           return '<article class="redbida-mcard compact-mrow' + (isExpanded ? ' is-expanded' : '') + '" data-compact-row="rbBox" data-mrow-key="' + esc(boxId) + '">' +
             '<div class="mrow-head" data-toggle-mrow="rbBox" data-mrow-id="' + esc(boxId) + '" role="button" tabindex="0" aria-expanded="' + (isExpanded ? 'true' : 'false') + '">' +
@@ -2622,6 +2833,7 @@
                 '<span class="mcard-net-chip">[C01..C20]</span>' +
               '</div>' +
               '<div class="mrow-actions">' +
+                (mRbLiveUrl ? ('<button type="button" class="btn mrow-act-btn" data-copy-nvr-url="' + esc(mRbLiveUrl) + '">Cắt Cam</button>') : '') +
                 (mRbNvrUrl ? ('<button type="button" class="btn mrow-act-btn" data-copy-nvr-url="' + esc(mRbNvrUrl) + '">Copy ?nvr</button>') : '') +
                 '<button type="button" class="btn btn-cyan mrow-act-btn" data-open-redbida-edit="' + esc(boxId) + '">' + svgIcon('unlock', 'ui-icon-sm') + '<span>Mở Khóa</span></button>' +
                 '<button type="button" class="btn btn-primary mrow-act-btn" data-autofix-redbida="' + esc(boxId) + '">' + svgIcon('zap', 'ui-icon-sm') + '<span>Auto-Fix 17</span></button>' +
@@ -6175,8 +6387,47 @@
       });
     }
 
-    /* Global 1-click Copy ?nvr Virtual IP & Rescue URL buttons (capture so row click handlers never fire) */
+    /* Global 1-click Copy & Expandable Per-Camera Table for :2023 Live/Cut & ?nvr URLs */
     document.addEventListener('click', function (e) {
+      var toggleBtn = e.target.closest('[data-toggle-nvr-cams]');
+      if (toggleBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        var cardKey = toggleBtn.getAttribute('data-toggle-nvr-cams') || '';
+        var sec = toggleBtn.closest('.nvr-cam-section');
+        var panel = sec ? sec.querySelector('.nvr-cam-panel') : null;
+        var nextOpen = panel ? panel.hasAttribute('hidden') : !state.expandedNvrCamCardKeys[cardKey];
+        if (cardKey) {
+          if (nextOpen) state.expandedNvrCamCardKeys[cardKey] = true;
+          else delete state.expandedNvrCamCardKeys[cardKey];
+        }
+        if (sec) sec.classList.toggle('is-open', nextOpen);
+        toggleBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+        if (panel) {
+          if (nextOpen) panel.removeAttribute('hidden');
+          else panel.setAttribute('hidden', '');
+        }
+        return;
+      }
+
+      var copyAllBtn = e.target.closest('[data-copy-nvr-all]');
+      if (copyAllBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        var card = copyAllBtn.closest('.nvr-vip-card');
+        if (!card) return;
+        var rows = card.querySelectorAll('[data-cam-copy-line]');
+        var lines = [];
+        rows.forEach(function (r) {
+          var line = (r.getAttribute('data-cam-copy-line') || '').trim();
+          if (line) lines.push(line);
+        });
+        if (lines.length) {
+          copyRawTextWithFeedback(lines.join('\n'), copyAllBtn, 'Đã sao chép ' + lines.length + ' link Cắt Cam (:2023)!');
+        }
+        return;
+      }
+
       var btn = e.target.closest('[data-copy-nvr-url]');
       if (!btn) return;
       e.preventDefault();

@@ -83,13 +83,20 @@ sequenceDiagram
 }
 ```
 
-### 3.3 Chế Độ ARP Guard (`vip == ""`) & Link Xem Đầu Ghi `?nvr` Trên `GET /api/rescue/status`
-- Khi Box được cứu hộ vẫn còn nguồn LAN giữ ARP địa chỉ cũ (ví dụ `inut_204_83` giữ `192.168.1.239` trong khi `inut_204_38` có IP ảo `192.168.1.133` đứng ra đại diện cứu hộ), đặt `"vip": ""` và ghi IP cũ + domain vào `"match_hosts": ["192.168.1.239", "store-toptn2.video.io.vn"]`.
-- Đường dẫn xem đầu ghi `?nvr` sạch bí mật (tuyệt đối không gắn `?nvr=<pass>`, `key`, `token`):
-  - **Box Rescue có VIP riêng (`ipSource: "direct_vip"`)**: `http://<vip>/?nvr` (ví dụ `http://192.168.5.122/?nvr`) và `http://<frpc_subdomain>.video.io.vn/?nvr`.
-  - **Box Rescue `vip == ""` (`ipSource: "host_vip_proxy"`)**: `http://<host_vip>/?nvr&rescue_peer=<peer_name>` (ví dụ `http://192.168.1.133/?nvr&rescue_peer=inut_204_83`, `originalVip: "192.168.1.239"`) và `http://<frpc_subdomain>.video.io.vn/?nvr`.
-  - **Không có IP ảo LAN trên cả hai máy (`ipSource: "public_only"`)**: `lanNvrUrl: ""`, dùng `publicNvrUrl`.
-- `GET /api/rescue/status` (trên `redbida-go :2023`) trả bổ sung `hostVirtualIp`, `primaryLanNvrUrl` và trên từng phần tử `activeRescueList`: `lanNvrUrl`, `publicNvrUrl`, `originalVip`, `ipSource`, `note`. `/swiftlet/api/bootstrap?mode=billiard` (đã xác thực, chỉ áp dụng chế độ Billiard) trả `nvr_links` (`current`, `primary`, `rescues`).
+### 3.3 Chế Độ ARP Guard (`vip == ""`), `auto_takeover_vip` & Link `:2023` Live/Cắt Cam + `?nvr` Trên `GET /api/rescue/status` & Bida Hub
+- Khi Box được cứu hộ vẫn còn nguồn LAN giữ ARP địa chỉ cũ (ví dụ `inut_204_83` giữ `192.168.1.239` trong khi `inut_204_38` có IP ảo `192.168.1.133` đứng ra đại diện cứu hộ), đặt `"vip": ""` (hoặc cấp VIP tạm riêng + `"auto_takeover_vip": "192.168.1.239"`) và ghi IP cũ + domain vào `"match_hosts": ["192.168.1.239", "store-toptn2.video.io.vn"]`.
+- Đường dẫn truy cập trực tiếp trên LAN luôn dùng cổng **`:2023`**, tên miền công khai FRPC dùng cổng `80`/`443` và sạch bí mật (tuyệt đối không gắn `?nvr=<pass>`, `key`, `token`):
+  - **Box chính & Box Rescue có VIP riêng (`ipSource: "virtual_ip"` / `"direct_vip"`)**:
+    - Xem Trực Tiếp & Cắt Cam: `http://<vip>:2023/#!/0` (ví dụ `http://192.168.1.133:2023/#!/0`, `http://192.168.5.122:2023/#!/0`) và `http://<frpc_subdomain>.video.io.vn/#!/0`.
+    - Xem Đầu Ghi (`?nvr`): `http://<vip>:2023/?nvr` (ví dụ `http://192.168.1.133:2023/?nvr`, `http://192.168.5.122:2023/?nvr`) và `http://<frpc_subdomain>.video.io.vn/?nvr`.
+  - **Box Rescue `vip == ""` (`ipSource: "host_vip_proxy"`)**:
+    - Xem Trực Tiếp & Cắt Cam: `http://<host_vip>:2023/?rescue_peer=<peer_name>#!/0` (ví dụ `http://192.168.1.133:2023/?rescue_peer=inut_204_83#!/0`).
+    - Xem Đầu Ghi (`?nvr`): `http://<host_vip>:2023/?nvr&rescue_peer=<peer_name>` (ví dụ `http://192.168.1.133:2023/?nvr&rescue_peer=inut_204_83`, `originalVip: "192.168.1.239"`) và `http://<frpc_subdomain>.video.io.vn/?nvr`.
+  - **Không có IP ảo LAN trên cả hai máy (`ipSource: "public_only"`)**: `lanNvrUrl: ""`, `lanLiveUrl: ""`, dùng tên miền công khai.
+- **Ánh xạ `tab_id` & bảng link từng camera (`cameras[]`)**:
+  - Box chính: bàn `1..20 -> tab_id "0".."19"`, bàn `21..27 -> tab_id "24".."30"` (bỏ qua 4 tab hệ thống `20..23`).
+  - Box Rescue (`camera_offset`, `camera_count = cnt`): gán `cam_id` theo offset thực tế (`camera<offset+1>..camera<offset+cnt>`, ghép tên bàn từ `b.Cameras`), đồng thời ánh xạ về `tab_id` cục bộ `"0".."cnt-1"` cho chế độ Cắt Cam (`lan_cut_url`: `:2023/#!/<tab>`), Tablet (`lan_tablet_url`: `?show_toolbar_open=0#!/<tab>`), 1-Cam NVR (`lan_nvr_cam_url`: `:2023/nvr/<cam_id>`) và QR công khai (`public_cut_url`).
+- `GET /api/rescue/status` (trên `redbida-go :2023`) trả bổ sung `hostVirtualIp`, `primaryLanNvrUrl` và trên từng phần tử `activeRescueList`: `lanNvrUrl`, `publicNvrUrl`, `originalVip`, `ipSource`, `note`. `/swiftlet/api/bootstrap?mode=billiard` (đã xác thực, chỉ áp dụng chế độ Billiard) và Bida Hub (`NVRLinkInfo`) trả đầy đủ `lan_live_url`, `lan_nvr_url`, `public_live_url`, `public_nvr_url`, `auto_takeover_vip` và mảng `cameras[]`.
 
 ---
 

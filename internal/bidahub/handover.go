@@ -165,22 +165,33 @@ func BuildHandoverPack(club *Club, boxes []*Box, baseURL string) *HandoverPack {
 	nvrLinks := BuildClubNVRLinks(boxes)
 	var nvrTemplateLines []string
 	for _, nl := range nvrLinks {
-		bestURL := nl.LANURL
-		if bestURL == "" {
-			bestURL = nl.PublicURL
+		bestNVR := nl.LANURL
+		if bestNVR == "" {
+			bestNVR = nl.PublicURL
 		}
-		if bestURL == "" {
+		bestLive := nl.LANLiveURL
+		if bestLive == "" {
+			bestLive = nl.PublicLiveURL
+		}
+		if bestNVR == "" && bestLive == "" {
 			continue
 		}
-		if nl.Kind == "rescue" {
-			nvrTemplateLines = append(nvrTemplateLines, fmt.Sprintf("   • [Rescue qua %s] %s (%s): %s", nl.HostedBy, nl.Label, nl.ID, bestURL))
-		} else {
-			nvrTemplateLines = append(nvrTemplateLines, fmt.Sprintf("   • %s (%s): %s", nl.Label, nl.ID, bestURL))
+		parts := make([]string, 0, 2)
+		if bestLive != "" {
+			parts = append(parts, "Cắt Cam: "+bestLive)
 		}
+		if bestNVR != "" {
+			parts = append(parts, "Đầu Ghi: "+bestNVR)
+		}
+		prefix := ""
+		if nl.Kind == "rescue" {
+			prefix = fmt.Sprintf("[Rescue qua %s] ", nl.HostedBy)
+		}
+		nvrTemplateLines = append(nvrTemplateLines, fmt.Sprintf("   • %s%s (%s): %s", prefix, nl.Label, nl.ID, strings.Join(parts, " | ")))
 	}
 	nvrSection := ""
 	if len(nvrTemplateLines) > 0 {
-		nvrSection = "\n\n🖥️ 5. Link Xem Đầu Ghi LAN (?nvr — IP ảo nội bộ):\n" + strings.Join(nvrTemplateLines, "\n")
+		nvrSection = "\n\n🖥️ 5. Link Cắt Cam (:2023/#!/0) & Đầu Ghi LAN (?nvr — IP ảo nội bộ):\n" + strings.Join(nvrTemplateLines, "\n")
 	}
 
 	zaloTemplate := fmt.Sprintf(

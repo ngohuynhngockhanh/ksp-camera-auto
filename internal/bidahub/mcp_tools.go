@@ -287,7 +287,7 @@ func (r *MCPToolRegistry) registerAllTools() {
 	// 3. bidahub_box_inspect (Full)
 	r.add(MCPToolDefinition{
 		Name:        "bidahub_box_inspect",
-		Description: "Inspect a single edge box (accepts 'inut_204_38', '204.38', or '77.88.204.38') with cameras, hardening report, RedBida report, handover URLs, and secret-free ?nvr Virtual IP & rescue links (nvr_links; secrets redacted).",
+		Description: "Inspect a single edge box (accepts 'inut_204_38', '204.38', or '77.88.204.38') with cameras, hardening report, RedBida report, handover URLs, and secret-free :2023 Virtual IP Live/Cut, ?nvr, rescue links, auto_takeover_vip, and per-camera URLs (nvr_links; secrets redacted).",
 		Mutating:    false,
 		Annotations: roAnn("Inspect Edge Box"),
 		InputSchema: schemaObj(map[string]any{
@@ -414,7 +414,7 @@ func (r *MCPToolRegistry) registerAllTools() {
 	// 10. bidahub_handover_pack (Full)
 	r.add(MCPToolDefinition{
 		Name:        "bidahub_handover_pack",
-		Description: "Build read-only customer handover pack (Store/C-Store/Portal/Sample Clip URLs, ?nvr Virtual IP & rescue nvr_links, and Zalo template). Omits heavy QR SVGs unless include_qr_svg=true; never exposes dl_hmac_key.",
+		Description: "Build read-only customer handover pack (Store/C-Store/Portal/Sample Clip URLs, :2023 Virtual IP Live/Cut & ?nvr + rescue nvr_links with per-camera URLs, and Zalo template). Omits heavy QR SVGs unless include_qr_svg=true; never exposes dl_hmac_key.",
 		Mutating:    false,
 		Annotations: roAnn("Customer Handover Pack"),
 		InputSchema: schemaObj(map[string]any{

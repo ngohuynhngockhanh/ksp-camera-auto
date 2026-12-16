@@ -74,33 +74,50 @@ type ShinobiMonitor struct {
 
 // RescuePeer represents a rescued sibling box hosted by this Box via rescue_box_json.
 type RescuePeer struct {
-	Name          string   `json:"name"`
-	Enabled       bool     `json:"enabled"`
-	Iface         string   `json:"iface,omitempty"`
-	VIP           string   `json:"vip,omitempty"`
-	MatchHosts    []string `json:"match_hosts,omitempty"`
-	CameraOffset  int      `json:"camera_offset,omitempty"`
-	CameraCount   int      `json:"camera_count,omitempty"`
-	PublicSiteURL string   `json:"public_site_url,omitempty"`
-	FRPCSubdomain string   `json:"frpc_subdomain,omitempty"`
-	UITitle       string   `json:"ui_title,omitempty"`
+	Name            string   `json:"name"`
+	Enabled         bool     `json:"enabled"`
+	Iface           string   `json:"iface,omitempty"`
+	VIP             string   `json:"vip,omitempty"`
+	AutoTakeoverVIP string   `json:"auto_takeover_vip,omitempty"`
+	MatchHosts      []string `json:"match_hosts,omitempty"`
+	CameraOffset    int      `json:"camera_offset,omitempty"`
+	CameraCount     int      `json:"camera_count,omitempty"`
+	PublicSiteURL   string   `json:"public_site_url,omitempty"`
+	FRPCSubdomain   string   `json:"frpc_subdomain,omitempty"`
+	UITitle         string   `json:"ui_title,omitempty"`
 }
 
-// NVRLinkInfo represents a clean, secret-free ?nvr link for a Box or a rescued sibling box.
+// NVRLinkCamera represents per-camera Live & Cut copy URLs for a Box or Rescue peer.
+type NVRLinkCamera struct {
+	Index        int    `json:"index"`
+	CamID        string `json:"cam_id"`
+	Name         string `json:"name,omitempty"`
+	TabID        string `json:"tab_id"`
+	LANCutURL    string `json:"lan_cut_url,omitempty"`
+	LANTabletURL string `json:"lan_tablet_url,omitempty"`
+	LANNVRCamURL string `json:"lan_nvr_cam_url,omitempty"`
+	PublicCutURL string `json:"public_cut_url,omitempty"`
+}
+
+// NVRLinkInfo represents clean, secret-free :2023 Live/Cut and ?nvr links for a Box or a rescued sibling box.
 type NVRLinkInfo struct {
-	ID           string `json:"id"`
-	Label        string `json:"label"`
-	Kind         string `json:"kind"` // "box" or "rescue"
-	HostedBy     string `json:"hosted_by,omitempty"`
-	VirtualIP    string `json:"virtual_ip,omitempty"`
-	OriginalVIP  string `json:"original_vip,omitempty"`
-	IPSource     string `json:"ip_source,omitempty"` // "virtual_ip", "lan_ip", "direct_vip", "host_vip_proxy", "public_only"
-	LANURL       string `json:"lan_nvr_url,omitempty"`
-	PublicURL    string `json:"public_nvr_url,omitempty"`
-	CameraOffset int    `json:"camera_offset,omitempty"`
-	CameraCount  int    `json:"camera_count,omitempty"`
-	CameraRange  string `json:"camera_range,omitempty"`
-	Note         string `json:"note,omitempty"`
+	ID              string          `json:"id"`
+	Label           string          `json:"label"`
+	Kind            string          `json:"kind"` // "box" or "rescue"
+	HostedBy        string          `json:"hosted_by,omitempty"`
+	VirtualIP       string          `json:"virtual_ip,omitempty"`
+	OriginalVIP     string          `json:"original_vip,omitempty"`
+	AutoTakeoverVIP string          `json:"auto_takeover_vip,omitempty"`
+	IPSource        string          `json:"ip_source,omitempty"` // "virtual_ip", "lan_ip", "direct_vip", "host_vip_proxy", "public_only"
+	LANURL          string          `json:"lan_nvr_url,omitempty"`
+	LANLiveURL      string          `json:"lan_live_url,omitempty"`
+	PublicURL       string          `json:"public_nvr_url,omitempty"`
+	PublicLiveURL   string          `json:"public_live_url,omitempty"`
+	CameraOffset    int             `json:"camera_offset,omitempty"`
+	CameraCount     int             `json:"camera_count,omitempty"`
+	CameraRange     string          `json:"camera_range,omitempty"`
+	Cameras         []NVRLinkCamera `json:"cameras,omitempty"`
+	Note            string          `json:"note,omitempty"`
 }
 
 // Box represents a single edge TV Box / mini-server at a Billiards or Pickleball venue.
