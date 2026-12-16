@@ -791,7 +791,8 @@ func boxHasIssues(b *Box) bool {
 	if !b.Online || b.HardeningScore < 8 || b.RedBidaScore < 17 || b.SDUsedPct >= 85 || b.CorruptedMP4Count > 0 {
 		return true
 	}
-	if b.FFmpegExpected > 0 && b.FFmpegCount < b.FFmpegExpected {
+	expFF := expectedFFmpegForBox(b)
+	if expFF > 0 && b.FFmpegCount < expFF {
 		return true
 	}
 	return false

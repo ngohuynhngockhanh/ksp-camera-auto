@@ -292,7 +292,9 @@ type HeartbeatPayload struct {
 	SDFSType                 string            `json:"sd_fs_type,omitempty"`
 	SDMountOpts              string            `json:"sd_mount_opts,omitempty"`
 	FFmpegCount              *int              `json:"ffmpeg_count,omitempty"`
+	FFmpegExpected           *int              `json:"ffmpeg_expected,omitempty"`
 	RXMbps                   *float64          `json:"rx_mbps,omitempty"`
+	ShinobiMonitorsTotal     *int              `json:"shinobi_monitors_total,omitempty"`
 	ShinobiMonitorsRecording *int              `json:"shinobi_monitors_recording,omitempty"`
 	UptimeSec                int64             `json:"uptime_sec,omitempty"`
 	UptimeHuman              string            `json:"uptime_human,omitempty"`
@@ -478,10 +480,17 @@ func applyHeartbeatToBox(b *Box, p HeartbeatPayload, source string) {
 	if p.FFmpegCount != nil {
 		b.FFmpegCount = *p.FFmpegCount
 	}
+	if p.FFmpegExpected != nil && *p.FFmpegExpected >= 0 {
+		b.FFmpegExpected = *p.FFmpegExpected
+		b.FFmpegExpectedKnown = true
+	}
 	if p.RXMbps != nil {
 		b.RXMbps = *p.RXMbps
 	}
-	if p.ShinobiMonitorsRecording != nil {
+	if p.ShinobiMonitorsTotal != nil && *p.ShinobiMonitorsTotal >= 0 {
+		b.ShinobiMonitorsTotal = *p.ShinobiMonitorsTotal
+	}
+	if p.ShinobiMonitorsRecording != nil && *p.ShinobiMonitorsRecording >= 0 {
 		b.ShinobiMonitorsRecording = *p.ShinobiMonitorsRecording
 	}
 	if len(p.Monitors) > 0 {
@@ -563,9 +572,13 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"heap_alloc_mb":    updated.HeapAllocMB,
 		"swap_used_mb":     updated.SwapUsedMB,
 		"swap_free_mb":     updated.SwapFreeMB,
-		"sd_used_pct":      updated.SDUsedPct,
-		"ffmpeg_count":     updated.FFmpegCount,
-		"rx_mbps":          updated.RXMbps,
+		"sd_used_pct":                updated.SDUsedPct,
+		"ffmpeg_count":               updated.FFmpegCount,
+		"ffmpeg_expected":            updated.FFmpegExpected,
+		"ffmpeg_expected_known":      updated.FFmpegExpectedKnown,
+		"shinobi_monitors_total":     updated.ShinobiMonitorsTotal,
+		"shinobi_monitors_recording": updated.ShinobiMonitorsRecording,
+		"rx_mbps":                    updated.RXMbps,
 		"ts":               now.UTC().Format(time.RFC3339),
 	})
 	fleetUpdate := map[string]any{

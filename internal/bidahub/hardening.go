@@ -25,12 +25,44 @@ func ValidateNoDiskFormat(input string) error {
 	return nil
 }
 
+// expectedFFmpegForBox resolves how many live FFmpeg processes a box is expected
+// to run. Full-NVR Zero-SD boxes explicitly report FFmpegExpected=0 (with
+// FFmpegExpectedKnown=true or ShinobiMonitorsTotal>0) while Hybrid boxes (e.g.
+// 4.38 with 13 NVR Zero-SD + 7 Box-SD) report FFmpegExpected=7 even though
+// CamerasCount remains 20. Legacy boxes without monitor telemetry fall back to
+// FFmpegExpected > 0 or CamerasCount.
+func expectedFFmpegForBox(box *Box) int {
+	if box == nil {
+		return 0
+	}
+	if box.FFmpegExpectedKnown {
+		if box.FFmpegExpected < 0 {
+			return 0
+		}
+		return box.FFmpegExpected
+	}
+	if box.FFmpegExpected > 0 {
+		return box.FFmpegExpected
+	}
+	if box.ShinobiMonitorsTotal > 0 {
+		if box.ShinobiMonitorsRecording < 0 {
+			return 0
+		}
+		return box.ShinobiMonitorsRecording
+	}
+	if box.CamerasCount > 0 {
+		return box.CamerasCount
+	}
+	return 0
+}
+
 // Build8StepHardening evaluates all 8 Golden Hardening SOP pillars for a Box.
 func Build8StepHardening(box *Box) *HardeningReport {
+	expectedFFmpeg := expectedFFmpegForBox(box)
 	step1OK := box.ZRAMMemLimit == 0 && box.Swappiness == 80 && box.ZRAMTotalMB > 0
 	step2OK := box.PM2CameraLimitMB >= 160 && box.PM2InutLimitMB >= 240 && box.PM2OtaLimitMB >= 100 && box.PM2LogsDevNull
 	step3OK := box.SysrqEnabled == 0 && box.SysrqHooksRemoved
-	step4OK := box.CameraWatchdogActive && (box.FFmpegCount >= box.CamerasCount || box.CamerasCount == 0)
+	step4OK := box.CameraWatchdogActive && (expectedFFmpeg == 0 || box.FFmpegCount >= expectedFFmpeg)
 	step5OK := box.StorageGuardActive && box.SDUsedPct < 90
 	step6OK := box.UdevAutomount && (strings.Contains(box.SDMountOpts, "noatime") || strings.Contains(box.SDMountOpts, "errors=continue"))
 	step7OK := box.CleanFstab
@@ -77,7 +109,7 @@ func Build8StepHardening(box *Box) *HardeningReport {
 			Name:           "Smart Watchdog 60s (shinobi-camera-watchdog.timer)",
 			Status:         makeStatus(step4OK),
 			Passed:         step4OK,
-			Detail:         fmt.Sprintf("timer_active=%v, ffmpeg_active=%d/%d", box.CameraWatchdogActive, box.FFmpegCount, box.FFmpegExpected),
+			Detail:         fmt.Sprintf("timer_active=%v, ffmpeg_active=%d/%d", box.CameraWatchdogActive, box.FFmpegCount, expectedFFmpeg),
 			CommandPreview: "systemctl enable --now shinobi-camera-watchdog.timer",
 		},
 		{
@@ -194,11 +226,12 @@ func RemediateBoxHardening(box *Box, steps []int, rawCommandCheck string) (*Hard
 	}
 	if stepSet[4] {
 		box.CameraWatchdogActive = true
-		if box.FFmpegExpected == 0 && box.CamerasCount > 0 {
-			box.FFmpegExpected = box.CamerasCount * 2
+		exp := expectedFFmpegForBox(box)
+		if !box.FFmpegExpectedKnown && box.FFmpegExpected == 0 && box.CamerasCount > 0 {
+			box.FFmpegExpected = exp
 		}
-		if box.FFmpegCount < box.FFmpegExpected {
-			box.FFmpegCount = box.FFmpegExpected
+		if box.FFmpegCount < exp {
+			box.FFmpegCount = exp
 		}
 	}
 	if stepSet[5] {

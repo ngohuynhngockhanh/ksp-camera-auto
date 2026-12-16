@@ -3,6 +3,7 @@ package dahua
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -27,6 +28,22 @@ func resolveCGIHTTPPort(port int) int {
 
 func escapeCGITime(t time.Time) string {
 	return strings.ReplaceAll(url.QueryEscape(t.Format(deviceTimeLayout)), "+", "%20")
+}
+
+// ErrCGIFindBadRequest signals that a Dahua NVR accepted mediaFileFind.cgi
+// factory.create (proving CGI is supported and credentials are valid) and then
+// returned HTTP 400 on action=findFile — typical of ST7108/NVR4X-4KS2 firmware
+// when a channel is disconnected/empty or the requested time range has no files.
+var ErrCGIFindBadRequest = errors.New("dahua cgi findFile bad request")
+
+// CGIHTTPStatusError captures a non-200 HTTP response from a Dahua CGI endpoint.
+type CGIHTTPStatusError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *CGIHTTPStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Body)
 }
 
 // FindRecordingsCGI lists recorded .dav segments on a Dahua/KBVision NVR via
@@ -66,7 +83,7 @@ func FindRecordingsCGI(ctx context.Context, host string, port int, user, pass st
 			return "", err
 		}
 		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, snapshotTruncate(body, 160))
+			return "", &CGIHTTPStatusError{StatusCode: resp.StatusCode, Body: snapshotTruncate(body, 160)}
 		}
 		return strings.TrimSpace(string(body)), nil
 	}
@@ -107,6 +124,10 @@ func FindRecordingsCGI(ctx context.Context, host string, port int, user, pass st
 	)
 	findOut, err := doGet(ctx, findQuery)
 	if err != nil {
+		var statusErr *CGIHTTPStatusError
+		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusBadRequest {
+			return nil, fmt.Errorf("dahua cgi findFile %s: %w: %w", host, ErrCGIFindBadRequest, err)
+		}
 		return nil, fmt.Errorf("dahua cgi findFile %s: %w", host, err)
 	}
 	if !strings.Contains(findOut, "OK") {

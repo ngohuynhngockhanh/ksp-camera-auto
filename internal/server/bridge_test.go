@@ -5,13 +5,16 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -500,5 +503,129 @@ func TestBridgeHik8000BinaryUnavailableFallsThrough(t *testing.T) {
 	err = srv.bridge.pullHik8000Binary(ctx, tgt, start, start.Add(10*time.Second), tmp, filepath.Join(tmp, "out.mp4"))
 	if !errors.Is(err, errNoBinaryPlayback) {
 		t.Fatalf("expected errNoBinaryPlayback, got %v", err)
+	}
+}
+
+func TestBridgeRecordings_DahuaCGIHTTP400ReturnsEmptyWithoutDVRIPStall(t *testing.T) {
+	var findCalls int32
+	var cgiMode atomic.Value
+	cgiMode.Store("find400")
+
+	// Mock Dahua NVR HTTP CGI on a non-37777 port so FindRecordingsCGI hits ts directly.
+	// Note: if the bridge wrongly fell back to DVRIP on this HTTP port, camera.Open would fail/stall.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/cgi-bin/mediaFileFind.cgi" {
+			http.NotFound(w, r)
+			return
+		}
+		if !strings.Contains(r.Header.Get("Authorization"), `Digest username="root"`) {
+			w.Header().Set("WWW-Authenticate", `Digest realm="NVR4X", nonce="n1234", qop="auth"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mode, _ := cgiMode.Load().(string)
+		switch r.URL.Query().Get("action") {
+		case "factory.create":
+			if mode == "create404" {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprint(w, "result=777111\r\n")
+		case "findFile":
+			atomic.AddInt32(&findCalls, 1)
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, "Error\r\nBad Request!\r\n")
+		case "close", "destroy":
+			fmt.Fprint(w, "OK\r\n")
+		}
+	}))
+	defer ts.Close()
+
+	host, portStr, err := net.SplitHostPort(strings.TrimPrefix(ts.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(portStr)
+
+	t.Setenv("KSPCAM_KEY", "bridge-test-crypto-key")
+	tmp := t.TempDir()
+	inv, err := config.LoadInventory(filepath.Join(tmp, "cameras.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inv.Upsert(config.Device{
+		ID:         fmt.Sprintf("%s:%d_c24", host, port),
+		Name:       "Camera31",
+		Host:       host,
+		Port:       port,
+		Vendor:     config.VendorDahua,
+		Username:   "root",
+		Password:   "pw",
+		NVRChannel: 24,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Bridge.Enabled = true
+	cfg.Bridge.APIKey = strings.Repeat("c4", 8)
+	cfg.Bridge.SpoolDir = filepath.Join(tmp, "spool")
+	cfg.Events.Enabled = false
+	cfg.Defaults.TimeoutSeconds = 3
+	srv, err := New(cfg, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// 1. findFile HTTP 400 -> fast HTTP 200 empty recordings (0 DVRIP fallback stall)
+	t0 := time.Now()
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:2028/api/v1/bridge/recordings?mid=camera31&start=2026-12-16T19:55:00&end=2026-12-16T20:15:00", nil)
+	req.RemoteAddr = "127.0.0.1:51234"
+	req.Header.Set("X-Kspcam-Key", cfg.Bridge.APIKey)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	elapsed := time.Since(t0)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 on Dahua CGI findFile HTTP 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected fast empty return (<2s), took %v", elapsed)
+	}
+	var resp struct {
+		OK         bool  `json:"ok"`
+		Channel    int   `json:"channel"`
+		Recordings []any `json:"recordings"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !resp.OK || resp.Channel != 23 || len(resp.Recordings) != 0 {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+	if atomic.LoadInt32(&findCalls) != 1 {
+		t.Fatalf("expected 1 CGI findFile call, got %d", findCalls)
+	}
+
+	// 2. Second request within 15s TTL is served from recCache without re-hitting NVR
+	req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:2028/api/v1/bridge/recordings?mid=camera31&start=2026-12-16T19:55:00&end=2026-12-16T20:15:00", nil)
+	req2.RemoteAddr = "127.0.0.1:51235"
+	req2.Header.Set("X-Kspcam-Key", cfg.Bridge.APIKey)
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || atomic.LoadInt32(&findCalls) != 1 {
+		t.Fatalf("expected cached HTTP 200 with findCalls=1, got code=%d calls=%d", rec2.Code, findCalls)
+	}
+
+	// 3. factory.create HTTP 404 (CGI unsupported) MUST fall through to DVRIP (not silently return 200 [])
+	cgiMode.Store("create404")
+	req3 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:2028/api/v1/bridge/recordings?mid=camera31&start=2026-12-16T19:55:00&end=2026-12-16T20:15:00&fresh=1", nil)
+	req3.RemoteAddr = "127.0.0.1:51236"
+	req3.Header.Set("X-Kspcam-Key", cfg.Bridge.APIKey)
+	rec3 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusBadGateway {
+		t.Fatalf("expected HTTP 502 when CGI unsupported (404) and DVRIP fallback fails on HTTP port, got %d: %s", rec3.Code, rec3.Body.String())
 	}
 }

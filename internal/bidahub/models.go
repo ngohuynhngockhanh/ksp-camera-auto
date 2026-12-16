@@ -166,6 +166,7 @@ type Box struct {
 	CamerasCount             int               `json:"cameras_count"`
 	FFmpegCount              int               `json:"ffmpeg_count"`
 	FFmpegExpected           int               `json:"ffmpeg_expected"`
+	FFmpegExpectedKnown      bool              `json:"ffmpeg_expected_known,omitempty"`
 	RXMbps                   float64           `json:"rx_mbps"`
 	StoreDomain              string            `json:"store_domain"`
 	CStoreDomain             string            `json:"cstore_domain"`

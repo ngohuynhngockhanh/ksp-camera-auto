@@ -31,8 +31,10 @@ type seedBoxSpec struct {
 	SDUsedPct       int
 	SDFSType        string
 	SDMountOpts     string
-	CamerasCount    int
-	Vendor          string
+	CamerasCount      int
+	FFmpegExpected    int
+	FFmpegExpectedSet bool
+	Vendor            string
 	Resolution      string
 	Width           int
 	Height          int
@@ -325,9 +327,9 @@ var builtInFleetSpecs = []seedBoxSpec{
 		Branding: "billiards", VPNIP: "77.88.204.38", LANIP: "192.168.1.133", VirtualIP: "192.168.1.133",
 		SoCModel: "Rockchip RK3528", Arch: "aarch64", RAMTotalMB: 3993, RAMAvailableMB: 2620, ZRAMTotalMB: 3891, ZRAMAlgo: "lz4",
 		SDTotalGB: 115, SDUsedPct: 58, SDFSType: "f2fs", SDMountOpts: "rw,noatime,errors=continue,users",
-		CamerasCount: 13, Vendor: "Dahua", Resolution: "1920x1080", Width: 1920, Height: 1080, FPS: 30, BitrateKbps: 1536, Codec: "H.265",
+		CamerasCount: 20, FFmpegExpected: 7, FFmpegExpectedSet: true, Vendor: "Dahua", Resolution: "1920x1080", Width: 1920, Height: 1080, FPS: 30, BitrateKbps: 1536, Codec: "H.265",
 		NVRHost: "192.168.1.73", ShinobiGroupKey: "ux0pAUigSn", StoreDomain: "store-toptn1.video.io.vn", CStoreDomain: "c-store-toptn1.video.io.vn",
-		PM2CameraMB: 230, HardeningScore: 8, Notes: "Bàn 01..13 qua NVR 192.168.1.73",
+		PM2CameraMB: 230, HardeningScore: 8, Notes: "Bàn 01..13 qua NVR 192.168.1.73 (Zero-SD) + Bàn 14..20 Box-SD (7 FFmpeg)",
 	},
 	{
 		ID: "inut_204_83", ClubID: "club_top_billiards_tn", ClubName: "Top Billiards Thái Nguyên", BoxName: "Top Billiards Thái Nguyên - Box 2",
@@ -657,7 +659,10 @@ func materializeBox(sp seedBoxSpec, club *Club, idx int, now time.Time) *Box {
 	uptimeSec := int64(uptimeDays*86400 + uptimeHours*3600 + 900)
 	uptimeHuman := fmt.Sprintf("%dd %dh", uptimeDays, uptimeHours)
 	sdUsedGB := (sp.SDTotalGB * sp.SDUsedPct) / 100
-	ffmpegExpected := sp.CamerasCount * 2
+	ffmpegExpected := sp.CamerasCount
+	if sp.FFmpegExpectedSet {
+		ffmpegExpected = sp.FFmpegExpected
+	}
 	ffmpegCount := ffmpegExpected
 	rttBase := 18 + (idx%17)*2
 	rxMbps := float64(sp.CamerasCount) * float64(sp.BitrateKbps) / 1000.0 * 0.65
@@ -730,12 +735,16 @@ func materializeBox(sp seedBoxSpec, club *Club, idx int, now time.Time) *Box {
 		}
 		cameras = append(cameras, cam)
 
+		monMode := "record"
+		if sp.FFmpegExpectedSet && c <= sp.CamerasCount-ffmpegExpected {
+			monMode = "idle"
+		}
 		mon := &ShinobiMonitor{
 			MID:                mid,
 			BoxID:              sp.ID,
 			Name:               tableName,
 			Host:               camHost,
-			Mode:               "record",
+			Mode:               monMode,
 			Status:             "Watching",
 			Codec:              "copy",
 			ACodec:             "copy",
@@ -828,11 +837,12 @@ func materializeBox(sp seedBoxSpec, club *Club, idx int, now time.Time) *Box {
 		ShinobiAPIKey:            "api_" + sp.ShinobiGroupKey,
 		ShinobiUserSizeMB:        100000,
 		ShinobiMonitorsTotal:     sp.CamerasCount,
-		ShinobiMonitorsRecording: sp.CamerasCount,
+		ShinobiMonitorsRecording: ffmpegExpected,
 		CorruptedMP4Count:        0,
 		CamerasCount:             sp.CamerasCount,
 		FFmpegCount:              ffmpegCount,
 		FFmpegExpected:           ffmpegExpected,
+		FFmpegExpectedKnown:      true,
 		RXMbps:                   float64(int(rxMbps*10)) / 10.0,
 		StoreDomain:              sp.StoreDomain,
 		CStoreDomain:             sp.CStoreDomain,

@@ -1130,7 +1130,7 @@ func (s *Store) ComputeKPI() FleetKPI {
 			}
 		}
 		kpi.FFmpegTotal += b.FFmpegCount
-		kpi.FFmpegExpected += b.FFmpegExpected
+		kpi.FFmpegExpected += expectedFFmpegForBox(b)
 		totalHardening += b.HardeningScore
 		if b.HardeningScore >= 8 {
 			kpi.HardeningFull++

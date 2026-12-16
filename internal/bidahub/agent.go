@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -46,6 +47,7 @@ type EdgeAgent struct {
 	httpClient            *http.Client
 	analyticsHTTPClient   *http.Client
 	realtimeHTTPClient    *http.Client
+	shinobiHTTPClient     *http.Client
 	analyticsMu           sync.Mutex
 	analyticsBackoffUntil time.Time
 
@@ -102,6 +104,9 @@ func NewEdgeAgent(cfg AgentConfig) *EdgeAgent {
 		},
 		realtimeHTTPClient: &http.Client{
 			Timeout: 400 * time.Millisecond,
+		},
+		shinobiHTTPClient: &http.Client{
+			Timeout: 1500 * time.Millisecond,
 		},
 	}
 }
@@ -358,54 +363,137 @@ func (a *EdgeAgent) CollectTelemetry() HeartbeatPayload {
 	zramUsedMB := swapUsedMB
 
 	ffmpegCount, kspcamRSSMB, heapAllocMB, heapSysMB, cameraRSSMB := sampleProcessMetrics()
+	monTotal, monRec, ffmpegExpected := a.sampleShinobiMonitors(context.Background())
 	sdTotalGB, sdUsedGB, sdUsedPct, sdFSType, sdMountOpts := sampleStorageMetrics()
 	rxMbps := a.sampleRXMbps()
 	uptimeSec := sampleUptimeSec()
 	uptimeHuman := FormatUptimeHuman(uptimeSec)
 
 	payload := HeartbeatPayload{
-		BoxID:          a.cfg.BoxID,
-		Online:         &online,
-		TunnelActive:   &tunnelActive,
-		CPUPct:         &cpuPct,
-		LoadAvg1m:      &loadAvg1m,
-		CPUCores:       cores,
-		TempC:          tempC,
-		RAMPct:         ramPct,
-		RAMTotalMB:     ramTotalMB,
-		RAMUsedMB:      ramUsedMB,
-		RAMAvailableMB: ramAvailMB,
-		RAMUsedPct:     ramPct,
-		HeapAllocMB:    &heapAllocMB,
-		HeapSysMB:      &heapSysMB,
-		KspcamRSSMB:    &kspcamRSSMB,
-		CameraRSSMB:    &cameraRSSMB,
-		Goroutines:     runtime.NumGoroutine(),
-		SwapTotalMB:    swapTotalMB,
-		SwapUsedMB:     &swapUsedMB,
-		SwapFreeMB:     &swapFreeMB,
-		ZRAMTotalMB:    zramTotalMB,
-		ZRAMUsedMB:     &zramUsedMB,
-		ZRAMPct:        &zramPct,
-		SDTotalGB:      sdTotalGB,
-		SDUsedGB:       sdUsedGB,
-		SDUsedPct:      sdUsedPct,
-		SDFSType:       sdFSType,
-		SDMountOpts:    sdMountOpts,
-		FFmpegCount:    &ffmpegCount,
-		RXMbps:         &rxMbps,
-		UptimeSec:      uptimeSec,
-		UptimeHuman:    uptimeHuman,
-		LANIP:          sampleLANIP(),
-		Arch:           machineArch(),
-		RedBidaKeys:    readRedBidaKeys(a.cfg.RedBidaKeyDir),
-		Realtime:       a.fetchLocalRealtime(context.Background()),
+		BoxID:                    a.cfg.BoxID,
+		Online:                   &online,
+		TunnelActive:             &tunnelActive,
+		CPUPct:                   &cpuPct,
+		LoadAvg1m:                &loadAvg1m,
+		CPUCores:                 cores,
+		TempC:                    tempC,
+		RAMPct:                   ramPct,
+		RAMTotalMB:               ramTotalMB,
+		RAMUsedMB:                ramUsedMB,
+		RAMAvailableMB:           ramAvailMB,
+		RAMUsedPct:               ramPct,
+		HeapAllocMB:              &heapAllocMB,
+		HeapSysMB:                &heapSysMB,
+		KspcamRSSMB:              &kspcamRSSMB,
+		CameraRSSMB:              &cameraRSSMB,
+		Goroutines:               runtime.NumGoroutine(),
+		SwapTotalMB:              swapTotalMB,
+		SwapUsedMB:               &swapUsedMB,
+		SwapFreeMB:               &swapFreeMB,
+		ZRAMTotalMB:              zramTotalMB,
+		ZRAMUsedMB:               &zramUsedMB,
+		ZRAMPct:                  &zramPct,
+		SDTotalGB:                sdTotalGB,
+		SDUsedGB:                 sdUsedGB,
+		SDUsedPct:                sdUsedPct,
+		SDFSType:                 sdFSType,
+		SDMountOpts:              sdMountOpts,
+		FFmpegCount:              &ffmpegCount,
+		FFmpegExpected:           ffmpegExpected,
+		RXMbps:                   &rxMbps,
+		ShinobiMonitorsTotal:     monTotal,
+		ShinobiMonitorsRecording: monRec,
+		UptimeSec:                uptimeSec,
+		UptimeHuman:              uptimeHuman,
+		LANIP:                    sampleLANIP(),
+		Arch:                     machineArch(),
+		RedBidaKeys:              readRedBidaKeys(a.cfg.RedBidaKeyDir),
+		Realtime:                 a.fetchLocalRealtime(context.Background()),
 	}
 
 	a.mu.Lock()
 	a.lastMetrics = payload
 	a.mu.Unlock()
 	return payload
+}
+
+// sampleShinobiMonitors queries the local go-shinobi-ksp monitor API with a fast
+// <2s timeout to report live monitor counts (total, active record|start, and
+// expected FFmpeg processes = 1x active record|start, 0 for Full-NVR Zero-SD
+// idle monitors). Monitor tokens stay strictly in-memory and never leave the box.
+func (a *EdgeAgent) sampleShinobiMonitors(ctx context.Context) (total, recording, ffmpegExpected *int) {
+	dir := strings.TrimSpace(a.cfg.RedBidaKeyDir)
+	if dir == "" {
+		return nil, nil, nil
+	}
+	readKey := func(names ...string) string {
+		for _, name := range names {
+			raw, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				continue
+			}
+			if v := strings.TrimSpace(string(raw)); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	groupKey := readKey("shinobi_camera_id", "shinobi_group_key")
+	monTok := readKey("shinobi_monitor_token", "shinobi_token")
+	if groupKey == "" || monTok == "" {
+		return nil, nil, nil
+	}
+	port := a.cfg.ShinobiPort
+	if port <= 0 {
+		port = 8080
+	}
+	monURL := fmt.Sprintf("http://127.0.0.1:%d/%s/monitor/%s", port, url.PathEscape(monTok), url.PathEscape(groupKey))
+	reqCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, monURL, nil)
+	if err != nil {
+		return nil, nil, nil
+	}
+	client := a.shinobiHTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 1500 * time.Millisecond}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, nil, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return nil, nil, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil || len(raw) == 0 {
+		return nil, nil, nil
+	}
+	var mons []struct {
+		Mid  string `json:"mid"`
+		Mode string `json:"mode"`
+	}
+	if err := json.Unmarshal(raw, &mons); err != nil {
+		return nil, nil, nil
+	}
+	tot := 0
+	rec := 0
+	for _, m := range mons {
+		mid := strings.TrimSpace(m.Mid)
+		if mid == "" || strings.Contains(strings.ToLower(mid), "_old") {
+			continue
+		}
+		tot++
+		mode := strings.TrimSpace(m.Mode)
+		if strings.EqualFold(mode, "record") || strings.EqualFold(mode, "start") {
+			rec++
+		}
+	}
+	exp := rec
+	return &tot, &rec, &exp
 }
 
 func (a *EdgeAgent) sampleCPUAndLoad(cores int) (cpuPct, loadAvg1m float64) {

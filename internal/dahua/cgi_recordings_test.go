@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -456,5 +457,68 @@ func TestDahuaGetRTSPPortAndPlaybackURLWithPort(t *testing.T) {
 	uDef := playbackRTSPURLWithPort("192.168.1.250", 0, "admin", "pw", 0, st, en)
 	if !strings.HasPrefix(uDef, "rtsp://admin:pw@192.168.1.250:554/cam/playback?") {
 		t.Fatalf("playbackRTSPURLWithPort default = %q", uDef)
+	}
+}
+
+func TestFindRecordingsCGI_FindFileHTTP400ReturnsErrCGIFindBadRequest(t *testing.T) {
+	var closedCount, destroyedCount int32
+	var mode string
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/cgi-bin/mediaFileFind.cgi" {
+			http.NotFound(w, r)
+			return
+		}
+		if !strings.Contains(r.Header.Get("Authorization"), `Digest username="root"`) {
+			w.Header().Set("WWW-Authenticate", `Digest realm="NVR4X", nonce="abcd1234", qop="auth"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Query().Get("action") {
+		case "factory.create":
+			if mode == "create404" {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprint(w, "result=424242\r\n")
+		case "findFile":
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, "Error\r\nBad Request!\r\n")
+		case "close":
+			atomic.AddInt32(&closedCount, 1)
+			fmt.Fprint(w, "OK\r\n")
+		case "destroy":
+			atomic.AddInt32(&destroyedCount, 1)
+			fmt.Fprint(w, "OK\r\n")
+		}
+	}))
+	defer ts.Close()
+
+	host, portStr, err := net.SplitHostPort(strings.TrimPrefix(ts.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(portStr)
+	start := time.Date(2026, 12, 16, 19, 55, 0, 0, time.Local)
+	end := start.Add(20 * time.Minute)
+
+	// 1. factory.create succeeds + findFile returns HTTP 400 (disconnected/empty CH24) -> ErrCGIFindBadRequest
+	mode = "find400"
+	_, err = FindRecordingsCGI(context.Background(), host, port, "root", "pw", 23, start, end)
+	if !errors.Is(err, ErrCGIFindBadRequest) {
+		t.Fatalf("expected ErrCGIFindBadRequest on findFile HTTP 400, got: %v", err)
+	}
+	if atomic.LoadInt32(&closedCount) != 1 || atomic.LoadInt32(&destroyedCount) != 1 {
+		t.Fatalf("expected close+destroy=1 after findFile HTTP 400, got %d/%d", closedCount, destroyedCount)
+	}
+
+	// 2. factory.create returns HTTP 404 (CGI unsupported) -> MUST NOT wrap ErrCGIFindBadRequest so DVRIP fallback runs
+	mode = "create404"
+	_, err = FindRecordingsCGI(context.Background(), host, port, "root", "pw", 23, start, end)
+	if err == nil {
+		t.Fatalf("expected error on factory.create HTTP 404")
+	}
+	if errors.Is(err, ErrCGIFindBadRequest) {
+		t.Fatalf("factory.create HTTP 404 must NOT return ErrCGIFindBadRequest: %v", err)
 	}
 }

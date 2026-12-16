@@ -719,6 +719,17 @@ func (b *nvrBridge) getRecordingsCached(ctx context.Context, tgt resolvedBridgeT
 				storeRec(cgiList)
 				return cgiList, nil
 			}
+			if errors.Is(cgiErr, dahua.ErrCGIFindBadRequest) {
+				// Dahua NVR (e.g. ST7108/NVR4X-4KS2) accepted factory.create and
+				// rejected findFile with HTTP 400 (disconnected/empty channel or
+				// out-of-range query). Return empty without falling back to a 30s
+				// DVRIP :37777 stall that blocks recHostSems; keep recStaleCache intact.
+				empty := []dahua.Recording{}
+				b.recMu.Lock()
+				b.recCache[cacheKey] = recCacheEntry{fetchedAt: time.Now(), list: empty}
+				b.recMu.Unlock()
+				return empty, nil
+			}
 		}
 
 		cam, err := camera.Open(cctx, tgt.Source, to)

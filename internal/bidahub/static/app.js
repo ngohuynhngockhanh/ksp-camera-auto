@@ -644,6 +644,22 @@
 
   var fetchSummary = loadFleetSummary;
 
+  function resolveExpectedFFmpeg(b, fallbackLen) {
+    if (b && b.ffmpeg_expected_known) {
+      return Math.max(0, Number(b.ffmpeg_expected) || 0);
+    }
+    if (b && Number(b.ffmpeg_expected) > 0) {
+      return Number(b.ffmpeg_expected);
+    }
+    if (b && Number(b.shinobi_monitors_total || 0) > 0 && b.shinobi_monitors_recording !== undefined && b.shinobi_monitors_recording !== null) {
+      return Math.max(0, Number(b.shinobi_monitors_recording) || 0);
+    }
+    if (b && b.cameras_count !== undefined && b.cameras_count !== null) {
+      return Math.max(0, Number(b.cameras_count) || 0);
+    }
+    return Math.max(0, Number(fallbackLen) || 0);
+  }
+
   function renderTopbarLedsAndKpis() {
     var boxes = state.boxes || [];
     var kpi = state.kpi || {};
@@ -653,7 +669,7 @@
     var boxesOffline = kpi.boxes_offline !== undefined ? kpi.boxes_offline : Math.max(0, boxesTotal - boxesOnline);
 
     var warnBoxes = boxes.filter(function (b) {
-      var ffExp = b.ffmpeg_expected || (b.cameras_count ? b.cameras_count * 2 : 0);
+      var ffExp = resolveExpectedFFmpeg(b, 0);
       var ffWarn = ffExp > 0 && (b.ffmpeg_count || 0) < ffExp;
       var hWarn = (b.hardening_score !== undefined ? b.hardening_score : 8) < 8;
       var sdWarn = (b.sd_used_pct || 0) >= 85;
@@ -690,7 +706,7 @@
     /* KPI 2: Cameras & FFmpeg */
     var camsTotal = kpi.cameras_total !== undefined ? kpi.cameras_total : boxes.reduce(function (acc, b) { return acc + (b.cameras_count || 0); }, 0);
     var ffActual = kpi.ffmpeg_total !== undefined ? kpi.ffmpeg_total : boxes.reduce(function (acc, b) { return acc + (b.ffmpeg_count || 0); }, 0);
-    var ffExpTotal = kpi.ffmpeg_expected !== undefined ? kpi.ffmpeg_expected : boxes.reduce(function (acc, b) { return acc + (b.ffmpeg_expected || (b.cameras_count || 0) * 2); }, 0);
+    var ffExpTotal = kpi.ffmpeg_expected !== undefined ? kpi.ffmpeg_expected : boxes.reduce(function (acc, b) { return acc + resolveExpectedFFmpeg(b, 0); }, 0);
     var kpi2Val = document.getElementById('kpi-cameras-ffmpeg-val');
     var kpi2Sub = document.getElementById('kpi-cameras-ffmpeg-sub');
     if (kpi2Val) {
@@ -797,6 +813,7 @@
         b.sd_used_pct || 0,
         b.ffmpeg_count || 0,
         b.ffmpeg_expected || 0,
+        b.ffmpeg_expected_known ? '1' : '0',
         b.hardening_score !== undefined ? b.hardening_score : 8,
         b.rx_mbps || 0,
         b.uptime_human || '',
@@ -867,7 +884,7 @@
 
     boxes.forEach(function (b) {
       if (b.online) countOnline++; else countOffline++;
-      var ffExp = b.ffmpeg_expected || (b.cameras_count ? b.cameras_count * 2 : 0);
+      var ffExp = resolveExpectedFFmpeg(b, 0);
       if (ffExp > 0 && (b.ffmpeg_count || 0) < ffExp) countFfmpeg++;
       if ((b.hardening_score !== undefined ? b.hardening_score : 8) < 8) countHardening++;
       var cid = b.club_id || b.club_name || 'default';
@@ -895,7 +912,7 @@
     var tokens = parseSearchQuery(state.fleetSearch);
     var filtered = boxes.filter(function (b) {
       var cid = b.club_id || b.club_name || 'default';
-      var ffExp = b.ffmpeg_expected || (b.cameras_count ? b.cameras_count * 2 : 0);
+      var ffExp = resolveExpectedFFmpeg(b, 0);
       if (state.fleetFilter === 'online' && !b.online) return false;
       if (state.fleetFilter === 'offline' && b.online) return false;
       if (state.fleetFilter === 'ffmpeg-warn' && !(ffExp > 0 && (b.ffmpeg_count || 0) < ffExp)) return false;
@@ -1418,9 +1435,9 @@
       var sdFs = b.sd_fs_type || 'f2fs';
       var sdTone = sdPct >= 88 ? 'text-crimson' : (sdPct >= 75 ? 'text-amber' : 'text-emerald');
 
-      var ffAct = b.ffmpeg_count !== undefined ? b.ffmpeg_count : (b.cameras_count || 6) * 2;
-      var ffExp = b.ffmpeg_expected !== undefined ? b.ffmpeg_expected : (b.cameras_count || 6) * 2;
-      var ffBadge = (ffAct >= ffExp && ffExp > 0)
+      var ffExp = resolveExpectedFFmpeg(b, 0);
+      var ffAct = b.ffmpeg_count !== undefined ? b.ffmpeg_count : ffExp;
+      var ffBadge = (ffExp === 0 || ffAct >= ffExp)
         ? '<span class="badge badge-emerald">FF ' + esc(ffAct) + '/' + esc(ffExp) + '</span>'
         : '<span class="badge badge-amber">FF ' + esc(ffAct) + '/' + esc(ffExp) + '</span>';
 
@@ -1525,9 +1542,9 @@
       var sdFs = b.sd_fs_type || 'f2fs';
       var sdTone = sdPct >= 88 ? 'text-crimson' : (sdPct >= 75 ? 'text-amber' : 'text-emerald');
 
-      var ffAct = b.ffmpeg_count !== undefined ? b.ffmpeg_count : (b.cameras_count || 6) * 2;
-      var ffExp = b.ffmpeg_expected !== undefined ? b.ffmpeg_expected : (b.cameras_count || 6) * 2;
-      var ffOk = ffAct >= ffExp && ffExp > 0;
+      var ffExp = resolveExpectedFFmpeg(b, 0);
+      var ffAct = b.ffmpeg_count !== undefined ? b.ffmpeg_count : ffExp;
+      var ffOk = ffExp === 0 || ffAct >= ffExp;
       var hScore = b.hardening_score !== undefined ? b.hardening_score : 8;
       var hMax = b.hardening_max || 8;
       var hOk = hScore >= hMax;
@@ -1786,8 +1803,8 @@
 
     /* Shinobi Monitors vs Live FFmpeg */
     var ffBadge = document.getElementById('drawer-ffmpeg-badge');
-    var ffAct = b.ffmpeg_count !== undefined ? b.ffmpeg_count : cameras.length * 2;
-    var ffExp = b.ffmpeg_expected !== undefined ? b.ffmpeg_expected : cameras.length * 2;
+    var ffExp = resolveExpectedFFmpeg(b, cameras.length);
+    var ffAct = b.ffmpeg_count !== undefined ? b.ffmpeg_count : ffExp;
     if (ffBadge) ffBadge.textContent = 'FFmpeg: ' + ffAct + ' / ' + ffExp;
 
     var monEl = document.getElementById('drawer-monitors');
