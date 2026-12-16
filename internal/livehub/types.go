@@ -68,17 +68,24 @@ type SourceFactory func(ctx context.Context, key StreamKey) (StreamSource, error
 
 // Config tunes Hub resource caps and timers. Zero fields receive RAM-aware defaults.
 type Config struct {
-	// MaxStreams caps concurrent upstream camera connections.
+	// MaxStreams caps concurrent upstream HD main-stream camera connections (Stream == 0).
 	// Defaults to 4 when system RAM <= 512 MB, 8 when <= 1350 MB, else 12.
 	MaxStreams int
-	// MaxTotalViewers caps total active viewer subscriptions across all streams. Defaults to 24.
+	// MaxSubStreams caps total concurrent upstream connections when subscribing to
+	// lightweight Sub-Streams (Stream >= 1, e.g. 3x3 / 4x4 grids).
+	// When MaxStreams is auto-sized, defaults to 10 (<=512 MB), 20 (<=1350 MB), else 32.
+	// When MaxStreams > 0 is explicitly configured and MaxSubStreams <= 0, defaults to MaxStreams.
+	MaxSubStreams int
+	// MaxTotalViewers caps total active viewer subscriptions across all streams. Defaults to 64.
 	MaxTotalViewers int
 	// MaxViewersPerStream caps viewers sharing one upstream stream. Defaults to 8.
 	MaxViewersPerStream int
 	// ViewerQueueSize is the bounded per-viewer channel buffer. Defaults to 192.
 	ViewerQueueSize int
-	// MaxGOPBytes bounds cached GOP frames per stream for instant join. Defaults to 512 KiB.
+	// MaxGOPBytes bounds cached GOP frames per main stream for instant join. Defaults to 512 KiB.
 	MaxGOPBytes int
+	// MaxSubGOPBytes bounds cached GOP frames per sub-stream (Stream >= 1). Defaults to 128 KiB.
+	MaxSubGOPBytes int
 	// IdleGrace keeps an upstream session alive after the last viewer disconnects. Defaults to 5s.
 	IdleGrace time.Duration
 	// KeyFrameCooldown rate-limits upstream MakeKeyFrame calls. Defaults to 2s.
@@ -137,5 +144,6 @@ type HubStats struct {
 	ActiveStreams int
 	TotalViewers  int
 	MaxStreams    int
+	MaxSubStreams int
 	MaxViewers    int
 }

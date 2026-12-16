@@ -49,12 +49,32 @@ func defaultMaxStreamsForRAM(ramMB int64) int {
 	return 12
 }
 
+func defaultMaxSubStreamsForRAM(ramMB int64) int {
+	if ramMB <= microRAMThresholdMB {
+		return 10
+	}
+	if ramMB <= lowRAMThresholdMB {
+		return 20
+	}
+	return 32
+}
+
 func normalizeConfig(cfg Config) Config {
-	if cfg.MaxStreams <= 0 {
-		cfg.MaxStreams = defaultMaxStreamsForRAM(DetectRAMMB())
+	autoStreams := cfg.MaxStreams <= 0
+	var ramMB int64
+	if autoStreams {
+		ramMB = DetectRAMMB()
+		cfg.MaxStreams = defaultMaxStreamsForRAM(ramMB)
+	}
+	if cfg.MaxSubStreams <= 0 {
+		if autoStreams {
+			cfg.MaxSubStreams = defaultMaxSubStreamsForRAM(ramMB)
+		} else {
+			cfg.MaxSubStreams = cfg.MaxStreams
+		}
 	}
 	if cfg.MaxTotalViewers <= 0 {
-		cfg.MaxTotalViewers = 24
+		cfg.MaxTotalViewers = 64
 	}
 	if cfg.MaxViewersPerStream <= 0 {
 		cfg.MaxViewersPerStream = 8
@@ -64,6 +84,12 @@ func normalizeConfig(cfg Config) Config {
 	}
 	if cfg.MaxGOPBytes <= 0 {
 		cfg.MaxGOPBytes = 512 << 10
+	}
+	if cfg.MaxSubGOPBytes <= 0 {
+		cfg.MaxSubGOPBytes = 128 << 10
+	}
+	if cfg.MaxSubGOPBytes > cfg.MaxGOPBytes {
+		cfg.MaxSubGOPBytes = cfg.MaxGOPBytes
 	}
 	if cfg.IdleGrace <= 0 {
 		cfg.IdleGrace = 5 * time.Second
@@ -174,8 +200,16 @@ func (h *Hub) Subscribe(ctx context.Context, key StreamKey, mode ViewerMode) (*S
 
 		st, exists := h.streams[key]
 		if !exists {
-			if len(h.streams) >= h.cfg.MaxStreams {
-				evicted := h.evictOldestIdleLocked()
+			maxTotal := h.cfg.MaxStreams
+			if h.cfg.MaxSubStreams > maxTotal {
+				maxTotal = h.cfg.MaxSubStreams
+			}
+			activeMain := h.countMainStreamsLocked()
+			subOverCap := key.Stream >= 1 && len(h.streams) >= h.cfg.MaxSubStreams
+			mainOverCap := key.Stream == 0 && (activeMain >= h.cfg.MaxStreams || len(h.streams) >= maxTotal)
+			if subOverCap || mainOverCap {
+				requireMain := key.Stream == 0 && activeMain >= h.cfg.MaxStreams
+				evicted := h.evictOldestIdleLocked(requireMain)
 				if evicted != nil {
 					h.evictWG.Add(1)
 					go func(victim *liveStream) {
@@ -319,13 +353,28 @@ func (h *Hub) Subscribe(ctx context.Context, key StreamKey, mode ViewerMode) (*S
 	return nil, context.Canceled
 }
 
+func (h *Hub) countMainStreamsLocked() int {
+	n := 0
+	for k := range h.streams {
+		if k.Stream == 0 {
+			n++
+		}
+	}
+	return n
+}
+
 // evictOldestIdleLocked removes and returns the oldest 0-viewer stream currently
 // sitting in IdleGrace so a new stream (e.g. SD->HD switch at MaxStreams) can
-// take its slot immediately. Caller must hold h.mu.
-func (h *Hub) evictOldestIdleLocked() *liveStream {
+// take its slot immediately. When requireMain is true, only idle HD main streams
+// (Stream == 0) qualify so evicting a sub-stream never leaves active main >= MaxStreams.
+// Caller must hold h.mu.
+func (h *Hub) evictOldestIdleLocked(requireMain bool) *liveStream {
 	var victim *liveStream
 	var oldest time.Time
 	for _, cand := range h.streams {
+		if requireMain && cand.key.Stream != 0 {
+			continue
+		}
 		select {
 		case <-cand.dialDone:
 		default:
@@ -437,6 +486,7 @@ func (h *Hub) Stats() HubStats {
 		ActiveStreams: len(h.streams),
 		TotalViewers:  h.totalViewers,
 		MaxStreams:    h.cfg.MaxStreams,
+		MaxSubStreams: h.cfg.MaxSubStreams,
 		MaxViewers:    h.cfg.MaxTotalViewers,
 	}
 }

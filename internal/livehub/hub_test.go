@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -570,4 +571,86 @@ func TestInstantFailSourceDoesNotSpinLoop(t *testing.T) {
 	if got := dials.Load(); got != 1 {
 		t.Fatalf("expected exactly 1 upstream dial (no spin loop!), got %d", got)
 	}
+}
+
+func TestSubStream4x4CapacityAndMainStreamCap(t *testing.T) {
+	if got := defaultMaxSubStreamsForRAM(512); got != 10 {
+		t.Fatalf("512MB box max sub-streams = %d, want 10", got)
+	}
+	if got := defaultMaxSubStreamsForRAM(1024); got != 20 {
+		t.Fatalf("1GB box max sub-streams = %d, want 20", got)
+	}
+	if got := defaultMaxSubStreamsForRAM(2048); got != 32 {
+		t.Fatalf("2GB box max sub-streams = %d, want 32", got)
+	}
+
+	hub := New(func(ctx context.Context, key StreamKey) (StreamSource, error) {
+		return newMockSource(), nil
+	}, Config{
+		MaxStreams:      4,
+		MaxSubStreams:   18,
+		MaxTotalViewers: 40,
+		IdleGrace:       time.Second,
+	})
+	defer hub.Close()
+
+	// All 16 Sub-Streams (4x4 grid) MUST succeed simultaneously.
+	subs := make([]*Subscription, 0, 16)
+	for i := 1; i <= 16; i++ {
+		sub, err := hub.Subscribe(context.Background(), StreamKey{
+			DeviceID: fmt.Sprintf("cam-%02d", i),
+			Stream:   1,
+		}, ModeFMP4)
+		if err != nil {
+			t.Fatalf("4x4 sub-stream cam-%02d failed: %v", i, err)
+		}
+		subs = append(subs, sub)
+	}
+	defer func() {
+		for _, s := range subs {
+			s.Close()
+		}
+	}()
+
+	// Opening heavy Main-Streams (Stream == 0) is STILL capped at MaxStreams=4.
+	// Since 16 sub-streams are active and MaxSubStreams=18, up to 2 main streams fit
+	// or if MaxStreams=2 is exceeded we get ErrTooManyStreams once activeMain >= MaxStreams.
+	// Here let's verify activeMain cap with a dedicated Hub where MaxStreams=2, MaxSubStreams=18.
+	st := hub.Stats()
+	if st.ActiveStreams != 16 || st.MaxStreams != 4 || st.MaxSubStreams != 18 {
+		t.Fatalf("unexpected stats after 16 sub-streams: %+v", st)
+	}
+
+	hub2 := New(func(ctx context.Context, key StreamKey) (StreamSource, error) {
+		return newMockSource(), nil
+	}, Config{
+		MaxStreams:      2,
+		MaxSubStreams:   18,
+		MaxTotalViewers: 40,
+		IdleGrace:       time.Second,
+	})
+	defer hub2.Close()
+
+	var mSubs []*Subscription
+	for i := 1; i <= 2; i++ {
+		s, err := hub2.Subscribe(context.Background(), StreamKey{DeviceID: fmt.Sprintf("hd-%d", i), Stream: 0}, ModeFMP4)
+		if err != nil {
+			t.Fatalf("hd-%d: %v", i, err)
+		}
+		mSubs = append(mSubs, s)
+	}
+	defer func() {
+		for _, s := range mSubs {
+			s.Close()
+		}
+	}()
+	if _, err := hub2.Subscribe(context.Background(), StreamKey{DeviceID: "hd-3", Stream: 0}, ModeFMP4); !errors.Is(err, ErrTooManyStreams) {
+		t.Fatalf("expected 3rd Main-Stream to return ErrTooManyStreams, got %v", err)
+	}
+	// Sub-stream (Stream: 1) STILL succeeds cleanly even when Main-Streams are at cap!
+	subAfterMainCap, err := hub2.Subscribe(context.Background(), StreamKey{DeviceID: "sd-1", Stream: 1}, ModeFMP4)
+	if err != nil {
+		t.Fatalf("expected sub-stream to succeed while main streams at cap, got %v", err)
+	}
+	subAfterMainCap.Close()
 }

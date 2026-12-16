@@ -100,6 +100,13 @@ func newLiveStream(h *Hub, key StreamKey) *liveStream {
 	}
 }
 
+func (s *liveStream) maxGOPBytes() int {
+	if s.key.Stream >= 1 && s.hub.cfg.MaxSubGOPBytes > 0 {
+		return s.hub.cfg.MaxSubGOPBytes
+	}
+	return s.hub.cfg.MaxGOPBytes
+}
+
 func (s *liveStream) start() {
 	s.wg.Add(2)
 	go s.pumpLoop()
@@ -409,7 +416,7 @@ func (s *liveStream) handleVideoFrame(frame dahua.MediaFrame) {
 		s.gopTruncated = false
 	}
 	if isKey || (len(s.gop) > 0 && !s.gopTruncated) {
-		if len(s.gop) < maxGOPPackets && s.gopBytes+entryBytes <= s.hub.cfg.MaxGOPBytes {
+		if len(s.gop) < maxGOPPackets && s.gopBytes+entryBytes <= s.maxGOPBytes() {
 			fp := fmp4Pkt
 			rp := rawPkt
 			s.gop = append(s.gop, gopEntry{
@@ -569,7 +576,7 @@ func (s *liveStream) handleAudioFrame(frame dahua.MediaFrame) {
 		}
 
 		entryBytes := len(fmp4Pkt.Payload) + len(rawPkt.Payload)
-		if len(s.gop) > 0 && !s.gopTruncated && len(s.gop) < maxGOPPackets && s.gopBytes+entryBytes <= s.hub.cfg.MaxGOPBytes {
+		if len(s.gop) > 0 && !s.gopTruncated && len(s.gop) < maxGOPPackets && s.gopBytes+entryBytes <= s.maxGOPBytes() {
 			fp := fmp4Pkt
 			rp := rawPkt
 			s.gop = append(s.gop, gopEntry{
