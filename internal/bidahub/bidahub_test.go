@@ -1018,8 +1018,14 @@ func TestTier2_F4_LoginHTMLContainsLockedErrorMessage(t *testing.T) {
 		t.Fatalf("expected 200 OK from GET /login?err=locked, got %d", rec.Code)
 	}
 	html := rec.Body.String()
-	if !strings.Contains(html, "locked") || !strings.Contains(html, "30") {
-		t.Errorf("expected login.html to handle ?err=locked with 30-minute lockout message, got: %s", html)
+	if !isProdObf {
+		if !strings.Contains(html, "locked") || !strings.Contains(html, "30") {
+			t.Errorf("expected login.html to handle ?err=locked with 30-minute lockout message, got: %s", html)
+		}
+	} else {
+		if !strings.Contains(html, "LicenseRef-iNut-JSC-Proprietary") {
+			t.Errorf("expected prod_obf login.html to contain iNut JSC legal comment")
+		}
 	}
 }
 

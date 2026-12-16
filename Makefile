@@ -12,7 +12,7 @@ export PATH := /home/ksp/inut-rk3528-browswer/wpebuild/godl/go/bin:$(PATH)
 GO ?= $(shell which go 2>/dev/null || echo /home/ksp/inut-rk3528-browswer/wpebuild/godl/go/bin/go)
 export CGO_ENABLED=0
 
-.PHONY: all build run test tidy vet fmt clean build-all \
+.PHONY: all build build-obf run test tidy vet fmt clean build-all \
         build-amd64 build-arm32 build-arm64 docs docs-check
 
 all: build
@@ -24,6 +24,16 @@ build:
 	CGO_ENABLED=0 $(GO) build -ldflags '$(LDFLAGS)' -o $(HUB_BINARY) $(HUB_PKG)
 	CGO_ENABLED=0 $(GO) build -ldflags '$(LDFLAGS)' -o bin/$(HUB_BINARY) $(HUB_PKG)
 	CGO_ENABLED=0 $(GO) build -ldflags '$(LDFLAGS)' -o bin/$(AGENT_BINARY) $(AGENT_PKG)
+
+build-obf:
+	@test -d tools/fe-obf/node_modules || npm --prefix tools/fe-obf install --no-audit --no-fund
+	node tools/fe-obf/build-fe-obf.mjs
+	@mkdir -p bin
+	CGO_ENABLED=0 $(GO) build -tags prod_obf -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o $(BINARY) $(PKG)
+	CGO_ENABLED=0 $(GO) build -tags prod_obf -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o bin/$(BINARY) $(PKG)
+	CGO_ENABLED=0 $(GO) build -tags prod_obf -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o $(HUB_BINARY) $(HUB_PKG)
+	CGO_ENABLED=0 $(GO) build -tags prod_obf -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o bin/$(HUB_BINARY) $(HUB_PKG)
+	CGO_ENABLED=0 $(GO) build -tags prod_obf -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o bin/$(AGENT_BINARY) $(AGENT_PKG)
 run: build
 	./$(BINARY) --config config.yaml
 

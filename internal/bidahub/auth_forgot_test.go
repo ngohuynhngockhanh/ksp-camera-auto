@@ -685,8 +685,14 @@ func TestTier1_T5_F7_IndexHTMLAndAppJSChangePasswordModalAndZeroRemember(t *test
 	if recJS.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from GET /static/app.js, got %d", recJS.Code)
 	}
-	if !strings.Contains(recJS.Body.String(), "/api/auth/change-password") {
-		t.Errorf("expected /static/app.js to reference /api/auth/change-password")
+	if !isProdObf {
+		if !strings.Contains(recJS.Body.String(), "/api/auth/change-password") {
+			t.Errorf("expected /static/app.js to reference /api/auth/change-password")
+		}
+	} else {
+		if !strings.HasPrefix(recJS.Body.String(), "/*!") || !strings.Contains(recJS.Body.String(), "LicenseRef-iNut-JSC-Proprietary") {
+			t.Errorf("expected prod_obf /static/app.js to carry iNut JSC copyright banner")
+		}
 	}
 }
 

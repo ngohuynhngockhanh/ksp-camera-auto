@@ -1,3 +1,5 @@
+//go:build !prod_obf
+
 package web_test
 
 import (

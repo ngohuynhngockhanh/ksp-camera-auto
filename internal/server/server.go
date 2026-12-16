@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -28,6 +29,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/eventbus"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/ipprotect"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mcp"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mqttrelay"
@@ -70,6 +72,7 @@ type Server struct {
 	scheduler                 *scheduler.Scheduler
 	liveHub                   *livehub.Hub
 	proxyState                *serverProxyState
+	gzCache                   ipprotect.GzipCache
 }
 
 // New builds a Server with routes registered.
@@ -225,10 +228,13 @@ func (s *Server) Close() {
 	}
 }
 
-// Handler returns the root HTTP handler, attaching this Server's active
-// outbound proxy configuration to each request context.
+// Handler returns the root HTTP handler, attaching iNut JSC IP-protection
+// headers/guards and this Server's active outbound proxy configuration.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ipprotect.Intercept(w, r) {
+			return
+		}
 		ctx := proxy.WithConfig(r.Context(), s.proxyConfig())
 		s.mux.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -437,6 +443,7 @@ func viewerAllowed(path, method string) bool {
 // Cache-Control revalidation, and gzip compression for embedded text assets.
 func staticAssetMiddleware(staticFS fs.FS, next http.Handler) http.Handler {
 	bootHash := computeStaticHash(staticFS)
+	var gzCache ipprotect.GzipCache
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			next.ServeHTTP(w, r)
@@ -448,11 +455,14 @@ func staticAssetMiddleware(staticFS fs.FS, next http.Handler) http.Handler {
 			fsPath = "index.html"
 		}
 		if st, err := fs.Stat(staticFS, fsPath); err == nil {
+			targetPath := fsPath
 			if st.IsDir() {
-				if _, idxErr := fs.Stat(staticFS, path.Join(fsPath, "index.html")); idxErr != nil {
+				idxPath := path.Join(fsPath, "index.html")
+				if _, idxErr := fs.Stat(staticFS, idxPath); idxErr != nil {
 					next.ServeHTTP(w, r)
 					return
 				}
+				targetPath = idxPath
 			}
 			etag := fmt.Sprintf("W/\"%s-%s\"", bootHash, clean)
 			w.Header().Set("ETag", etag)
@@ -463,7 +473,18 @@ func staticAssetMiddleware(staticFS fs.FS, next http.Handler) http.Handler {
 				return
 			}
 			if r.Method == http.MethodGet && r.Header.Get("Range") == "" &&
-				isCompressibleStaticExt(fsPath) && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+				isCompressibleStaticExt(targetPath) && ipprotect.AcceptsGzip(r.Header.Get("Accept-Encoding")) {
+				if raw, readErr := fs.ReadFile(staticFS, targetPath); readErr == nil {
+					if ct := mime.TypeByExtension(path.Ext(targetPath)); ct != "" {
+						w.Header().Set("Content-Type", ct)
+					}
+					if gz := gzCache.Compress(targetPath, raw); len(gz) > 0 {
+						w.Header().Set("Content-Encoding", "gzip")
+						w.WriteHeader(http.StatusOK)
+						_, _ = w.Write(gz)
+						return
+					}
+				}
 				gw := &gzipStaticWriter{ResponseWriter: w}
 				defer gw.Close()
 				next.ServeHTTP(gw, r)
@@ -766,16 +787,12 @@ func (s *Server) checkCreds(user, pass string) (role string, ok bool) {
 }
 
 func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request, name string) {
-	f, err := s.static.Open(name)
+	data, err := fs.ReadFile(s.static, name)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	defer f.Close()
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if _, err := io.Copy(w, f); err != nil {
-		log.Printf("serve %s: %v", name, err)
-	}
+	s.gzCache.ServeBytes(w, r, name, "text/html; charset=utf-8", data)
 }
 
 // --- session store ---

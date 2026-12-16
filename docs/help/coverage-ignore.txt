@@ -1,6 +1,8 @@
 // Các surface không cần bài trợ giúp riêng (docgen -check bỏ qua).
 // Route: ghi nguyên đường dẫn; tab: ghi #hash. Comment bắt đầu bằng //.
 /healthz
+/robots.txt
+/.well-known/ai.txt
 /
 /uploads/
 /api/system/metrics

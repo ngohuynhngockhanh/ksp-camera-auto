@@ -708,17 +708,23 @@ func TestTier1_F13_StaticAppJSContainsTelemetryRenderingForCPUHeapAvailSwapOffli
 			t.Fatalf("GET %s status = %d", path, rec.Code)
 		}
 		js := rec.Body.String()
-		requiredTokens := []string{
-			"ram_available_mb",
-			"heap_alloc_mb",
-			"swap_used_mb",
-			"swap_free_mb",
-			"cpu_pct",
-			"OFFLINE",
-		}
-		for _, tok := range requiredTokens {
-			if !strings.Contains(js, tok) {
-				t.Errorf("GET %s missing expected telemetry rendering token %q", path, tok)
+		if !isProdObf {
+			requiredTokens := []string{
+				"ram_available_mb",
+				"heap_alloc_mb",
+				"swap_used_mb",
+				"swap_free_mb",
+				"cpu_pct",
+				"OFFLINE",
+			}
+			for _, tok := range requiredTokens {
+				if !strings.Contains(js, tok) {
+					t.Errorf("GET %s missing expected telemetry rendering token %q", path, tok)
+				}
+			}
+		} else {
+			if !strings.HasPrefix(js, "/*!") || !strings.Contains(js, "LicenseRef-iNut-JSC-Proprietary") {
+				t.Errorf("GET %s missing iNut JSC copyright banner in prod_obf build", path)
 			}
 		}
 	}
@@ -753,8 +759,14 @@ func TestTier1_F13_ShopOwnerPortalHTMLContainsOnlineOfflineAndTelemetryDisplay(t
 		t.Fatalf("GET /portal/%s/ status = %d", club.PortalToken, rec.Code)
 	}
 	html := rec.Body.String()
-	if !strings.Contains(strings.ToUpper(html), "OFFLINE") || !strings.Contains(strings.ToUpper(html), "ONLINE") {
-		t.Errorf("portal.html missing ONLINE/OFFLINE status rendering")
+	if !isProdObf {
+		if !strings.Contains(strings.ToUpper(html), "OFFLINE") || !strings.Contains(strings.ToUpper(html), "ONLINE") {
+			t.Errorf("portal.html missing ONLINE/OFFLINE status rendering")
+		}
+	} else {
+		if !strings.Contains(html, "LicenseRef-iNut-JSC-Proprietary") {
+			t.Errorf("prod_obf portal.html missing iNut JSC legal comment")
+		}
 	}
 }
 

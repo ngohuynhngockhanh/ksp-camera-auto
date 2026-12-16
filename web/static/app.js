@@ -1,4 +1,6 @@
 /* ksp-camera-auto — dashboard logic. Vanilla JS, no build step, no deps. */
+(function () {
+'use strict';
 
 /* ---------- inline icons (Tabler-style, stroke 2, currentColor) ---------- */
 
@@ -231,6 +233,8 @@ function markReadyIfDone() {
 }
 window.__kspReRoute = setRoute;
 window.__kspMarkReady = markReadyIfDone;
+window.setRoute = setRoute;
+window.markReadyIfDone = markReadyIfDone;
 
 function goto(hash) { location.hash = '#' + hash; }
 
@@ -513,3 +517,4 @@ function wireTrafficInspector() {
 
 
 init();
+})();

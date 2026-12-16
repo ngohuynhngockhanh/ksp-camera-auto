@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/ipprotect"
 )
 
 // Config defines the runtime configuration for inut-bida-hub.
@@ -64,6 +66,7 @@ type Server struct {
 	analyticsKnownEpochs map[string]string
 	coalescer            *analyticsCoalescer
 	mcp                  *MCPServer
+	gzCache              ipprotect.GzipCache
 	stopOnce             sync.Once
 	stopCh               chan struct{}
 }
@@ -247,6 +250,9 @@ func (s *Server) Close() error {
 
 // ServeHTTP dispatches all HTTP requests for inut-bida-hub.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if ipprotect.Intercept(w, r) {
+		return
+	}
 	path := r.URL.Path
 
 	// 1. Public health check
@@ -617,14 +623,14 @@ func (s *Server) handleBoxDetail(w http.ResponseWriter, r *http.Request, boxID s
 	})
 }
 
-func (s *Server) serveStaticFile(w http.ResponseWriter, _ *http.Request, relPath string, contentType string) {
+func (s *Server) serveStaticFile(w http.ResponseWriter, r *http.Request, relPath string, contentType string) {
 	relPath = strings.TrimPrefix(filepath.ToSlash(filepath.Clean(relPath)), "/")
-	if !strings.HasPrefix(relPath, "static/") {
-		relPath = "static/" + relPath
-	}
-	data, err := fs.ReadFile(StaticFS, relPath)
+	relPath = strings.TrimPrefix(relPath, "static_dist/")
+	relPath = strings.TrimPrefix(relPath, "static/")
+	embedPath := staticEmbedPrefix + relPath
+	data, err := fs.ReadFile(StaticFS, embedPath)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "static_asset_not_found", "path": relPath})
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "static_asset_not_found", "path": embedPath})
 		return
 	}
 	if contentType == "" {
@@ -634,9 +640,7 @@ func (s *Server) serveStaticFile(w http.ResponseWriter, _ *http.Request, relPath
 			contentType = "application/octet-stream"
 		}
 	}
-	w.Header().Set("Content-Type", contentType)
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	s.gzCache.ServeBytes(w, r, embedPath, contentType, data)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

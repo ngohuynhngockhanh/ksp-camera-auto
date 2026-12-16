@@ -156,8 +156,14 @@ func TestTier1_F5_ShopOwnerPortalHTMLServedForValidToken(t *testing.T) {
 			t.Fatalf("expected 200 OK for /portal/%s%s, got %d", token, suffix, rec.Code)
 		}
 		html := rec.Body.String()
-		if !strings.Contains(html, "/api/status") {
-			t.Errorf("expected portal.html to reference /api/status endpoint")
+		if !isProdObf {
+			if !strings.Contains(html, "/api/status") {
+				t.Errorf("expected portal.html to reference /api/status endpoint")
+			}
+		} else {
+			if !strings.Contains(html, "LicenseRef-iNut-JSC-Proprietary") {
+				t.Errorf("expected prod_obf portal.html to contain iNut JSC legal comment")
+			}
 		}
 	}
 }

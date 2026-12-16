@@ -265,16 +265,22 @@ func TestARAdminSSO_EmbeddedUIContract(t *testing.T) {
 		t.Fatalf("GET /static/app.js failed: %d", recJS.Code)
 	}
 	js := recJS.Body.String()
-	for _, token := range []string{
-		"/api/auth/me",
-		"authRole",
-		`data-admin-only="1"`,
-		"ext_sso",
-		"/fleet/api/ar-admin/sso?tab=proshop",
-		"/fleet/api/ar-admin/sso?tab=fleet",
-	} {
-		if !strings.Contains(js, token) {
-			t.Errorf("app.js missing expected AR SSO token %q", token)
+	if !isProdObf {
+		for _, token := range []string{
+			"/api/auth/me",
+			"authRole",
+			`data-admin-only="1"`,
+			"ext_sso",
+			"/fleet/api/ar-admin/sso?tab=proshop",
+			"/fleet/api/ar-admin/sso?tab=fleet",
+		} {
+			if !strings.Contains(js, token) {
+				t.Errorf("app.js missing expected AR SSO token %q", token)
+			}
+		}
+	} else {
+		if !strings.HasPrefix(js, "/*!") || !strings.Contains(js, "LicenseRef-iNut-JSC-Proprietary") {
+			t.Errorf("prod_obf app.js missing iNut JSC copyright banner")
 		}
 	}
 

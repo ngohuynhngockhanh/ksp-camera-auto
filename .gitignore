@@ -36,3 +36,8 @@ schedules.json
 !.agents/skills/**
 /scratch/
 /inut-bida-hub
+
+# Frontend obfuscation build outputs & tool dependencies
+/internal/bidahub/static_dist/
+/web/static_dist/
+/tools/fe-obf/node_modules/

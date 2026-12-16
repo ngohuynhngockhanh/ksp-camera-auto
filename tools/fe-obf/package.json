@@ -1,0 +1,13 @@
+{
+  "name": "kspcam-fe-obf",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Build-time Mức 2 frontend obfuscator and 5-surface iNut JSC IP protection pipeline",
+  "scripts": {
+    "build": "node build-fe-obf.mjs"
+  },
+  "devDependencies": {
+    "javascript-obfuscator": "^5.12.0"
+  }
+}
