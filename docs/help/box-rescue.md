@@ -30,6 +30,7 @@ Khi một CLB Bida hoặc Sân Thể Thao lắp nhiều Edge Box song song (ví 
 2. **Tự động dịch kênh theo Host (`Camera Slot Offset`)**:
    - Khi khách hoặc màn hình tỉ số truy cập vào IP/tên miền của Box đang chạy bình thường (`192.168.5.123`): hệ thống giữ nguyên các bàn gốc `camera01..camera12` (`#!/0..11`).
    - Khi khách hoặc màn hình tỉ số truy cập vào IP/tên miền của Box được cứu hộ (`192.168.5.122` hoặc `store-magic-1.video.io.vn`): `redbida-go (:2023)` tự động cộng độ lệch `cameraOffset = +12`, ánh xạ `#!/0..15` và `/api/v1/0..15` sang `camera13..camera28`!
+   - **Chế độ ARP Guard (`vip == ""`) & Link `?nvr` theo IP ảo**: Khi Box cũ vẫn còn nguồn LAN giữ ARP IP gốc (ví dụ `192.168.1.239`), cấu hình `vip: ""` để tránh xung đột ARP và truy cập giao diện xem đầu ghi LAN qua IP ảo của Box đại diện (`http://<host_vip>/?nvr&rescue_peer=<peer_name>`, ví dụ `http://192.168.1.133/?nvr&rescue_peer=inut_204_83`) hoặc tên miền công khai (`http://store-toptn2.video.io.vn/?nvr`). Không bao giờ đính kèm mật khẩu, `key` hay `token` vào link sao chép.
 3. **Xem trực tiếp hoàn toàn On-Demand qua `go2rtc` (`0%` CPU khi không có người xem)**:
    - Các kênh cứu hộ `camera13..camera28` được khởi tạo ở chế độ `mode: "idle"` trên `go-shinobi-ksp (:8080)` — tuyệt đối **không chạy tiến trình `ffmpeg` nền** và **không ghi đè vào thẻ nhớ `/media/usb1`** của Box cứu hộ.
    - Chỉ khi khách hoặc màn hình tỉ số mở xem trực tiếp bàn đó, `go2rtc` mới kết nối luồng RTSP và tự động ngắt ngay khi khách đóng trang.
@@ -38,6 +39,6 @@ Khi một CLB Bida hoặc Sân Thể Thao lắp nhiều Edge Box song song (ví 
 
 ## Các API Quản lý Cứu Hộ Box trên `kspcam (:2028)`
 
-- `GET /api/rescue/status`: Kiểm tra danh sách các Box đang được cứu hộ, dải kênh gánh và trạng thái IP ảo.
+- `GET /api/rescue/status`: Kiểm tra danh sách các Box đang được cứu hộ, dải kênh gánh, trạng thái IP ảo (`hostVirtualIp`, `primaryLanNvrUrl`) và từng link `?nvr` sạch bí mật (`lanNvrUrl`, `publicNvrUrl`, `originalVip`, `ipSource`: `direct_vip` | `host_vip_proxy` | `public_only`).
 - `POST /api/rescue/activate`: Kích hoạt cứu hộ 1-Click từ file JSON backup monitor Shinobi của Box hỏng (`peerName`, `iface`, `vip`, `frpcSubdomain`, `nvrHttpPort`, `monitorsJson`).
 - `POST /api/rescue/deactivate`: Gỡ bỏ IP ảo và dọn sạch các kênh cứu hộ ngay khi Box hỏng đã được sửa chữa/thay mới.

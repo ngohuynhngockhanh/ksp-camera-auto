@@ -592,6 +592,10 @@ func (s *Server) handleBoxDetail(w http.ResponseWriter, r *http.Request, boxID s
 	allBoxes := s.store.Boxes()
 	hardening := Build8StepHardening(box)
 	redbida := BuildRedBidaReport(box, allBoxes)
+	primaryNVR, rescueNVRs := BuildBoxNVRLinks(box)
+	if len(box.RescuePeers) == 0 {
+		box.RescuePeers = EffectiveBoxRescuePeers(box)
+	}
 	var handover *HandoverPack
 	if club != nil {
 		handover = BuildHandoverPack(club, s.store.GetBoxesByClub(club.ID), requestBaseURL(r))
@@ -606,6 +610,10 @@ func (s *Server) handleBoxDetail(w http.ResponseWriter, r *http.Request, boxID s
 		"hardening": hardening,
 		"redbida":   redbida,
 		"handover":  handover,
+		"nvr_links": map[string]any{
+			"primary": primaryNVR,
+			"rescues": rescueNVRs,
+		},
 	})
 }
 

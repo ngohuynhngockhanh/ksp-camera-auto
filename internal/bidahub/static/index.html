@@ -594,6 +594,17 @@
           </div>
         </div>
       </div>
+
+      <div class="glass-panel handover-nvr-panel" id="handover-nvr-panel">
+        <div class="panel-head">
+          <h2 class="panel-title">
+            <svg class="ui-icon text-cyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            <span>Link Xem Đầu Ghi (<code>?nvr</code>) — IP Ảo LAN &amp; Box Đại Diện Rescue</span>
+          </h2>
+          <span id="handover-nvr-count" class="badge badge-cyan mono">0 link</span>
+        </div>
+        <div id="handover-nvr-links-list" class="nvr-vip-links-grid"></div>
+      </div>
     </section>
 
     <!-- ======================================================================
@@ -1103,6 +1114,18 @@
           <span class="mono text-emerald" style="font-size:11px;">FlushInterval: -1</span>
         </h3>
         <div id="drawer-proxy-links" class="toolbar-group"></div>
+      </div>
+
+      <!-- Billiard NVR Virtual IP & Rescue Copyable Links -->
+      <div class="drawer-section" id="drawer-nvr-links-section">
+        <h3>
+          <span class="drawer-section-title">
+            <svg class="ui-icon-sm text-cyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            <span>Link Xem Đầu Ghi (<code>?nvr</code>) — IP Ảo &amp; Rescue</span>
+          </span>
+          <span id="drawer-nvr-vip-badge" class="badge badge-cyan mono">--</span>
+        </h3>
+        <div id="drawer-nvr-links" class="nvr-vip-links-stack"></div>
       </div>
 
       <!-- Hardware & Storage Telemetry -->

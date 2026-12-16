@@ -35,8 +35,8 @@ Kiến trúc MCP của `inut-bida-hub` áp dụng chuẩn từ `inut-mcp-task` �
    - **Tách biệt nghiêm ngặt**: Token `bmcp_*` bị từ chối (`401`/`303`) trên `/`, `/fleet/api/*`, `/fleet/proxy/*`, `/fleet/api/mcp/keys`; ngược lại `INUT_BIDA_API_KEY` (`X-Hub-Key`) và session cookie Web bị từ chối `401` trên `/mcp*`, `/sse/*`, `/messages/*`.
 3. **Lọc sạch 100% Bí mật & PII (`internal/bidahub/mcp_tools.go`)**:
    - `sanitizeClubForMCP`: bỏ `dl_hmac_key`.
-   - `sanitizeBoxForMCP`: bỏ `ShinobiAPIKey`, che mọi dòng secret (`token`, `meta_token`, `auth.token`, `password`, `pass`, `user_pass`, `privilege_token`, `secret_key`, `sk`) trong `FRPCConfig` và `RedBidaKeys`.
-   - `sanitizeHandoverForMCP`: ẩn chuỗi SVG QR nặng trừ khi truyền `include_qr_svg: true`, không bao giờ lộ `dl_hmac_key`.
+   - `sanitizeBoxForMCP`: bỏ `ShinobiAPIKey`, che mọi dòng secret (`token`, `meta_token`, `auth.token`, `password`, `pass`, `user_pass`, `privilege_token`, `secret_key`, `sk`) trong `FRPCConfig` và `RedBidaKeys`, đồng thời chuẩn hóa `RescuePeers` (`rescue_box_json`) không chứa query/secret.
+   - `sanitizeHandoverForMCP`: ẩn chuỗi SVG QR nặng trừ khi truyền `include_qr_svg: true`, không bao giờ lộ `dl_hmac_key`; kèm trường `nvr_links` (link `?nvr` IP ảo LAN + Box đại diện Rescue sạch bí mật, không bao giờ gắn `?nvr=<pass>`/`key`/`token`). `box_detail` / `bidahub_box_inspect` cũng trả `nvr_links` (`primary` + `rescues`), và `RedBidaReport` (`bidahub_redbida_audit` / `/fleet/api/redbida`) bổ sung `nvr_link` & `rescue_nvr_links`. `update_redbida_config` tự động làm sạch `rescue_box_json` qua `SanitizeRescueBoxJSON` và đồng bộ `Box.RescuePeers`.
    - Dữ liệu `ar_bxh` đọc từ `/api/v1/marketing/overview` và `/api/v1/admin/proshop-analytics` (100% `0-PII`, không đọc `/api/v1/admin/orders`).
 
 ---

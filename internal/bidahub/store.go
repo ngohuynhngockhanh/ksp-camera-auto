@@ -1169,6 +1169,11 @@ func cloneBox(b *Box) *Box {
 			cp.RedBidaTabs[k] = v
 		}
 	}
+	if len(b.RescuePeers) > 0 {
+		cp.RescuePeers = SanitizeRescuePeers(b.RescuePeers)
+	} else if b.RedBidaKeys != nil && strings.TrimSpace(b.RedBidaKeys["rescue_box_json"]) != "" {
+		cp.RescuePeers = ParseRescuePeersJSON(b.RedBidaKeys["rescue_box_json"])
+	}
 	if b.Cameras != nil {
 		cp.Cameras = make([]*Camera, len(b.Cameras))
 		for i, cam := range b.Cameras {

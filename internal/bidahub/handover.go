@@ -162,6 +162,27 @@ func BuildHandoverPack(club *Club, boxes []*Box, baseURL string) *HandoverPack {
 		sportLabel = "CLB Pickleball"
 	}
 
+	nvrLinks := BuildClubNVRLinks(boxes)
+	var nvrTemplateLines []string
+	for _, nl := range nvrLinks {
+		bestURL := nl.LANURL
+		if bestURL == "" {
+			bestURL = nl.PublicURL
+		}
+		if bestURL == "" {
+			continue
+		}
+		if nl.Kind == "rescue" {
+			nvrTemplateLines = append(nvrTemplateLines, fmt.Sprintf("   • [Rescue qua %s] %s (%s): %s", nl.HostedBy, nl.Label, nl.ID, bestURL))
+		} else {
+			nvrTemplateLines = append(nvrTemplateLines, fmt.Sprintf("   • %s (%s): %s", nl.Label, nl.ID, bestURL))
+		}
+	}
+	nvrSection := ""
+	if len(nvrTemplateLines) > 0 {
+		nvrSection = "\n\n🖥️ 5. Link Xem Đầu Ghi LAN (?nvr — IP ảo nội bộ):\n" + strings.Join(nvrTemplateLines, "\n")
+	}
+
 	zaloTemplate := fmt.Sprintf(
 		"🎱 BÀN GIAO HỆ THỐNG CAMERA HIGHLIGHT & TUA LẠI — %s (%s)\n"+
 			"━━━━━━━━━━━━━━━━━━━━━━\n"+
@@ -172,12 +193,12 @@ func BuildHandoverPack(club *Club, boxes []*Box, baseURL string) *HandoverPack {
 			"🔗 1. Trang Khách Xem & Cắt Highlight (Store):\n   %s\n\n"+
 			"🎥 2. Trang Quản Lý Luồng Ghi Hình (C-Store):\n   %s\n\n"+
 			"📱 3. Cổng Chủ Quán Đa Thuê Bao (Read-Only Portal):\n   %s\n\n"+
-			"🎬 4. Link Tải Clip QR Mẫu (Chữ ký bền vững HMAC):\n   %s\n"+
+			"🎬 4. Link Tải Clip QR Mẫu (Chữ ký bền vững HMAC):\n   %s%s\n"+
 			"━━━━━━━━━━━━━━━━━━━━━━\n"+
 			"✅ Đã kích hoạt chuẩn Golden Hardening 8 bước (ZRAM 100%%, PM2 Memory Guard, Watchdog 60s, Storage Guard 90%%, Fragmented MP4 chống lỗi mất điện).",
 		club.Name, sportLabel, club.Name, len(boxes), camTotal,
 		strings.Join(boxLines, "\n"),
-		storeURL, cstoreURL, portalFullURL, clipFullURL,
+		storeURL, cstoreURL, portalFullURL, clipFullURL, nvrSection,
 	)
 
 	return &HandoverPack{
@@ -194,6 +215,7 @@ func BuildHandoverPack(club *Club, boxes []*Box, baseURL string) *HandoverPack {
 		PortalURL:    portalPath,
 		ClipToken:    clipTok,
 		ClipURL:      clipPath,
+		NVRLinks:     nvrLinks,
 		ZaloTemplate: zaloTemplate,
 		QRStoreSVG:   GenerateQRSVG(storeURL),
 		QRCStoreSVG:  GenerateQRSVG(cstoreURL),
@@ -280,6 +302,7 @@ func (s *Server) handleHandoverSingle(w http.ResponseWriter, r *http.Request, id
 		"portal_url":    pack.PortalURL,
 		"clip_token":    pack.ClipToken,
 		"clip_url":      pack.ClipURL,
+		"nvr_links":     pack.NVRLinks,
 		"zalo_template": pack.ZaloTemplate,
 		"qr_store_svg":  pack.QRStoreSVG,
 		"qr_cstore_svg": pack.QRCStoreSVG,

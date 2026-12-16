@@ -127,8 +127,18 @@ func applyBoxIdentity(b *Box, p HeartbeatPayload) {
 	if v := strings.TrimSpace(keys["ggcode"]); v != "" {
 		b.GGCode = v
 	}
-	if vip := firstNonEmpty(keys["eth0_virtual_ip"], keys["end0_virtual_ip"]); vip != "" {
-		b.VirtualIP = vip
+	if vipRaw := firstNonEmpty(keys["eth0_virtual_ip"], keys["end0_virtual_ip"], keys["lan0_virtual_ip"], keys["wlan0_virtual_ip"], keys["qr_ip"]); vipRaw != "" {
+		if vip := firstValidIPv4(vipRaw, false); vip != "" {
+			b.VirtualIP = vip
+		} else {
+			b.VirtualIP = strings.TrimSpace(vipRaw)
+		}
+	}
+	if rawRescue, hasRescue := keys["rescue_box_json"]; hasRescue {
+		b.RescuePeers = ParseRescuePeersJSON(rawRescue)
+		b.RedBidaKeys["rescue_box_json"] = SanitizeRescueBoxJSON(rawRescue)
+	} else {
+		b.RescuePeers = nil
 	}
 	if n, err := strconv.Atoi(strings.TrimSpace(keys["camera_count"])); err == nil && n >= 0 {
 		b.CamerasCount = n

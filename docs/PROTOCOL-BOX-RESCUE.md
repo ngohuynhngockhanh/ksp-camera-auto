@@ -83,6 +83,14 @@ sequenceDiagram
 }
 ```
 
+### 3.3 Chế Độ ARP Guard (`vip == ""`) & Link Xem Đầu Ghi `?nvr` Trên `GET /api/rescue/status`
+- Khi Box được cứu hộ vẫn còn nguồn LAN giữ ARP địa chỉ cũ (ví dụ `inut_204_83` giữ `192.168.1.239` trong khi `inut_204_38` có IP ảo `192.168.1.133` đứng ra đại diện cứu hộ), đặt `"vip": ""` và ghi IP cũ + domain vào `"match_hosts": ["192.168.1.239", "store-toptn2.video.io.vn"]`.
+- Đường dẫn xem đầu ghi `?nvr` sạch bí mật (tuyệt đối không gắn `?nvr=<pass>`, `key`, `token`):
+  - **Box Rescue có VIP riêng (`ipSource: "direct_vip"`)**: `http://<vip>/?nvr` (ví dụ `http://192.168.5.122/?nvr`) và `http://<frpc_subdomain>.video.io.vn/?nvr`.
+  - **Box Rescue `vip == ""` (`ipSource: "host_vip_proxy"`)**: `http://<host_vip>/?nvr&rescue_peer=<peer_name>` (ví dụ `http://192.168.1.133/?nvr&rescue_peer=inut_204_83`, `originalVip: "192.168.1.239"`) và `http://<frpc_subdomain>.video.io.vn/?nvr`.
+  - **Không có IP ảo LAN trên cả hai máy (`ipSource: "public_only"`)**: `lanNvrUrl: ""`, dùng `publicNvrUrl`.
+- `GET /api/rescue/status` (trên `redbida-go :2023`) trả bổ sung `hostVirtualIp`, `primaryLanNvrUrl` và trên từng phần tử `activeRescueList`: `lanNvrUrl`, `publicNvrUrl`, `originalVip`, `ipSource`, `note`. `/swiftlet/api/bootstrap?mode=billiard` (đã xác thực, chỉ áp dụng chế độ Billiard) trả `nvr_links` (`current`, `primary`, `rescues`).
+
 ---
 
 ## 4. Số Liệu Thực Chiến: `5.123` Cứu Hộ Toàn Bộ `16` Bàn Của `5.122` (`Magic Arena Đà Nẵng`)

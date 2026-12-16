@@ -17,7 +17,8 @@ const DefaultRedBidaKeyDir = "/root/ota-mqtt/change_ok"
 var redbidaIdentityKeys = []string{
 	"ui_title", "company_name", "hashtag", "custom_hashtags", "table_prefix",
 	"shinobi_camera_id", "shinobi_group_key", "ggcode", "camera_count",
-	"eth0_virtual_ip", "end0_virtual_ip", "wifi_ip", "qr_ip",
+	"eth0_virtual_ip", "end0_virtual_ip", "lan0_virtual_ip", "wlan0_virtual_ip", "wifi_ip", "qr_ip",
+	"rescue_box_json",
 	"logo_header", "logo_header_text", "logo_livestream", "ui_bg",
 	"cut_duration_sec", "playback_days", "video_format", "ntp_server",
 	"max_free_ram_restart_camera", "auto_clean_disk_pct", "iptables_redirect_80_2023",
@@ -43,6 +44,8 @@ func readRedBidaKeys(dir string) map[string]string {
 		v := strings.TrimSpace(string(raw))
 		if k == "frpc_config" {
 			v = reFRPCSecretLine.ReplaceAllString(v, "${1}<redacted>")
+		} else if k == "rescue_box_json" {
+			v = SanitizeRescueBoxJSON(v)
 		}
 		out[k] = v
 	}

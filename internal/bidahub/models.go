@@ -72,6 +72,37 @@ type ShinobiMonitor struct {
 	FragMP4OK          bool   `json:"frag_mp4_ok"`
 }
 
+// RescuePeer represents a rescued sibling box hosted by this Box via rescue_box_json.
+type RescuePeer struct {
+	Name          string   `json:"name"`
+	Enabled       bool     `json:"enabled"`
+	Iface         string   `json:"iface,omitempty"`
+	VIP           string   `json:"vip,omitempty"`
+	MatchHosts    []string `json:"match_hosts,omitempty"`
+	CameraOffset  int      `json:"camera_offset,omitempty"`
+	CameraCount   int      `json:"camera_count,omitempty"`
+	PublicSiteURL string   `json:"public_site_url,omitempty"`
+	FRPCSubdomain string   `json:"frpc_subdomain,omitempty"`
+	UITitle       string   `json:"ui_title,omitempty"`
+}
+
+// NVRLinkInfo represents a clean, secret-free ?nvr link for a Box or a rescued sibling box.
+type NVRLinkInfo struct {
+	ID           string `json:"id"`
+	Label        string `json:"label"`
+	Kind         string `json:"kind"` // "box" or "rescue"
+	HostedBy     string `json:"hosted_by,omitempty"`
+	VirtualIP    string `json:"virtual_ip,omitempty"`
+	OriginalVIP  string `json:"original_vip,omitempty"`
+	IPSource     string `json:"ip_source,omitempty"` // "virtual_ip", "lan_ip", "direct_vip", "host_vip_proxy", "public_only"
+	LANURL       string `json:"lan_nvr_url,omitempty"`
+	PublicURL    string `json:"public_nvr_url,omitempty"`
+	CameraOffset int    `json:"camera_offset,omitempty"`
+	CameraCount  int    `json:"camera_count,omitempty"`
+	CameraRange  string `json:"camera_range,omitempty"`
+	Note         string `json:"note,omitempty"`
+}
+
 // Box represents a single edge TV Box / mini-server at a Billiards or Pickleball venue.
 type Box struct {
 	ID                       string            `json:"id"`
@@ -157,6 +188,7 @@ type Box struct {
 	FRPCConfig               string            `json:"frpc_config"`
 	RedBidaKeys              map[string]string `json:"redbida_keys,omitempty"`
 	RedBidaTabs              map[string]string `json:"redbida_tabs,omitempty"`
+	RescuePeers              []RescuePeer      `json:"rescue_peers,omitempty"`
 	Cameras                  []*Camera         `json:"cameras,omitempty"`
 	Monitors                 []*ShinobiMonitor `json:"monitors,omitempty"`
 	LastSeen                 time.Time         `json:"last_seen"`
@@ -246,24 +278,27 @@ type RedBidaReport struct {
 	Tabs            map[string]string    `json:"tabs"`
 	Rules           []RedBidaRule        `json:"rules"`
 	Subdomains      []FRPCSubdomainEntry `json:"subdomains,omitempty"`
+	NVRLink         *NVRLinkInfo         `json:"nvr_link,omitempty"`
+	RescueNVRLinks  []NVRLinkInfo        `json:"rescue_nvr_links,omitempty"`
 }
 
 // HandoverPack contains the 1-click customer handover kit for a Club/Box.
 type HandoverPack struct {
-	ID           string   `json:"id"`
-	ClubID       string   `json:"club_id"`
-	ClubName     string   `json:"club_name"`
-	Branding     string   `json:"branding"`
-	BoxIDs       []string `json:"box_ids"`
-	BoxesCount   int      `json:"boxes_count"`
-	CamerasCount int      `json:"cameras_count"`
-	StoreURL     string   `json:"store_url"`
-	CStoreURL    string   `json:"cstore_url"`
-	PortalToken  string   `json:"portal_token"`
-	PortalURL    string   `json:"portal_url"`
-	ClipToken    string   `json:"clip_token"`
-	ClipURL      string   `json:"clip_url"`
-	ZaloTemplate string   `json:"zalo_template"`
+	ID           string        `json:"id"`
+	ClubID       string        `json:"club_id"`
+	ClubName     string        `json:"club_name"`
+	Branding     string        `json:"branding"`
+	BoxIDs       []string      `json:"box_ids"`
+	BoxesCount   int           `json:"boxes_count"`
+	CamerasCount int           `json:"cameras_count"`
+	StoreURL     string        `json:"store_url"`
+	CStoreURL    string        `json:"cstore_url"`
+	PortalToken  string        `json:"portal_token"`
+	PortalURL    string        `json:"portal_url"`
+	ClipToken    string        `json:"clip_token"`
+	ClipURL      string        `json:"clip_url"`
+	NVRLinks     []NVRLinkInfo `json:"nvr_links,omitempty"`
+	ZaloTemplate string        `json:"zalo_template"`
 	QRStoreSVG   string   `json:"qr_store_svg"`
 	QRCStoreSVG  string   `json:"qr_cstore_svg"`
 	QRPortalSVG  string   `json:"qr_portal_svg"`

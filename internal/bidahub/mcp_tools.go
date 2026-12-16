@@ -287,7 +287,7 @@ func (r *MCPToolRegistry) registerAllTools() {
 	// 3. bidahub_box_inspect (Full)
 	r.add(MCPToolDefinition{
 		Name:        "bidahub_box_inspect",
-		Description: "Inspect a single edge box (accepts 'inut_204_38', '204.38', or '77.88.204.38') with cameras, hardening report, RedBida report, and handover URLs (secrets redacted).",
+		Description: "Inspect a single edge box (accepts 'inut_204_38', '204.38', or '77.88.204.38') with cameras, hardening report, RedBida report, handover URLs, and secret-free ?nvr Virtual IP & rescue links (nvr_links; secrets redacted).",
 		Mutating:    false,
 		Annotations: roAnn("Inspect Edge Box"),
 		InputSchema: schemaObj(map[string]any{
@@ -414,7 +414,7 @@ func (r *MCPToolRegistry) registerAllTools() {
 	// 10. bidahub_handover_pack (Full)
 	r.add(MCPToolDefinition{
 		Name:        "bidahub_handover_pack",
-		Description: "Build read-only customer handover pack (Store/C-Store/Portal/Sample Clip URLs & Zalo template). Omits heavy QR SVGs unless include_qr_svg=true; never exposes dl_hmac_key.",
+		Description: "Build read-only customer handover pack (Store/C-Store/Portal/Sample Clip URLs, ?nvr Virtual IP & rescue nvr_links, and Zalo template). Omits heavy QR SVGs unless include_qr_svg=true; never exposes dl_hmac_key.",
 		Mutating:    false,
 		Annotations: roAnn("Customer Handover Pack"),
 		InputSchema: schemaObj(map[string]any{
@@ -598,6 +598,7 @@ func sanitizeBoxForMCP(b *Box) *Box {
 	cp := cloneBox(b)
 	cp.ShinobiAPIKey = "" // omitted via json:"shinobi_api_key,omitempty"
 	cp.FRPCConfig = redactSecretLines(cp.FRPCConfig)
+	cp.RescuePeers = SanitizeRescuePeers(EffectiveBoxRescuePeers(cp))
 
 	if cp.RedBidaKeys != nil {
 		cleanKeys := make(map[string]string, len(cp.RedBidaKeys))
@@ -608,6 +609,8 @@ func sanitizeBoxForMCP(b *Box) *Box {
 				} else {
 					cleanKeys[k] = ""
 				}
+			} else if strings.EqualFold(k, "rescue_box_json") {
+				cleanKeys[k] = SanitizeRescueBoxJSON(v)
 			} else {
 				cleanKeys[k] = redactSecretLines(v)
 			}
@@ -637,6 +640,8 @@ func sanitizeRedBidaReportForMCP(rep *RedBidaReport) *RedBidaReport {
 				if strings.TrimSpace(v) != "" {
 					cleanKeys[k] = "[REDACTED]"
 				}
+			} else if strings.EqualFold(k, "rescue_box_json") {
+				cleanKeys[k] = SanitizeRescueBoxJSON(v)
 			} else {
 				cleanKeys[k] = redactSecretLines(v)
 			}
@@ -682,6 +687,7 @@ func sanitizeHandoverForMCP(pack *HandoverPack, includeQRSVG bool) map[string]an
 		"portal_url":    pack.PortalURL,
 		"clip_token":    pack.ClipToken,
 		"clip_url":      pack.ClipURL,
+		"nvr_links":     pack.NVRLinks,
 		"zalo_template": pack.ZaloTemplate,
 	}
 	if includeQRSVG {
@@ -1014,6 +1020,7 @@ func (r *MCPToolRegistry) buildBoxDetailSection(box *Box, includeQR bool) (map[s
 		handover = sanitizeHandoverForMCP(pack, includeQR)
 	}
 	cleanBox := sanitizeBoxForMCP(box)
+	primaryNVR, rescueNVRs := BuildBoxNVRLinks(cleanBox)
 	return map[string]any{
 		"ok":        true,
 		"found":     true,
@@ -1024,6 +1031,10 @@ func (r *MCPToolRegistry) buildBoxDetailSection(box *Box, includeQR bool) (map[s
 		"hardening": hardening,
 		"redbida":   redbida,
 		"handover":  handover,
+		"nvr_links": map[string]any{
+			"primary": primaryNVR,
+			"rescues": rescueNVRs,
+		},
 	}, nil
 }
 
@@ -1879,7 +1890,13 @@ func (r *MCPToolRegistry) execOperateUpdateRedBida(args map[string]any) (map[str
 		origBranding := b.Branding
 
 		for k, v := range callerKeys {
-			if preserveBranding && brandingProtectedKeys[strings.ToLower(strings.TrimSpace(k))] {
+			kl := strings.ToLower(strings.TrimSpace(k))
+			if preserveBranding && brandingProtectedKeys[kl] {
+				continue
+			}
+			if kl == "rescue_box_json" {
+				b.RescuePeers = ParseRescuePeersJSON(v)
+				b.RedBidaKeys["rescue_box_json"] = SanitizeRescueBoxJSON(v)
 				continue
 			}
 			b.RedBidaKeys[k] = v

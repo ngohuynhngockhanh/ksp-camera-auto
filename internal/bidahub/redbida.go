@@ -196,6 +196,7 @@ func BuildRedBidaReport(box *Box, allBoxes []*Box) *RedBidaReport {
 		},
 	}
 
+	primaryNVR, rescueNVRs := BuildBoxNVRLinks(box)
 	return &RedBidaReport{
 		BoxID:           box.ID,
 		BoxName:         box.Name,
@@ -220,6 +221,8 @@ func BuildRedBidaReport(box *Box, allBoxes []*Box) *RedBidaReport {
 		Tabs:            ensureAll20Tabs(box.RedBidaTabs, expectedBranding),
 		Rules:           rules,
 		Subdomains:      subdomains,
+		NVRLink:         &primaryNVR,
+		RescueNVRLinks:  rescueNVRs,
 	}
 }
 
@@ -437,6 +440,11 @@ func (s *Server) handleBoxRedBidaApply(w http.ResponseWriter, r *http.Request, b
 				dom += ".video.io.vn"
 			}
 			b.CStoreDomain = dom
+		}
+
+		if rawRescue, hasRescue := req.Keys["rescue_box_json"]; hasRescue {
+			b.RescuePeers = ParseRescuePeersJSON(rawRescue)
+			b.RedBidaKeys["rescue_box_json"] = SanitizeRescueBoxJSON(rawRescue)
 		}
 
 		// Auto-fix 17 Golden Rules while strictly preserving Pickleball vs Billiards branding

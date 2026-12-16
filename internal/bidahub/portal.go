@@ -15,20 +15,23 @@ import (
 )
 
 type portalBoxView struct {
-	ID                       string `json:"id"`
-	Name                     string `json:"name"`
-	Online                   bool   `json:"online"`
-	TunnelActive             bool   `json:"tunnel_active"`
-	NVRHost                  string `json:"nvr_host,omitempty"`
-	CamerasCount             int    `json:"cameras_count"`
-	ShinobiMonitorsRecording int    `json:"shinobi_monitors_recording"`
-	SDTotalGB                int    `json:"sd_total_gb"`
-	SDUsedGB                 int    `json:"sd_used_gb"`
-	SDUsedPct                int    `json:"sd_used_pct"`
-	SDFSType                 string `json:"sd_fs_type"`
-	StorageHealthy           bool   `json:"storage_healthy"`
-	StoreURL                 string `json:"store_url"`
-	CStoreURL                string `json:"cstore_url"`
+	ID                       string        `json:"id"`
+	Name                     string        `json:"name"`
+	Online                   bool          `json:"online"`
+	TunnelActive             bool          `json:"tunnel_active"`
+	VirtualIP                string        `json:"virtual_ip,omitempty"`
+	NVRHost                  string        `json:"nvr_host,omitempty"`
+	CamerasCount             int           `json:"cameras_count"`
+	ShinobiMonitorsRecording int           `json:"shinobi_monitors_recording"`
+	SDTotalGB                int           `json:"sd_total_gb"`
+	SDUsedGB                 int           `json:"sd_used_gb"`
+	SDUsedPct                int           `json:"sd_used_pct"`
+	SDFSType                 string        `json:"sd_fs_type"`
+	StorageHealthy           bool          `json:"storage_healthy"`
+	StoreURL                 string        `json:"store_url"`
+	CStoreURL                string        `json:"cstore_url"`
+	NVRLink                  *NVRLinkInfo  `json:"nvr_link,omitempty"`
+	RescueNVRLinks           []NVRLinkInfo `json:"rescue_nvr_links,omitempty"`
 }
 
 type portalCameraView struct {
@@ -276,11 +279,13 @@ func (s *Server) handlePortalStatus(w http.ResponseWriter, _ *http.Request, club
 		if b.CStoreDomain != "" {
 			cstoreURL = "https://" + b.CStoreDomain
 		}
+		primaryNVR, rescueNVRs := BuildBoxNVRLinks(b)
 		boxViews = append(boxViews, portalBoxView{
 			ID:                       b.ID,
 			Name:                     b.Name,
 			Online:                   b.Online,
 			TunnelActive:             b.TunnelActive,
+			VirtualIP:                primaryNVR.VirtualIP,
 			NVRHost:                  b.NVRHost,
 			CamerasCount:             len(b.Cameras),
 			ShinobiMonitorsRecording: b.ShinobiMonitorsRecording,
@@ -291,6 +296,8 @@ func (s *Server) handlePortalStatus(w http.ResponseWriter, _ *http.Request, club
 			StorageHealthy:           healthy,
 			StoreURL:                 storeURL,
 			CStoreURL:                cstoreURL,
+			NVRLink:                  &primaryNVR,
+			RescueNVRLinks:           rescueNVRs,
 		})
 
 		for _, c := range b.Cameras {

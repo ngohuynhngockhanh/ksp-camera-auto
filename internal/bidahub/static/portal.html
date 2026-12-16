@@ -894,6 +894,71 @@
       border-color: var(--crimson-border);
     }
 
+    .portal-nvr-box {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md, 10px);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .portal-nvr-box.is-rescue {
+      border-left: 3px solid var(--amber);
+    }
+
+    .portal-nvr-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .portal-nvr-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .portal-nvr-url {
+      font-size: 12px;
+      color: var(--cyan);
+      text-decoration: none;
+      overflow-wrap: anywhere;
+      word-break: normal;
+      flex: 1 1 180px;
+    }
+
+    .portal-nvr-url:hover {
+      text-decoration: underline;
+    }
+
+    .portal-nvr-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+    }
+
+    .portal-nvr-btn {
+      padding: 4px 9px;
+      font-size: 11.5px;
+      min-height: 28px;
+    }
+
+    .portal-nvr-note {
+      font-size: 11px;
+      line-height: 1.4;
+      color: var(--text-muted);
+    }
+
     .portal-box-head {
       display: flex;
       align-items: flex-start;
@@ -2577,17 +2642,93 @@
                   '<div class="portal-tele-kv"><span class="portal-tele-k">Đầu ghi NVR</span><span class="portal-tele-v mono">' + esc(b.nvr_host || 'Trực tiếp Camera') + '</span></div>';
               }
 
+              function sanitizePortalNvrUrl(raw) {
+                var s = String(raw || '').trim();
+                if (!s) return '';
+                try {
+                  var u = new URL(s);
+                  if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+                  u.username = '';
+                  u.password = '';
+                  u.hash = '';
+                  var parts = [];
+                  var sawNvr = false;
+                  u.searchParams.forEach(function (v, k) {
+                    var kl = String(k || '').toLowerCase();
+                    if (kl === 'key' || kl === 'token') return;
+                    if (kl === 'nvr') {
+                      if (!sawNvr) { parts.push('nvr'); sawNvr = true; }
+                      return;
+                    }
+                    parts.push(v === '' ? encodeURIComponent(k) : (encodeURIComponent(k) + '=' + encodeURIComponent(v)));
+                  });
+                  return u.origin + (u.pathname || '/') + (parts.length ? ('?' + parts.join('&')) : '');
+                } catch (_e) {
+                  return '';
+                }
+              }
+
+              function renderPortalNvrBlock(item, isRescue) {
+                if (!item) return '';
+                var lanUrl = sanitizePortalNvrUrl(item.lan_nvr_url);
+                var pubUrl = sanitizePortalNvrUrl(item.public_nvr_url);
+                if (!lanUrl && !pubUrl) return '';
+                var badgeText = item.ip_source === 'host_vip_proxy'
+                  ? ('ARP Guard · VIP ' + esc(item.virtual_ip || ''))
+                  : (item.ip_source === 'direct_vip'
+                    ? ('VIP Rescue · ' + esc(item.virtual_ip || ''))
+                    : (item.virtual_ip ? ('IP ảo ' + esc(item.virtual_ip)) : 'Link ?nvr'));
+                var badgeCls = item.ip_source === 'host_vip_proxy' || item.ip_source === 'public_only' ? 'p-badge-amber' : 'p-badge-cyan';
+                var titleText = isRescue
+                  ? ('Box Rescue: ' + (item.label || item.id || 'Rescue'))
+                  : 'Xem Đầu Ghi (?nvr · IP ảo LAN)';
+                var rowsHtml = '';
+                if (lanUrl) {
+                  rowsHtml += '<div class="portal-nvr-row">' +
+                    '<a href="' + esc(lanUrl) + '" target="_blank" rel="noopener" class="portal-nvr-url mono">' + esc(lanUrl) + '</a>' +
+                    '<div class="portal-nvr-actions">' +
+                      '<button type="button" class="p-btn p-btn-subtle portal-nvr-btn" data-portal-copy-url="' + esc(lanUrl) + '">Copy LAN</button>' +
+                      '<a href="' + esc(lanUrl) + '" target="_blank" rel="noopener" class="p-btn p-btn-primary portal-nvr-btn">Mở ?nvr</a>' +
+                    '</div>' +
+                  '</div>';
+                }
+                if (pubUrl) {
+                  rowsHtml += '<div class="portal-nvr-row">' +
+                    '<a href="' + esc(pubUrl) + '" target="_blank" rel="noopener" class="portal-nvr-url mono">' + esc(pubUrl) + '</a>' +
+                    '<div class="portal-nvr-actions">' +
+                      '<button type="button" class="p-btn p-btn-subtle portal-nvr-btn" data-portal-copy-url="' + esc(pubUrl) + '">Copy Public</button>' +
+                      '<a href="' + esc(pubUrl) + '" target="_blank" rel="noopener" class="p-btn portal-nvr-btn">Mở</a>' +
+                    '</div>' +
+                  '</div>';
+                }
+                return '<div class="portal-nvr-box' + (isRescue ? ' is-rescue' : '') + '">' +
+                  '<div class="portal-nvr-head">' +
+                    '<span>' + esc(titleText) + (isRescue && item.camera_range ? (' · <span class="mono">' + esc(item.camera_range) + '</span>') : '') + '</span>' +
+                    '<span class="p-badge ' + badgeCls + ' mono">' + badgeText + '</span>' +
+                  '</div>' +
+                  rowsHtml +
+                  (item.note ? ('<div class="portal-nvr-note">' + esc(item.note) + '</div>') : '') +
+                '</div>';
+              }
+
+              var nvrBlockHtml = renderPortalNvrBlock(b.nvr_link, false);
+              var rescueBlocksHtml = Array.isArray(b.rescue_nvr_links)
+                ? b.rescue_nvr_links.map(function (r) { return renderPortalNvrBlock(r, true); }).join('')
+                : '';
+
               return '<article class="portal-box-card' + (isOnline ? '' : ' offline') + '">' +
                 '<div class="portal-box-head">' +
                   '<div style="min-width:0;">' +
                     '<div class="portal-box-name">' + esc(b.name || b.id) + '</div>' +
-                    '<div class="portal-box-id mono">Mã trạm: ' + esc(b.id) + (b.uptime_human ? (' · ' + esc(b.uptime_human)) : '') + '</div>' +
+                    '<div class="portal-box-id mono">Mã trạm: ' + esc(b.id) + (b.virtual_ip ? (' · VIP ' + esc(b.virtual_ip)) : '') + (b.uptime_human ? (' · ' + esc(b.uptime_human)) : '') + '</div>' +
                   '</div>' +
                   (isOnline
                     ? '<span class="p-badge p-badge-emerald"><span class="p-dot"></span>ONLINE · TRỰC TUYẾN' + (b.rtt_ms ? (' · ' + esc(b.rtt_ms) + 'ms') : '') + '</span>'
                     : '<span class="p-badge p-badge-crimson"><span class="p-dot"></span>OFFLINE · MẤT KẾT NỐI</span>') +
                 '</div>' +
                 '<div class="portal-telemetry-box">' + teleRows + '</div>' +
+                nvrBlockHtml +
+                rescueBlocksHtml +
                 '<div>' +
                   '<div class="portal-sd-row" style="margin-bottom:6px;">' +
                     '<span>Thẻ nhớ video (' + esc(b.sd_fs_type || 'f2fs') + ')</span>' +
@@ -3050,6 +3191,16 @@
       document.getElementById('portal-copy-cstore-btn').addEventListener('click', function (e) {
         copyTextWithFeedback(currentCstoreUrl, e.currentTarget);
       });
+      var portalBoxesGridEl = document.getElementById('portal-boxes-grid');
+      if (portalBoxesGridEl) {
+        portalBoxesGridEl.addEventListener('click', function (e) {
+          var btn = e.target.closest('[data-portal-copy-url]');
+          if (!btn) return;
+          e.preventDefault();
+          var url = btn.getAttribute('data-portal-copy-url') || '';
+          if (url) copyTextWithFeedback(url, btn);
+        });
+      }
       document.getElementById('portal-qr-modal-copy').addEventListener('click', function (e) {
         copyTextWithFeedback(currentModalQrUrl, e.currentTarget);
       });
