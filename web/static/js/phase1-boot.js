@@ -77,6 +77,14 @@ import {
 import { initHelpView, helpOnShow } from './views/help.js';
 import { initRedbidaView, redbidaOnShow } from './views/redbida/index.js';
 import { initEventsView, showEventsView, hideEventsView } from './views/events.js';
+import { initLiveWallView, registerLiveWallView } from './views/live-wall.js';
+import { initEmapView } from './views/emap.js';
+import { initAnalyticsView } from './views/analytics.js';
+import { initReviewV2 } from './modules/review-v2.js';
+import './modules/events-fts.js';
+import './modules/audit-kiosk.js';
+import './modules/ha-telegram.js';
+import './components/talk-audio.js';
 
 const SIDEBAR_COLLAPSED_KEY = 'kspcam_sidebar_collapsed';
 
@@ -235,6 +243,11 @@ function boot() {
   syncFromBootState();
   initHelpView();
   initRedbidaView();
+  registerLiveWallView();
+  initLiveWallView();
+  initEmapView();
+  initAnalyticsView();
+  initReviewV2();
   const h = (location.hash || '').replace(/^#/, '');
   if (h === 'review' || h.startsWith('review/') || document.getElementById('view-review')?.classList.contains('active')) {
     reviewOnShow();

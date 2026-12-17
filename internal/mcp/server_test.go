@@ -205,6 +205,25 @@ func TestServer_ToolsList(t *testing.T) {
 		"kspcam_mqtt_preview",
 		"kspcam_mqtt_recent",
 		"kspcam_mqtt_publish",
+		// W1 (5 safe tools)
+		"kspcam_search_events",
+		"kspcam_event_feedback",
+		"kspcam_audit_logs",
+		"kspcam_telegram_bot_status",
+		"kspcam_ha_discovery_status",
+		// W2 (4 safe tools)
+		"kspcam_list_nics",
+		"kspcam_export_cameras_csv",
+		"kspcam_ip_recovery_status",
+		"kspcam_updater_check",
+		// W3 (2 safe tools)
+		"kspcam_vms_uplink_status",
+		"kspcam_talk_broadcast_tone",
+		// W4 (4 safe tools)
+		"kspcam_emap_journey",
+		"kspcam_topology",
+		"kspcam_analytics_summary",
+		"kspcam_barrier_list",
 	}
 
 	if len(toolsList.Tools) != len(expectedTools) {

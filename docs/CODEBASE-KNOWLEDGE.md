@@ -1,4 +1,4 @@
-# KSP Camera Auto - Codebase Knowledge (verified 2026-12-15)
+# KSP Camera Auto - Codebase Knowledge (verified 2026-12-17)
 
 Tai lieu nay la ban do hien tai cua repo, duoc doi chieu tu source code va cac
 test/fixture dang co. Khi tai lieu cu mau thuan voi code, uu tien code thuc te.
@@ -20,9 +20,13 @@ va 10 tai lieu API cau hinh day du (`docs/EZVIZ-IVMS-CONFIG-API.md`,
 - xem snapshot/live, recording search va playback/export (bao gom NVR Bridge CMAF-HLS cho tat ca 10 hang);
 - discovery trong LAN (6 giao thuc L2: ONVIF WS-Discovery, Dahua DHDiscover, Hik SADP, Seetong UDP `3001`, Xiongmai UDP `34569`, TP-Link UDP `20002`, cong `nmap` 10 cong voi enrichment theo thu tu uu tien & `dedupeNmapResults`) va import monitor tu Shinobi;
 - quan ly monitor Shinobi bang REST (co guard `acodec="no"` G.711 zero-CPU cho 8 hang G.711 mac dinh);
-- expose **88/89 MCP tools** (core + picture + 30 shared iVMS/SmartPSS + 14 NVR superpowers + Shinobi + RedBida) qua Stdio va HTTP/SSE.
+- expose **114/115 MCP tools** (core + picture + 30 shared iVMS/SmartPSS + 14 NVR superpowers + Shinobi + RedBida + AI/EventBus + MQTT + 15 safe W1–W4 tools + `kspcam_rescue_box`), **4 MCP Resources**, and **3 MCP Prompts** over Stdio, legacy SSE `2024-11-05`, and **Streamable HTTP `2025-03-26`** (`Mcp-Session-Id`, `DELETE /mcp`, strict CORS, 1 MiB cap, `MCPConfig.Enabled` enforced);
+- Pure-Go SQLite WAL (`internal/eventstore`) with Vietnamese accent-insensitive FTS5 (`đ/Đ → d/D`), Admin Audit Logs, Kiosk PIN lock, E-Map floorplans/FOV pins/cross-camera path replay, 16×9 hourly heatmaps, canonical snake_case LPR Barrier plates CRUD, 24h analytics & Telegram Daily Shift Report;
+- Pure-Go 2-Way Audio PTT & multi-cam broadcast (`internal/talk`: G.711 PCMA/PCMU, RTSP Backchannel, Hik ISAPI, Dahua DVRIP, XMeye OPTalk) and Hardware-Locked KSP VMS Uplink (`/api/vms/*`: Ed25519 box attestation, Bearer-only 12h HMAC sessions, zero-transcode ISO-BMFF fMP4 fan-out via `livehub`);
+- Per-NIC LAN scan & DHCP MAC/Serial auto-IP recovery, 200-ch password-free CSV import/export, PTZ Preset Patrol scheduler, PBKDF2+AES-256-GCM `.kspcfg` backup/import, 100%-redacted `SupportBundle.zip`, Ed25519+SHA-256 self-OTA (`internal/updater`), 6-part SHA-256 Forensic Evidence `.zip` & `2×2` grid export (`internal/forensic`), 2-Way Telegram Bot + SSRF-safe webhooks + Home Assistant MQTT Auto-Discovery;
+- Live Wall 1–35 cells (`1–8×` DMSS e-PTZ, Eco Mode, `?mode=wall`/`?mode=spot`, LocalAlarm WebAudio/TTS), E-Map/Topology, Analytics/Heatmap/Barrier UI, Review v2 (7d strip, 4× Smart FF, frame step, 4-ch `2×2` sync), and Standalone Mobile PWA (`manifest.webmanifest`, `sw.js`).
 
-Binary mac dinh duoc build hoan toan pure-Go voi `CGO_ENABLED=0` (khong can C SDK, 0 phu thuoc ngoai moi trong `go.mod`, ke ca Hikvision/EZVIZ cong `8000` nho `internal/hik8000` va Raysharp `TransKey` dung Go `1.25+` stdlib), web assets duoc nhung qua `web/embed.go` (**`38` bai Help Center**). Build `-tags hiksdk` chi con la tuy chon legacy.
+Binary mac dinh duoc build hoan toan pure-Go voi `CGO_ENABLED=0` tren 4 kien truc (`linux/amd64`, `linux/arm64`, `linux/armv7`, `windows/amd64` voi Win32 DPAPI key sealing), khong can C SDK, web assets duoc nhung qua `web/embed.go` (**`46` bai Help Center**). Build `-tags hiksdk` chi con la tuy chon legacy.
 
 - `inut-bida-hub` (`cmd/inut-bida-hub`, `:2090`) phục vụ Central Fleet Hub (`https://inut-bida.p2p.inut.io.vn`), SQLite WAL state/analytics, 1-Click AR Admin SSO (`internal/bidahub/ar_sso.go`), và **Zero-Shell Gemini Compact MCP Server** (`internal/bidahub/mcp_server.go`, `mcp_keys.go`, `mcp_tools.go`). Chi tiết xem [docs/BIDAHUB-MCP.md](docs/BIDAHUB-MCP.md).
 
@@ -78,14 +82,22 @@ but currently have no Go source and are not part of `go test ./...`.
 | `internal/discovery` | 6 L2 protocols (ONVIF, Dahua DHDiscover, Hik SADP, Seetong UDP `3001`, Xiongmai UDP `34569`, TP-Link UDP `20002`) + 10-port `nmap` ordered enrichment & `dedupeNmapResults` | `Scan`, `ScanSubnet` |
 | `internal/importer` | Shinobi monitor JSON to inventory devices (priority auto-detects all 10 vendors from RTSP path) | `ParseShinobi` |
 | `internal/shinobi` | Shinobi REST CRUD, 10-vendor RTSP path/ONVIF URI builders, and G.711 zero-CPU `acodec="no"` guard across 8 G.711-default vendors | `Client`, `SyncReport` |
-| `internal/mcp` | JSON-RPC 2.0 / MCP registry (**88/89 tools**), 10-vendor enums & `tplink` scan, Stdio, HTTP/SSE | `Server`, `tools_ivms*.go`, `tools_smartpss.go` |
+| `internal/mcp` | JSON-RPC 2.0 / MCP **`2025-03-26` Streamable HTTP** + `2024-11-05` SSE + Stdio registry (**114 core / 115 live tools**, **4 Resources**, **3 Prompts**), 10-vendor enums, strict CORS & 1 MiB body limit | `Server`, `resources.go`, `prompts.go`, `tools_*.go` |
+| `internal/eventstore` | Pure-Go SQLite WAL (`modernc.org/sqlite`): Vietnamese FTS5 (`đ/Đ → d/D`), `audit_logs`, `emap_floors`, `emap_pins`, `barrier_plates` (snake_case), `heatmap_hourly` (16×9) | `Store`, `FoldVietnamese`, `SearchEvents`, `QueryJourney`, `QueryHeatmap16x9` |
+| `internal/eventbus` | Unified EventBus V2 (26 canonical event types incl. `fire`/`smoke`/`fall`/`tripwire_count`/`lpr_barrier`/`heatmap_snapshot`), 0s cooldown for high-frequency AI counters, 2-way Telegram Bot & SSRF-safe webhooks | `Bus`, `SetStoreHook`, `TelegramBot`, `ValidateWebhookURL` |
+| `internal/mqttrelay` | Multi-broker MQTT relay + Home Assistant MQTT Auto-Discovery (`homeassistant/{binary_sensor,sensor}/...`, up to 200 cams) | `Manager`, `PublishHADiscovery` |
+| `internal/talk` | Pure-Go 2-Way Audio PTT & multi-cam broadcast (`G.711` PCMA/PCMU, `587 Hz` tone, ONVIF RTSP backchannel, Hik ISAPI, Dahua DVRIP, XMeye OPTalk) | `Broadcaster`, `Session` |
+| `internal/vmsuplink` | Hardware-locked KSP VMS Desktop uplink (`/api/vms/*`): Ed25519 box attestation, 12h HMAC Bearer sessions (rejects `?token=`), ISO-BMFF fMP4 fan-out via `livehub` | `Service`, `Identity`, `StreamFMP4` |
+| `internal/forensic` | 6-part SHA-256 Forensic Evidence `.zip` (Tier-1 ARM honest no-transcode vs Tier-2/3 FFmpeg `drawtext`/`drawbox`) & `2×2` grid MP4 exporter | `BuildEvidenceZip`, `VerifyEvidenceZipBytes`, `BuildGrid2x2` |
+| `internal/reports` | 24h hourly analytics, AI feedback accuracy, IN/OUT tripwire counters, 16×9 heatmap export, CSV/HTML & Telegram Daily Shift Report | `BuildSummary`, `FormatShiftReport` |
+| `internal/updater` | Ed25519 + SHA-256 signed self-OTA with atomic swap, 3-strike `.health` rollback & `.blocklist` (Web Admin ONLY) | `Check`, `VerifyAndApply` |
 | `internal/redbida` | MQTT / Node-RED catalog & onboarding preset bridge | pure Go MQTT |
 | `internal/traffic` | On-demand AF_PACKET raw socket `iftop`-style live bandwidth monitor (`0%` idle CPU) | pure Go |
 | `internal/bidahub` | Central Fleet Hub (`cmd/inut-bida-hub` `:2090`): SQLite WAL fleet/analytics, 8-step hardening & 17-rule RedBida audits, 1-Click AR Admin SSO (`ar_sso.go`), and Zero-Shell Gemini Compact MCP (`mcp_keys.go`, `mcp_server.go`, `mcp_tools.go`) | pure Go HTTP/SQLite/MCP |
 | `internal/nvrhealth` | Recording/storage/time & HDD S.M.A.R.T. thermal health classification | report/status model |
 | `internal/livehub` | Fan-out realtime WebSocket live stream hub (`/api/live/ws`) across all 10 vendors: native local-protocol drivers (`source_dahua.go`, `source_hik8000.go`, `source_tiandy.go`, `source_xiongmai.go`, `source_seetong.go`, `source_raysharp.go`, `source_tvt.go`, `source_tplink.go`, `source_uniview.go`, `source_onvif.go`) + pure-Go TCP-interleaved RTSP (`source_rtsp.go`), fMP4/raw fan-out, and `Transport()` telemetry | `Hub`, `StreamSource`, `New*Source` |
 | `internal/mediaexport` | Parallel RTSP chunk fetch + ffmpeg MP4/MKV remux | `FastMP4Range`, `FastNativeRange` |
-| `web/static` | SPA HTML/CSS/JS, single-source `core/vendors.js` (10 vendors, calm `403`/`501` degraded banners), **38-article** help bundle, timeline and QR assets | embedded by `web/embed.go` |
+| `web/static` | SPA HTML/CSS/JS, Live Wall 1–35 + DMSS e-PTZ + Spot Monitor, E-Map/Topology, Analytics/Heatmap/Barrier, Review v2 (7d/4×/2×2), Standalone PWA (`manifest.webmanifest`, `sw.js`), **46-article** help bundle | embedded by `web/embed.go` |
 | `tools/docgen` | Build/check `web/static/help/help-index.json` | `go run ./tools/docgen -check` |
 
 ## 4. Data and Persistence
@@ -200,7 +212,12 @@ Authenticated API families:
   `/api/nvr/health`, `/api/nvr/health/check`, `/api/nvr/watchdog`;
 - Shinobi: `/api/shinobi/status`, `/api/shinobi/monitors`, sync-to/from routes,
   and `/api/shinobi/videos`;
-- embedded MCP: `GET/POST /mcp`, `POST /mcp/messages`.
+- embedded MCP: `GET/POST/DELETE /mcp`, `POST /mcp/messages` (Streamable HTTP `2025-03-26` + legacy SSE `2024-11-05`);
+- EventStore, Audit, Kiosk, Telegram Bot & HA Discovery (W1): `GET /api/events/search`, `POST /api/events/feedback`, `GET /api/audit/logs`, `GET/POST /api/kiosk/config`, `POST /api/kiosk/unlock`, `/api/telegram/bot`, `/api/mqtt/ha-discovery/{status,publish}`;
+- Discovery, CSV, Patrol, Backup & Self-OTA (W2): `GET /api/scan/interfaces`, `GET /api/ip-recovery/status`, `POST /api/ip-recovery/run`, `GET /api/cameras/csv`, `POST /api/cameras/csv/import`, `GET/POST /api/ptz/patrol`, `POST /api/backup/kspcfg/{export,import}`, `GET /api/support/bundle`, `GET /api/updater/check`, `POST /api/updater/apply`;
+- 2-Way Audio & Hardware-Locked KSP VMS Uplink (W3): `GET /api/talk/capabilities`, `WS /api/talk/ws`, `POST /api/talk/tone`, `GET/POST/DELETE /api/vms/pair-token`, `POST /api/vms/handshake`, Bearer-only `/api/vms/{catalog,feed/,snapshot/,events/stream,ptz,talk/,deterrence,recordings/,playback/}`;
+- Forensic, E-Map, Analytics & Barrier (W4): `POST /api/forensic/{evidence-zip,grid-2x2}`, `/api/emap/{floors,pins,journey}`, `GET /api/topology`, `/api/reports/{summary,heatmap,export,shift-send}`, `/api/barrier/plates`;
+- Public PWA assets (W5): `GET /manifest.webmanifest`, `GET /sw.js`.
 
 Sessions use the `kspcam_session` HttpOnly cookie with a 12-hour in-memory TTL.
 Viewer accounts are read-only for config, camera list, recordings, live,
@@ -214,25 +231,28 @@ per server process, so tokens do not survive restart.
 
 ## 7. MCP Surface
 
-Protocol version: `2024-11-05`, JSON-RPC `2.0`.
+Protocol versions: **`2025-03-26`** (Streamable HTTP with `Mcp-Session-Id` & `DELETE /mcp`) and **`2024-11-05`** (backward-compatible SSE), JSON-RPC `2.0`.
 
 Transports:
 
 - `kspcam --mcp`: newline-delimited JSON-RPC on stdin/stdout;
-- HTTP stateless `POST /mcp`;
-- HTTP SSE `GET /mcp` plus `POST /mcp/messages?sessionId=...`.
+- Streamable HTTP `POST /mcp` (`Mcp-Session-Id`), server-push `GET /mcp`, session teardown `DELETE /mcp`;
+- Legacy HTTP SSE `GET /mcp` plus `POST /mcp/messages?sessionId=...`.
 
-The registry currently exposes **88 core tools** (`89` when optional live runtime extensions are active):
-- Core / inventory / discovery / picture (`17`): `kspcam_list_cameras`, `kspcam_upsert_camera` (all 10 vendors + `model` field), `kspcam_delete_camera`, `kspcam_probe_camera` (persists `serialNumber` & `model`), `kspcam_apply_profile`, `kspcam_set_channel_name`, `kspcam_set_osd`, `kspcam_reboot_camera`, `kspcam_change_password`, `kspcam_scan_lan` (supports `tplink` UDP `20002` + `nmap` deduped 10-port scan), `kspcam_try_password`, `kspcam_wifi_scan`, `kspcam_get_network`, `kspcam_get_nvr_health`, `kspcam_get_recordings`, `kspcam_get_snapshot`, `kspcam_get_picture`, `kspcam_set_picture` (see `internal/mcp/tools_*.go`).
-- Shared iVMS-4200 / SmartPSS config tools (`30`, working across all 10 pure-Go vendors via capability interfaces with calm unsupported/authority errors; PTZ preset ceilings: Dahua `300`, Tiandy `256`, Xiongmai/TVT/Raysharp/Uniview/TP-Link/ONVIF `255`, Hikvision `32`): record schedule, storage property/mode, audio, OSD config, privacy mask, motion, exceptions, cloud P2P, network advanced, security, zone/DST, PTZ presets, capabilities.
-- SmartPSS / NVR superpower tools (`14`, working across Dahua, Xiongmai, TVT, Tiandy, Raysharp, Uniview, TP-Link, and Generic ONVIF where supported): `kspcam_get_hdd_smart`, `kspcam_get_system_telemetry`, `kspcam_get_smd`, `kspcam_set_smd`, `kspcam_get_deterrence`, `kspcam_trigger_deterrence`, `kspcam_get_imou_ptz_extras`, `kspcam_set_imou_ptz_extras`, `kspcam_get_nvr_channels_live`, `kspcam_discover_nvr_lan`, `kspcam_manage_nvr_channel`, `kspcam_query_device_logs`, `kspcam_get_users_sessions`, `kspcam_kick_session`.
-- Shinobi (`9`) & RedBida (`6`) orchestration tools.
+Resources (**4**, read-only, zero secrets): `kspcam://status`, `kspcam://cameras`, `kspcam://events/recent`, `kspcam://health/summary`.
+Prompts (**3**): `diagnose_offline_camera`, `investigate_security_event`, `audit_recording_health`.
 
-HTTP MCP auth accepts loopback bypass when configured, `X-MCP-Key`, Bearer
-token, or `key`/`apiKey` query parameters. `MCPConfig.Enabled` is present in the
-configuration model; route registration is currently performed by
-`server.New` regardless, so treat the flag as a compatibility/configuration
-surface until an explicit enforcement check is added.
+The registry exposes **114 core tools** in `internal/mcp` (**`115` live tools** with `kspcam_rescue_box` registered by `internal/server/rescue.go`):
+- Core / inventory / discovery / picture / firmware / anti-A / traffic (`22`): `kspcam_list_cameras`, `kspcam_upsert_camera` (all 10 vendors + `model` field), `kspcam_delete_camera`, `kspcam_probe_camera`, `kspcam_apply_profile`, `kspcam_set_channel_name`, `kspcam_set_osd`, `kspcam_reboot_camera`, `kspcam_change_password`, `kspcam_scan_lan`, `kspcam_try_password`, `kspcam_wifi_scan`, `kspcam_get_network`, `kspcam_get_nvr_health`, `kspcam_get_recordings`, `kspcam_get_snapshot`, `kspcam_get_picture`, `kspcam_set_picture`, `kspcam_get_anti_a_status`, `kspcam_set_anti_a_config`, `kspcam_trigger_anti_a`, `kspcam_get_network_traffic`, `kspcam_inspect_firmware`, `kspcam_upgrade_firmware`.
+- Shared iVMS-4200 / SmartPSS config tools (`30`) + SmartPSS / NVR superpower tools (`14`) + Shinobi (`9`) + RedBida (`6`) + AI/EventBus (`10`) + Multi-Broker MQTT (`6`).
+- Safe W1–W4 tools (`15`):
+  - W1 (`5`): `kspcam_search_events` (Vietnamese FTS5 `đ/Đ → d/D`), `kspcam_event_feedback`, `kspcam_audit_logs`, `kspcam_telegram_bot_status`, `kspcam_ha_discovery_status`.
+  - W2 (`4`): `kspcam_list_nics`, `kspcam_export_cameras_csv`, `kspcam_ip_recovery_status`, `kspcam_updater_check`.
+  - W3 (`2`): `kspcam_vms_uplink_status`, `kspcam_talk_broadcast_tone`.
+  - W4 (`4`): `kspcam_emap_journey`, `kspcam_topology`, `kspcam_analytics_summary`, `kspcam_barrier_list`.
+- Zero-Trust Exclusions (Web Admin ONLY — NEVER exposed to MCP): `/api/updater/apply`, `/api/vms/pair-token`, `/api/backup/kspcfg/import`, `/api/config/restore-safe`.
+
+HTTP MCP auth enforces `MCPConfig.Enabled` (`404` when disabled), `http.MaxBytesReader` 1 MiB body limit (`413`), strict CORS via `MCPConfig.AllowedOrigins` (zero `*` wildcard), and accepts loopback bypass (when configured), `X-MCP-Key`, or `Authorization: Bearer`.
 
 ## 8. Shinobi Sync Rules
 
@@ -338,5 +358,4 @@ Current verified suite (`2026-12-07`, 10-vendor pure-Go Vietnam Camera Fleet): *
 ## 12. Known Documentation Drift / Follow-up
 
 - `GEMINI.md`, `AGENTS.md` and older architecture notes still mention empty `cmd/nvrdiag` and `internal/localrecorder` directories; prefer this file and the per-vendor `*-API.md` docs.
-- `MCPConfig.Enabled` is not currently enforced by route construction.
 - Always validate risky write operations (e.g., storage format, safe restore, network IP change) on a single maintenance device with explicit user confirmation; see `docs/GOTCHAS.md`.

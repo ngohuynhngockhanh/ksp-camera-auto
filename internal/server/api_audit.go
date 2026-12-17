@@ -87,7 +87,7 @@ func (s *Server) recordAuditEntry(ctx context.Context, actor, role, ip, action, 
 }
 
 // parseFlexibleUnix parses either a Unix integer timestamp (seconds or milliseconds)
-// or an RFC3339 timestamp string. Returns (0, nil) when raw is empty.
+// or an RFC3339 / ISO date-time timestamp string. Returns (0, nil) when raw is empty.
 func parseFlexibleUnix(raw string) (int64, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -99,14 +99,18 @@ func parseFlexibleUnix(raw string) (int64, error) {
 		}
 		return n, nil
 	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t.UTC().Unix(), nil
-	}
-	if t, err := time.Parse("2006-01-02T15:04:05", s); err == nil {
-		return t.UTC().Unix(), nil
-	}
-	if t, err := time.Parse("2006-01-02", s); err == nil {
-		return t.UTC().Unix(), nil
+	for _, layout := range []string{
+		time.RFC3339,
+		time.RFC3339Nano,
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04",
+		"2006-01-02 15:04",
+		"2006-01-02",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC().Unix(), nil
+		}
 	}
 	return 0, strconv.ErrSyntax
 }

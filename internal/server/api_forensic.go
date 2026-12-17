@@ -160,34 +160,6 @@ func (s *Server) recordW4Audit(r *http.Request, action, target string, ok bool, 
 	})
 }
 
-func parseFlexibleUnix(raw string) (int64, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return 0, nil
-	}
-	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		// Accept milliseconds too if someone passes JS Date.now().
-		if n > 1e12 {
-			n /= 1000
-		}
-		return n, nil
-	}
-	for _, layout := range []string{
-		time.RFC3339,
-		time.RFC3339Nano,
-		"2006-01-02T15:04:05",
-		"2006-01-02 15:04:05",
-		"2006-01-02T15:04",
-		"2006-01-02 15:04",
-		"2006-01-02",
-	} {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t.UTC().Unix(), nil
-		}
-	}
-	return 0, fmt.Errorf("thời gian %q không hợp lệ (hỗ trợ unix timestamp hoặc RFC3339)", raw)
-}
-
 type forensicEvidenceJSONReq struct {
 	EvidenceID   string                `json:"evidence_id"`
 	CaseTitle    string                `json:"case_title"`

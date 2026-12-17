@@ -153,7 +153,7 @@ func TestAdversarialChallenge_RedbidaJSONRPC_AllTools(t *testing.T) {
 		}
 	})
 
-	t.Run("2. tools/list contains all 6 redbida tools, 6 mqtt tools, and total 99 tools", func(t *testing.T) {
+	t.Run("2. tools/list contains all 6 redbida tools, 6 mqtt tools, 15 W1-W4 tools, and total 114 tools", func(t *testing.T) {
 		req := JSONRPCRequest{
 			JSONRPC: "2.0",
 			ID:      2,
@@ -167,8 +167,8 @@ func TestAdversarialChallenge_RedbidaJSONRPC_AllTools(t *testing.T) {
 		if !ok {
 			t.Fatalf("invalid result type: %T", resp.Result)
 		}
-		if len(listRes.Tools) != 99 {
-			t.Errorf("expected 99 tools, got %d", len(listRes.Tools))
+		if len(listRes.Tools) != 114 {
+			t.Errorf("expected 114 tools, got %d", len(listRes.Tools))
 		}
 
 		expectedTools := []string{
@@ -184,6 +184,21 @@ func TestAdversarialChallenge_RedbidaJSONRPC_AllTools(t *testing.T) {
 			"kspcam_mqtt_preview",
 			"kspcam_mqtt_recent",
 			"kspcam_mqtt_publish",
+			"kspcam_search_events",
+			"kspcam_event_feedback",
+			"kspcam_audit_logs",
+			"kspcam_telegram_bot_status",
+			"kspcam_ha_discovery_status",
+			"kspcam_list_nics",
+			"kspcam_export_cameras_csv",
+			"kspcam_ip_recovery_status",
+			"kspcam_updater_check",
+			"kspcam_vms_uplink_status",
+			"kspcam_talk_broadcast_tone",
+			"kspcam_emap_journey",
+			"kspcam_topology",
+			"kspcam_analytics_summary",
+			"kspcam_barrier_list",
 		}
 		toolMap := make(map[string]bool)
 		for _, tool := range listRes.Tools {

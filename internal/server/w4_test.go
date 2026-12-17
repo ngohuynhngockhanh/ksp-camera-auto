@@ -61,7 +61,6 @@ func newW4TestServer(t *testing.T, allowWatermark bool) *Server {
 	testUploads := filepath.Join(dir, "uploads")
 	_ = os.MkdirAll(testUploads, 0o755)
 	srv.setW4UploadsDirOverride(testUploads)
-	srv.registerW4Routes(srv.mux)
 
 	t.Cleanup(func() {
 		srv.setW4UploadsDirOverride("")
@@ -639,10 +638,21 @@ func TestW4BarrierPlatesCRUDAndAIEdgeAsyncSync(t *testing.T) {
 func TestW4MCPToolsSafeReadOnly(t *testing.T) {
 	srv := newW4TestServer(t, false)
 	beforeCount := len(srv.mcp.Registry().List())
+	for _, wantTool := range []string{
+		"kspcam_emap_journey",
+		"kspcam_topology",
+		"kspcam_analytics_summary",
+		"kspcam_barrier_list",
+	} {
+		if _, _, found := srv.mcp.Registry().Get(wantTool); !found {
+			t.Fatalf("expected W4 tool %q pre-registered in mcp.NewServer", wantTool)
+		}
+	}
+	// RegisterW4Tools must be idempotent when called again.
 	srv.mcp.RegisterW4Tools()
 	afterCount := len(srv.mcp.Registry().List())
-	if afterCount-beforeCount != 4 {
-		t.Fatalf("expected exactly +4 W4 MCP tools, got +%d (%d -> %d)", afterCount-beforeCount, beforeCount, afterCount)
+	if afterCount != beforeCount {
+		t.Fatalf("RegisterW4Tools changed tool count %d -> %d, want idempotent", beforeCount, afterCount)
 	}
 
 	// Seed E-Map floor, pin, journey event, barrier plate, and camera with dummy credential.

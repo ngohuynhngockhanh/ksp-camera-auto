@@ -124,6 +124,12 @@ func (s *Server) vmsUplink() *vmsuplink.Service {
 	return svc
 }
 
+func (s *Server) cleanupW3State() {
+	w3VMSMu.Lock()
+	delete(w3VMSServices, s)
+	w3VMSMu.Unlock()
+}
+
 // requireVMSSession enforces Authorization: Bearer <session_token> ONLY and
 // strictly rejects ?token= / ?access_token= / ?session_token= query params (401).
 func (s *Server) requireVMSSession(next http.Handler) http.Handler {

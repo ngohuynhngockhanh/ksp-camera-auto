@@ -227,6 +227,20 @@ const DEFAULTS = {
     ntpPort: 123, updatePeriod: 60, timeZone: 7, timeZoneDesc: 'GMT+07:00',
   },
   '/api/ptz': { ok: true },
+  '/api/events/search': { total: 0, items: [] },
+  '/api/emap/floors': { floors: [] },
+  '/api/emap/pins': { pins: [] },
+  '/api/emap/journey': { stops: [] },
+  '/api/topology': { box: { id: 'box-1', name: 'Edge Box' }, sites: [], nodes: [], edges: [] },
+  '/api/reports/summary': {
+    total_events: 0,
+    hourly: Array.from({ length: 24 }, (_, h) => ({ hour: h, count: 0 })),
+    by_type: {},
+    feedback: { confirmed: 0, false_positive: 0, known_person: 0, guest: 0, unverified: 0 },
+    tripwire: { in_total: 0, out_total: 0, net: 0 },
+  },
+  '/api/reports/heatmap': { cols: 16, rows: 9, cells: Array(144).fill(0), max: 0 },
+  '/api/barrier/plates': { plates: [] },
   '/api/reboot': { ok: true, note: 'đã gửi lệnh khởi động lại.' },
   '/api/nvr/channels': (route, url) => {
     const id = url.searchParams.get('id');

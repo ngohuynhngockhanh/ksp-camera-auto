@@ -54,9 +54,7 @@ func newW2TestServer(t *testing.T, mutateCfg func(*config.Config)) (*Server, str
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
-	srv.registerW2Routes(srv.mux)
 	t.Cleanup(func() {
-		srv.stopW2Workers()
 		srv.Close()
 	})
 	return srv, dir
@@ -753,10 +751,21 @@ func TestW2UpdaterEndpointsAndSafeMCPTools(t *testing.T) {
 	mcpCfg.Updater.ManifestURL = "" // unconfigured safe check
 	mcpSrv := mcp.NewServer(&mcpCfg, srv.inv, nil)
 	beforeCount := len(mcpSrv.Registry().List())
+	for _, wantTool := range []string{
+		"kspcam_list_nics",
+		"kspcam_export_cameras_csv",
+		"kspcam_ip_recovery_status",
+		"kspcam_updater_check",
+	} {
+		if _, _, found := mcpSrv.Registry().Get(wantTool); !found {
+			t.Fatalf("expected W2 tool %q pre-registered in mcp.NewServer", wantTool)
+		}
+	}
+	// RegisterW2Tools must be idempotent when called again.
 	mcpSrv.RegisterW2Tools()
 	afterTools := mcpSrv.Registry().List()
-	if len(afterTools) != beforeCount+4 {
-		t.Fatalf("RegisterW2Tools added %d tools, want 4", len(afterTools)-beforeCount)
+	if len(afterTools) != beforeCount {
+		t.Fatalf("RegisterW2Tools changed tool count %d -> %d, want idempotent", beforeCount, len(afterTools))
 	}
 
 	// Verify Zero-Trust: NO destructive apply/restore tools registered.

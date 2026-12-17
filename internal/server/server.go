@@ -233,6 +233,9 @@ func (s *Server) Close() {
 	if s.antiA != nil {
 		s.antiA.stop()
 	}
+	s.CleanupW1State()
+	s.stopW2Workers()
+	s.cleanupW3State()
 	if s.events != nil {
 		s.events.Close()
 	}
@@ -407,6 +410,8 @@ func (s *Server) routes() {
 	// Public endpoints.
 	s.mux.HandleFunc("/login", s.handleLogin)
 	s.mux.HandleFunc("/logout", s.handleLogout)
+	s.mux.HandleFunc("/manifest.webmanifest", s.handlePublicStaticAsset("manifest.webmanifest", "application/manifest+json"))
+	s.mux.HandleFunc("/sw.js", s.handlePublicStaticAsset("sw.js", "application/javascript; charset=utf-8"))
 	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -549,9 +554,43 @@ func (s *Server) routes() {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 	})))
 
+	// Wave 1–2 integrated API route modules (W1 EventStore/Audit/Kiosk/Telegram/HA,
+	// W2 Per-NIC Scan/IP-Recovery/CSV/PTZ-Patrol/Backup/OTA, W3 Talk/VMS-Uplink,
+	// W4 Forensic/E-Map/Topology/Analytics/Barrier).
+	s.registerW1Routes(s.mux)
+	s.BindW1MCPProviders()
+	s.registerW2Routes(s.mux)
+	s.registerW3Routes(s.mux)
+	s.registerW4Routes(s.mux)
+
 	// Authenticated app + static assets.
 	fileServer := staticAssetMiddleware(s.static, http.FileServer(http.FS(s.static)))
 	s.mux.Handle("/", s.requireAuth(fileServer))
+}
+
+func (s *Server) handlePublicStaticAsset(assetPath, contentType string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		raw, err := fs.ReadFile(s.static, assetPath)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if contentType != "" {
+			w.Header().Set("Content-Type", contentType)
+		}
+		if assetPath == "sw.js" {
+			w.Header().Set("Service-Worker-Allowed", "/")
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(raw)
+		}
+	}
 }
 
 // requireAuth gates a handler behind a valid session, redirecting to the login
@@ -588,7 +627,10 @@ func viewerAllowed(path, method string) bool {
 		return method == http.MethodGet
 	case "/api/redbida/catalog", "/api/redbida/time-status":
 		return method == http.MethodGet
-	case "/api/events/status", "/api/events/list", "/api/events/stream", "/api/events/snapshot":
+	case "/api/events/status", "/api/events/list", "/api/events/stream", "/api/events/snapshot", "/api/events/search":
+		return method == http.MethodGet
+	case "/api/kiosk/config", "/api/emap/floors", "/api/emap/pins", "/api/emap/journey", "/api/topology",
+		"/api/reports/summary", "/api/reports/heatmap", "/api/reports/export", "/api/barrier/plates":
 		return method == http.MethodGet
 	case "/api/mqtt/profiles":
 		return method == http.MethodGet
@@ -597,6 +639,9 @@ func viewerAllowed(path, method string) bool {
 		"/api/storage/smart", "/api/system/telemetry", "/api/nvr/channels/live", "/api/ptz/presets":
 		return method == http.MethodGet
 	case "/api/playback-token":
+		return true
+	}
+	if strings.HasPrefix(path, "/api/emap/floors/") && method == http.MethodGet {
 		return true
 	}
 	return false

@@ -94,6 +94,10 @@ func NewServer(cfg *config.Config, inv *config.Inventory, shinobiClient *shinobi
 	}
 	registerAIAndEventTools(registry, cfg, inv, srv)
 	registerMQTTTools(registry, srv)
+	srv.RegisterW1Tools()
+	srv.RegisterW2Tools()
+	srv.RegisterW3Tools()
+	srv.RegisterW4Tools()
 	return srv
 }
 

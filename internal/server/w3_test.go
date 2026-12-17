@@ -73,8 +73,6 @@ func newW3TestServer(t *testing.T, devices []config.Device, liveFactory livehub.
 			IdleGrace:  50 * time.Millisecond,
 		})
 	}
-	srv.registerW3Routes(srv.mux)
-	srv.mcp.RegisterW3Tools()
 
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(func() {
