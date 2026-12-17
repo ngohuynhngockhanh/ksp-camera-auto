@@ -7,7 +7,6 @@ import (
 	"net"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -163,21 +162,4 @@ func findDahuaFields(node any) (mac, model string) {
 	}
 	walk(node)
 	return mac, model
-}
-
-// setBroadcast enables SO_BROADCAST on conn so a datagram addressed to
-// 255.255.255.255 is actually sent instead of rejected by the kernel.
-func setBroadcast(conn *net.UDPConn) error {
-	raw, err := conn.SyscallConn()
-	if err != nil {
-		return err
-	}
-	var sockErr error
-	err = raw.Control(func(fd uintptr) {
-		sockErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1)
-	})
-	if err != nil {
-		return err
-	}
-	return sockErr
 }

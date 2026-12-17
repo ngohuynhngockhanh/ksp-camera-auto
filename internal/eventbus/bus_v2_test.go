@@ -235,8 +235,8 @@ func TestNormalizeEventTypeAndState(t *testing.T) {
 			t.Errorf("expected %q to be canonical", got)
 		}
 	}
-	if len(CanonicalEventTypes()) != 20 {
-		t.Fatalf("expected 20 canonical event types, got %d", len(CanonicalEventTypes()))
+	if len(CanonicalEventTypes()) != 26 {
+		t.Fatalf("expected 26 canonical event types, got %d", len(CanonicalEventTypes()))
 	}
 
 	if NormalizeEventState("Active") != StateStart {

@@ -1,12 +1,16 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 )
 
 const restoreSafeConfirmToken = "RESTORE_EXCEPT_NETWORK"
@@ -255,12 +259,177 @@ func (s *Server) handleDeterrenceGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, info)
 }
 
+const (
+	deterrencePulseMinMs     = 200
+	deterrencePulseMaxMs     = 10000
+	deterrencePulseDefaultMs = 1500
+)
+
+var errDeterrenceDeviceNotFound = errors.New("device not found")
+
+type alarmOutTriggerer interface {
+	TriggerAlarmOut(ctx context.Context, channel int, enable bool, pulseMs int) error
+}
+
+// NormalizeDeterrenceTarget canonicalizes deterrence targets for /api/deterrence
+// and /api/vms/deterrence:
+//   - "white_light" (aliases: "light", "whitelight", "spotlight")
+//   - "speaker" (aliases: "siren", "alarm")
+//   - "alarm_out" (aliases: "alarmout", "relay", "barrier")
+func NormalizeDeterrenceTarget(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "white_light", "whitelight", "light", "spotlight":
+		return "white_light", nil
+	case "speaker", "siren", "alarm":
+		return "speaker", nil
+	case "alarm_out", "alarmout", "relay", "barrier":
+		return "alarm_out", nil
+	default:
+		return "", fmt.Errorf("target %q must be white_light, speaker, or alarm_out: %w", raw, camera.ErrInvalidParam)
+	}
+}
+
+// ClampDeterrencePulseMs clamps an optional relay pulse duration into [200, 10000] ms
+// (defaulting to 1500 ms when <= 0).
+func ClampDeterrencePulseMs(pulseMs int) int {
+	if pulseMs <= 0 {
+		return deterrencePulseDefaultMs
+	}
+	if pulseMs < deterrencePulseMinMs {
+		return deterrencePulseMinMs
+	}
+	if pulseMs > deterrencePulseMaxMs {
+		return deterrencePulseMaxMs
+	}
+	return pulseMs
+}
+
 type deterrenceTriggerReq struct {
 	ID             string `json:"id"`
 	Channel        int    `json:"channel"`
 	Target         string `json:"target"`
 	Enable         bool   `json:"enable"`
+	PulseMs        int    `json:"pulseMs,omitempty"`
 	TimeoutSeconds int    `json:"timeoutSeconds"`
+}
+
+// DeterrenceResult is returned by Server.triggerDeterrence (shared by
+// POST /api/deterrence and /api/vms/deterrence).
+type DeterrenceResult struct {
+	Target  string                `json:"target"`
+	Enable  bool                  `json:"enable"`
+	PulseMs int                   `json:"pulseMs,omitempty"`
+	Info    camera.DeterrenceInfo `json:"deterrence"`
+}
+
+// triggerDeterrence validates and executes an Active Deterrence or relay
+// alarm_out action on a configured camera.
+func (s *Server) triggerDeterrence(ctx context.Context, req deterrenceTriggerReq) (DeterrenceResult, error) {
+	normTarget, err := NormalizeDeterrenceTarget(req.Target)
+	if err != nil {
+		return DeterrenceResult{}, err
+	}
+	effPulseMs := 0
+	if normTarget == "alarm_out" && req.Enable {
+		effPulseMs = ClampDeterrencePulseMs(req.PulseMs)
+	} else if req.PulseMs > 0 {
+		effPulseMs = ClampDeterrencePulseMs(req.PulseMs)
+	}
+
+	d, found := s.inv.Get(strings.TrimSpace(req.ID))
+	if !found {
+		return DeterrenceResult{}, errDeterrenceDeviceNotFound
+	}
+	to := s.reqTimeout(req.TimeoutSeconds)
+	callCtx, cancel := context.WithTimeout(ctx, to)
+	defer cancel()
+
+	cam, err := openCamera(callCtx, d, to)
+	if err != nil {
+		return DeterrenceResult{}, err
+	}
+	defer cam.Close()
+
+	if normTarget == "alarm_out" {
+		if ao, ok := cam.(alarmOutTriggerer); ok {
+			if err := ao.TriggerAlarmOut(callCtx, req.Channel, req.Enable, effPulseMs); err != nil {
+				return DeterrenceResult{}, err
+			}
+			var info camera.DeterrenceInfo
+			if dm, ok := cam.(camera.DeterrenceManager); ok {
+				if cur, gerr := dm.GetDeterrence(callCtx, req.Channel); gerr == nil {
+					info = cur
+				}
+			}
+			return DeterrenceResult{
+				Target:  normTarget,
+				Enable:  req.Enable,
+				PulseMs: effPulseMs,
+				Info:    info,
+			}, nil
+		}
+		if dm, ok := cam.(camera.DeterrenceManager); ok {
+			info, err := dm.TriggerDeterrence(callCtx, req.Channel, normTarget, req.Enable)
+			if err != nil {
+				if errors.Is(err, camera.ErrInvalidParam) {
+					return DeterrenceResult{}, fmt.Errorf("thiết bị chưa hỗ trợ ngõ ra relay alarm_out: %w", camera.ErrUnsupported)
+				}
+				return DeterrenceResult{}, err
+			}
+			if req.Enable && effPulseMs > 0 {
+				s.scheduleAlarmOutPulseOff(d, req.Channel, effPulseMs, to)
+			}
+			return DeterrenceResult{
+				Target:  normTarget,
+				Enable:  req.Enable,
+				PulseMs: effPulseMs,
+				Info:    info,
+			}, nil
+		}
+		return DeterrenceResult{}, fmt.Errorf("thiết bị không hỗ trợ ngõ ra relay alarm_out: %w", camera.ErrUnsupported)
+	}
+
+	dm, ok := cam.(camera.DeterrenceManager)
+	if !ok {
+		return DeterrenceResult{}, fmt.Errorf("thiết bị không hỗ trợ răn đe chủ động (Active Deterrence): %w", camera.ErrUnsupported)
+	}
+	info, err := dm.TriggerDeterrence(callCtx, req.Channel, normTarget, req.Enable)
+	if err != nil {
+		return DeterrenceResult{}, err
+	}
+	return DeterrenceResult{
+		Target:  normTarget,
+		Enable:  req.Enable,
+		PulseMs: effPulseMs,
+		Info:    info,
+	}, nil
+}
+
+func (s *Server) scheduleAlarmOutPulseOff(d config.Device, channel, pulseMs int, timeout time.Duration) {
+	stopCh := s.uploadsStop
+	go func() {
+		timer := time.NewTimer(time.Duration(pulseMs) * time.Millisecond)
+		defer timer.Stop()
+		if stopCh != nil {
+			select {
+			case <-stopCh:
+				return
+			case <-timer.C:
+			}
+		} else {
+			<-timer.C
+		}
+		offCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		cam, err := openCamera(offCtx, d, timeout)
+		if err != nil {
+			return
+		}
+		defer cam.Close()
+		if dm, ok := cam.(camera.DeterrenceManager); ok {
+			_, _ = dm.TriggerDeterrence(offCtx, channel, "alarm_out", false)
+		}
+	}()
 }
 
 func (s *Server) handleDeterrenceTrigger(w http.ResponseWriter, r *http.Request) {
@@ -270,34 +439,30 @@ func (s *Server) handleDeterrenceTrigger(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if strings.TrimSpace(req.Target) == "" {
-		writeErr(w, http.StatusBadRequest, "target is required (white_light or speaker)")
+		writeErr(w, http.StatusBadRequest, "target is required (white_light, speaker, or alarm_out)")
 		return
 	}
-	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, req.ID, req.TimeoutSeconds)
-	if !ok {
-		return
-	}
-	defer cancel()
-	defer cam.Close()
-
-	dm, ok := cam.(camera.DeterrenceManager)
-	if !ok {
-		writeErr(w, http.StatusNotImplemented, "thiết bị không hỗ trợ răn đe chủ động (Active Deterrence)")
-		return
-	}
-	info, err := dm.TriggerDeterrence(ctx, req.Channel, req.Target, req.Enable)
+	res, err := s.triggerDeterrence(r.Context(), req)
 	if err != nil {
+		if errors.Is(err, errDeterrenceDeviceNotFound) {
+			writeErr(w, http.StatusNotFound, "device not found")
+			return
+		}
 		writeIVMSCameraErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, struct {
 		OK         bool                  `json:"ok"`
+		Target     string                `json:"target"`
+		PulseMs    int                   `json:"pulseMs,omitempty"`
 		Deterrence camera.DeterrenceInfo `json:"deterrence"`
 		camera.DeterrenceInfo
 	}{
 		OK:             true,
-		Deterrence:     info,
-		DeterrenceInfo: info,
+		Target:         res.Target,
+		PulseMs:        res.PulseMs,
+		Deterrence:     res.Info,
+		DeterrenceInfo: res.Info,
 	})
 }
 

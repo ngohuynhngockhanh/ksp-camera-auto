@@ -95,7 +95,7 @@ const TARGETS = [
     distDir: path.join(REPO_ROOT, 'web', 'static_dist'),
     entryJs: new Set(['ui-core.js']),
     entryHtml: new Set(['login.html']),
-    classicJs: new Set(['ui-core.js', 'app.js', 'qrcode.min.js']),
+    classicJs: new Set(['ui-core.js', 'app.js', 'qrcode.min.js', 'sw.js', 'js/components/talk-worklet.js']),
   },
 ];
 

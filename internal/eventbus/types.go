@@ -216,10 +216,16 @@ const (
 	EventDiskFull      = "disk_full"
 	EventDiskError     = "disk_error"
 	EventVideoLoss     = "videoloss"
-	EventCameraOffline = "camera_offline"
-	EventCameraOnline  = "camera_online"
-	EventNetError      = "net_error"
-	EventIllegalAccess = "illegal_access"
+	EventCameraOffline   = "camera_offline"
+	EventCameraOnline    = "camera_online"
+	EventNetError        = "net_error"
+	EventIllegalAccess   = "illegal_access"
+	EventFire            = "fire"
+	EventSmoke           = "smoke"
+	EventFall            = "fall"
+	EventTripwireCount   = "tripwire_count"
+	EventLPRBarrier      = "lpr_barrier"
+	EventHeatmapSnapshot = "heatmap_snapshot"
 )
 
 // Event state constants.
@@ -246,10 +252,16 @@ var canonicalEventSet = map[string]struct{}{
 	EventDiskFull:      {},
 	EventDiskError:     {},
 	EventVideoLoss:     {},
-	EventCameraOffline: {},
-	EventCameraOnline:  {},
-	EventNetError:      {},
-	EventIllegalAccess: {},
+	EventCameraOffline:   {},
+	EventCameraOnline:    {},
+	EventNetError:        {},
+	EventIllegalAccess:   {},
+	EventFire:            {},
+	EventSmoke:           {},
+	EventFall:            {},
+	EventTripwireCount:   {},
+	EventLPRBarrier:      {},
+	EventHeatmapSnapshot: {},
 }
 
 // CanonicalEventTypes returns the full ordered list of canonical event types.
@@ -275,10 +287,16 @@ func CanonicalEventTypes() []string {
 		EventCameraOnline,
 		EventNetError,
 		EventIllegalAccess,
+		EventFire,
+		EventSmoke,
+		EventFall,
+		EventTripwireCount,
+		EventLPRBarrier,
+		EventHeatmapSnapshot,
 	}
 }
 
-// IsCanonicalEventType reports whether s is one of the 20 canonical event types.
+// IsCanonicalEventType reports whether s is one of the 26 canonical event types.
 func IsCanonicalEventType(s string) bool {
 	_, ok := canonicalEventSet[s]
 	return ok
@@ -618,6 +636,68 @@ var eventAliasMap = map[string]string{
 	"authfail":            EventIllegalAccess,
 	"unauthorized_access": EventIllegalAccess,
 	"account_locked":      EventIllegalAccess,
+
+	// AI Edge: Fire & Smoke
+	"fire":            EventFire,
+	"firedetect":      EventFire,
+	"fire_detect":     EventFire,
+	"firedetection":   EventFire,
+	"fire_detection":  EventFire,
+	"firealarm":       EventFire,
+	"fire_alarm":      EventFire,
+	"flame":           EventFire,
+	"flamedetection":  EventFire,
+	"flame_detection": EventFire,
+
+	"smoke":           EventSmoke,
+	"smokedetect":     EventSmoke,
+	"smoke_detect":    EventSmoke,
+	"smokedetection":  EventSmoke,
+	"smoke_detection": EventSmoke,
+	"smokealarm":      EventSmoke,
+	"smoke_alarm":     EventSmoke,
+
+	// AI Edge: Fall Detection
+	"fall":           EventFall,
+	"fallen":         EventFall,
+	"falldown":       EventFall,
+	"fall_down":      EventFall,
+	"falldetect":     EventFall,
+	"fall_detect":    EventFall,
+	"falldetection":  EventFall,
+	"fall_detection": EventFall,
+	"personfall":     EventFall,
+	"person_fall":    EventFall,
+	"humanfall":      EventFall,
+	"human_fall":     EventFall,
+
+	// AI Edge: 2-Way Tripwire Counter
+	"tripwire_count": EventTripwireCount,
+	"tripwirecount":  EventTripwireCount,
+	"line_count":     EventTripwireCount,
+	"linecount":      EventTripwireCount,
+	"inout_count":    EventTripwireCount,
+	"inoutcount":     EventTripwireCount,
+	"cross_count":    EventTripwireCount,
+	"crosscount":     EventTripwireCount,
+
+	// AI Edge: LPR Barrier Decision
+	"lpr_barrier":     EventLPRBarrier,
+	"lprbarrier":      EventLPRBarrier,
+	"plate_barrier":   EventLPRBarrier,
+	"platebarrier":    EventLPRBarrier,
+	"barrier_lpr":     EventLPRBarrier,
+	"barrierlpr":      EventLPRBarrier,
+	"barrier_trigger": EventLPRBarrier,
+	"barriertrigger":  EventLPRBarrier,
+
+	// AI Edge: 16x9 Heatmap Snapshot
+	"heatmap_snapshot": EventHeatmapSnapshot,
+	"heatmapsnapshot":  EventHeatmapSnapshot,
+	"heatmap":          EventHeatmapSnapshot,
+	"heat_map":         EventHeatmapSnapshot,
+	"heatmap_16x9":     EventHeatmapSnapshot,
+	"heatmap16x9":      EventHeatmapSnapshot,
 }
 
 // NormalizeEventType maps vendor-specific event strings and ONVIF topics onto
@@ -683,6 +763,18 @@ func NormalizeEventType(raw string) string {
 		return EventCameraOffline
 	case strings.Contains(compact, "cameraonline"):
 		return EventCameraOnline
+	case strings.Contains(compact, "heatmap"):
+		return EventHeatmapSnapshot
+	case strings.Contains(compact, "lprbarrier") || strings.Contains(compact, "platebarrier") || strings.Contains(compact, "barrierlpr") || strings.Contains(compact, "barriertrigger"):
+		return EventLPRBarrier
+	case strings.Contains(compact, "tripwirecount") || strings.Contains(compact, "linecount") || strings.Contains(compact, "inoutcount") || strings.Contains(compact, "crosscount"):
+		return EventTripwireCount
+	case strings.Contains(compact, "smoke"):
+		return EventSmoke
+	case strings.Contains(compact, "firedetect") || strings.Contains(compact, "firealarm") || strings.Contains(compact, "flame"):
+		return EventFire
+	case strings.Contains(compact, "falldown") || strings.Contains(compact, "falldetect") || strings.Contains(compact, "personfall") || strings.Contains(compact, "humanfall"):
+		return EventFall
 	case strings.Contains(compact, "regionenter") || strings.Contains(compact, "regionentrance") || strings.Contains(compact, "enterarea"):
 		return EventRegionEnter
 	case strings.Contains(compact, "regionexit") || strings.Contains(compact, "regionexiting") || strings.Contains(compact, "exitarea") || strings.Contains(compact, "leavearea"):

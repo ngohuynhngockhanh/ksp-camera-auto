@@ -29,6 +29,7 @@ import (
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/camera"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/eventbus"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/eventstore"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/ipprotect"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/livehub"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/mcp"
@@ -60,6 +61,7 @@ type Server struct {
 	redbida                   *redbida.Service
 	traffic                   *traffic.Manager
 	events                    *eventbus.Bus
+	eventStore                *eventstore.Store
 	mqttRelay                 *mqttrelay.Manager
 	startedAt                 time.Time
 	version                   string
@@ -130,10 +132,33 @@ func New(cfg config.Config, inv *config.Inventory) (*Server, error) {
 		}
 	}
 	s.traffic = traffic.NewManager(inv)
+	if cfg.EventStore.Enabled || strings.TrimSpace(cfg.EventStore.DBPath) != "" {
+		dbPath := strings.TrimSpace(cfg.EventStore.DBPath)
+		if dbPath == "" {
+			if strings.TrimSpace(cfg.ConfigPath) != "" {
+				dbPath = config.DefaultEventDBPath(cfg.ConfigPath)
+			} else {
+				dbPath = ":memory:"
+			}
+		}
+		st, stErr := eventstore.Open(dbPath, eventstore.Options{
+			RetentionDays: cfg.EventStore.RetentionDays,
+			MaxEvents:     cfg.EventStore.MaxEvents,
+			MaxAuditRows:  cfg.EventStore.MaxAuditRows,
+		})
+		if stErr != nil {
+			log.Printf("eventstore: open %s failed (continuing without SQLite persistence): %v", dbPath, stErr)
+		} else {
+			s.eventStore = st
+		}
+	}
 	eventbus.RegisterAllVendorCollectors()
 	s.events = eventbus.New(cfg.Events, inv)
 	s.events.SetOnConfigSave(s.saveEventsConfigToDisk)
 	s.events.SetSnapshotFetcher(s.fetchEventSnapshot)
+	if s.eventStore != nil {
+		s.events.SetStoreHook(s.persistBusEvent)
+	}
 	if s.redbida != nil || s.shinobi != nil {
 		s.events.AddHook(s.handleInternalBridgeEventHook)
 	}
@@ -160,7 +185,7 @@ func New(cfg config.Config, inv *config.Inventory) (*Server, error) {
 	}
 	s.antiA = newAntiAGuardian(s, inv, antiACfgPath, cfg.AntiA)
 	s.antiA.start(context.Background())
-	uploadsDir := defaultUploadsDir
+	uploadsDir := config.DefaultUploadsDir(cfg.ConfigPath)
 	if err := os.MkdirAll(uploadsDir, 0755); err != nil {
 		uploadsDir = "uploads"
 		_ = os.MkdirAll(uploadsDir, 0755)
@@ -172,7 +197,10 @@ func New(cfg config.Config, inv *config.Inventory) (*Server, error) {
 	s.bridgeStream = newBridgeStreamHub(s, cfg.Bridge.MaxLiveStreams)
 	s.liveHub = livehub.New(
 		s.newLiveSourceFactory(),
-		livehub.Config{},
+		livehub.Config{
+			MaxStreams:    cfg.LiveHub.MaxStreams,
+			MaxSubStreams: cfg.LiveHub.MaxSubStreams,
+		},
 	)
 	if cfg.Scheduler.Enabled {
 		sFile := cfg.Scheduler.SchedulesFile
@@ -208,6 +236,9 @@ func (s *Server) Close() {
 	if s.events != nil {
 		s.events.Close()
 	}
+	if s.eventStore != nil {
+		_ = s.eventStore.Close()
+	}
 	if s.mqttRelay != nil {
 		s.mqttRelay.Close()
 	}
@@ -225,6 +256,138 @@ func (s *Server) Close() {
 	}
 	if s.liveHub != nil {
 		s.liveHub.Close()
+	}
+}
+
+// EventStore returns the persistent SQLite WAL store (events FTS5, audit_logs,
+// emap, barrier_plates, heatmap_hourly), or nil when disabled.
+func (s *Server) EventStore() *eventstore.Store {
+	if s == nil {
+		return nil
+	}
+	return s.eventStore
+}
+
+func (s *Server) persistBusEvent(ev eventbus.Event) {
+	if s == nil || s.eventStore == nil {
+		return
+	}
+	canon := eventbus.NormalizeEventType(ev.EventType)
+	ts := ev.ReceivedAt
+	if ev.Timestamp != "" {
+		if parsed, err := time.Parse(time.RFC3339, ev.Timestamp); err == nil {
+			ts = parsed
+		}
+	}
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	ts = ts.UTC()
+
+	rec := eventstore.StoredEvent{
+		ID:           ev.ID,
+		BoxID:        ev.BoxID,
+		DeviceID:     ev.DeviceID,
+		DeviceName:   ev.DeviceName,
+		Vendor:       ev.Vendor,
+		Host:         ev.Host,
+		Channel:      ev.Channel,
+		EventType:    canon,
+		SubType:      ev.SubType,
+		State:        ev.State,
+		Source:       ev.Source,
+		Summary:      ev.Summary,
+		Plate:        eventMetaString(ev.Metadata, "plate", "plate_norm", "plate_raw", "license_plate"),
+		TrackID:      eventMetaString(ev.Metadata, "track_id", "trackId"),
+		Confidence:   eventMetaFloat(ev.Metadata, "confidence", "fire_conf", "score"),
+		Direction:    eventMetaString(ev.Metadata, "direction"),
+		HasSnapshot:  ev.HasSnapshot,
+		SnapshotPath: ev.SnapshotURL,
+		Metadata:     ev.Metadata,
+		TSUnix:       ts.Unix(),
+		TSISO:        ts.Format(time.RFC3339),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = s.eventStore.InsertEvent(ctx, rec)
+
+	if canon == eventbus.EventHeatmapSnapshot {
+		if grid, ok := eventMetaHeatmapGrid(ev.Metadata); ok && ev.DeviceID != "" {
+			_ = s.eventStore.UpsertHeatmapBucket(ctx, ev.DeviceID, ev.Channel, ts.Unix(), grid, true)
+		}
+	}
+}
+
+func eventMetaString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func eventMetaFloat(m map[string]any, keys ...string) float64 {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			return v
+		case float32:
+			return float64(v)
+		case int:
+			return float64(v)
+		case int64:
+			return float64(v)
+		}
+	}
+	return 0
+}
+
+func eventMetaHeatmapGrid(m map[string]any) ([]int, bool) {
+	if len(m) == 0 {
+		return nil, false
+	}
+	raw, ok := m["grid_16x9"]
+	if !ok || raw == nil {
+		return nil, false
+	}
+	switch arr := raw.(type) {
+	case []int:
+		if len(arr) != eventstore.HeatmapCells {
+			return nil, false
+		}
+		out := make([]int, eventstore.HeatmapCells)
+		copy(out, arr)
+		return out, true
+	case []float64:
+		if len(arr) != eventstore.HeatmapCells {
+			return nil, false
+		}
+		out := make([]int, eventstore.HeatmapCells)
+		for i, v := range arr {
+			out[i] = int(v)
+		}
+		return out, true
+	case []any:
+		if len(arr) != eventstore.HeatmapCells {
+			return nil, false
+		}
+		out := make([]int, eventstore.HeatmapCells)
+		for i, elem := range arr {
+			switch v := elem.(type) {
+			case float64:
+				out[i] = int(v)
+			case int:
+				out[i] = v
+			case int64:
+				out[i] = int(v)
+			default:
+				return nil, false
+			}
+		}
+		return out, true
+	default:
+		return nil, false
 	}
 }
 

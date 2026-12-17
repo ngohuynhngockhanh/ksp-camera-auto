@@ -44,6 +44,7 @@ type Bus struct {
 	cooldown         map[string]time.Time
 	subs             map[chan Event]struct{}
 	hooks            []func(Event)
+	storeHook        func(Event)
 	onConfigSave     func(config.EventsConfig) error
 	snapshotFetcher  SnapshotFetcher
 	localCollectors  map[string]CollectorFunc
@@ -310,6 +311,30 @@ func (b *Bus) SetOnConfigSave(fn func(config.EventsConfig) error) {
 	b.mu.Unlock()
 }
 
+// SetStoreHook registers a synchronous persistence hook (e.g. SQLite WAL
+// eventstore) invoked outside b.mu for every published event prior to async
+// sink fan-out. Panics in fn are recovered so storage issues never disrupt
+// live event delivery.
+func (b *Bus) SetStoreHook(fn func(Event)) {
+	b.mu.Lock()
+	b.storeHook = fn
+	b.mu.Unlock()
+}
+
+func invokeStoreHook(fn func(Event), ev Event) {
+	if fn == nil {
+		return
+	}
+	defer func() {
+		_ = recover()
+	}()
+	fn(ev)
+}
+
+func isZeroCooldownEventType(canon string) bool {
+	return canon == EventTripwireCount || canon == EventLPRBarrier || canon == EventHeatmapSnapshot
+}
+
 // SetConfig atomically updates the Event Bus configuration, resizes the
 // snapshot LRU, reconfigures MQTT asynchronously, reconciles the Supervisor
 // (supporting hot enable/disable after boot), and invokes the configured
@@ -486,6 +511,9 @@ func (b *Bus) Subscribe() (chan Event, func()) {
 }
 
 func cooldownForType(cfg config.EventsConfig, canon string) time.Duration {
+	if isZeroCooldownEventType(canon) {
+		return 0
+	}
 	baseSec := cfg.CooldownSeconds
 	if baseSec <= 0 {
 		baseSec = 5
@@ -546,15 +574,31 @@ func (b *Bus) Publish(ev Event) bool {
 	}
 
 	// Stage 1: exact (device_id, host, channel, event_type, state, timestamp) dedup.
+	// Zero-cooldown high-frequency telemetry/counter events (tripwire_count,
+	// lpr_barrier, heatmap_snapshot) only deduplicate when a caller supplies an
+	// explicit duplicate Event.ID so distinct crossings within the same second
+	// are never dropped.
+	zeroCooldown := isZeroCooldownEventType(canon)
 	dedupKey := fmt.Sprintf("%s|%s|%d|%s|%s|%s", ev.DeviceID, ev.Host, ev.Channel, ev.EventType, ev.State, ev.Timestamp)
-	if last, seen := b.dedup[dedupKey]; seen && now.Sub(last) < 5*time.Second {
-		b.mu.Unlock()
-		return false
+	if zeroCooldown {
+		if ev.ID != "" {
+			dedupKey = "id|" + ev.ID
+			if last, seen := b.dedup[dedupKey]; seen && now.Sub(last) < 5*time.Second {
+				b.mu.Unlock()
+				return false
+			}
+		}
+	} else {
+		if last, seen := b.dedup[dedupKey]; seen && now.Sub(last) < 5*time.Second {
+			b.mu.Unlock()
+			return false
+		}
 	}
 
 	// Stage 2: per-(device_id, channel, canonical_event_type) cooldown.
-	// ALWAYS pass "end" clear transitions and camera_offline/camera_online.
-	bypassCooldown := ev.State == StateEnd || canon == EventCameraOffline || canon == EventCameraOnline
+	// ALWAYS pass "end" clear transitions, connectivity transitions, and
+	// zero-cooldown counter/barrier/heatmap types.
+	bypassCooldown := ev.State == StateEnd || canon == EventCameraOffline || canon == EventCameraOnline || zeroCooldown
 	devKey := ev.DeviceID
 	if devKey == "" {
 		devKey = ev.Host
@@ -584,7 +628,9 @@ func (b *Bus) Publish(ev Event) bool {
 		}
 	}
 
-	b.dedup[dedupKey] = now
+	if !zeroCooldown || ev.ID != "" {
+		b.dedup[dedupKey] = now
+	}
 	if !bypassCooldown {
 		b.cooldown[cdKey] = now
 	}
@@ -628,8 +674,15 @@ func (b *Bus) Publish(ev Event) bool {
 	cfg := b.cfg
 	fetcher := b.snapshotFetcher
 	hasHooks := len(b.hooks) > 0
+	storeHook := b.storeHook
 	relay := b.mqttRelay
 	b.mu.Unlock()
+
+	// Synchronous persistence hook (outside b.mu) for immediate read-your-writes
+	// consistency in SQLite WAL eventstore.
+	if storeHook != nil {
+		invokeStoreHook(storeHook, ringEv)
+	}
 
 	// On-demand async snapshot capture (bounded 2-worker pool, 3s timeout).
 	var snapReady <-chan struct{}

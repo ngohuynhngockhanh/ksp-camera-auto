@@ -106,7 +106,9 @@ function currentHash() {
   // Keep only the view part: "#help/wifi" routes to the help view, and
   // help.js reads the article id from the full location.hash itself.
   const h = normalizedHash().split('/')[0];
-  return NAV_ITEMS.some(n => n.hash === h) ? h : 'dashboard';
+  if (NAV_ITEMS.some(n => n.hash === h)) return h;
+  if (window.KSPModules?.views && window.KSPModules.views[h]) return h;
+  return 'dashboard';
 }
 
 // cameraHashParts returns the alias-resolved segments after '#cameras/'.
@@ -197,12 +199,17 @@ function setRoute() {
   if (hash !== 'cameras') window.__kspDetail?.close?.();
   if (hash !== 'events') window.__kspEvents?.hide?.();
   if (hash !== 'automation' && typeof stopTrafficStream === 'function') stopTrafficStream();
-  // A viewer is locked to the review view — bounce any other route back.
-  if (appRole === 'viewer' && hash !== 'review') { location.hash = '#review'; return; }
+  const kspModViews = window.KSPModules?.views || {};
+  for (const [k, mod] of Object.entries(kspModViews)) {
+    if (k !== hash && typeof mod?.hide === 'function') mod.hide();
+  }
+  const activeMod = kspModViews[hash];
+  // A viewer is locked to the review view (or modular views that explicitly allow viewers) — bounce any other route back.
+  if (appRole === 'viewer' && hash !== 'review' && !activeMod?.allowViewer) { location.hash = '#review'; return; }
   if (!appRedbidaEnabled && hash === 'redbida') { location.hash = '#dashboard'; return; }
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.dataset.view === hash));
   const item = NAV_ITEMS.find(n => n.hash === hash);
-  document.getElementById('view-title').textContent = item ? item.label : '';
+  document.getElementById('view-title').textContent = item ? item.label : (activeMod?.title || '');
   document.querySelectorAll('[data-nav-hash]').forEach(el => {
     el.classList.toggle('active', el.dataset.navHash === hash);
   });
@@ -224,7 +231,25 @@ function setRoute() {
     if (window.reviewOnShow) window.reviewOnShow();
     else window.addEventListener('load', () => { if (window.reviewOnShow) window.reviewOnShow(); }, { once: true });
   }
+  if (activeMod && typeof activeMod.show === 'function') {
+    activeMod.show(normalizedHash().split('/').slice(1));
+  }
 }
+
+// Additive modular view/feature registry for Wave 1/2 views (#live-wall, #emap, #analytics, PWA, etc.).
+const kspModules = window.KSPModules = window.KSPModules || {};
+kspModules.views = kspModules.views || {};
+kspModules.registerView = function registerView(hash, handler) {
+  if (!hash || !handler) return;
+  kspModules.views[hash] = handler;
+  if (handler.navItem && !NAV_ITEMS.some(n => n.hash === hash)) {
+    NAV_ITEMS.push(Object.assign({ hash }, handler.navItem));
+    if (appRole !== null) buildNav();
+  }
+  if (currentHash() === hash) setRoute();
+};
+kspModules.rebuildNav = buildNav;
+kspModules.icons = ICONS;
 
 function markReadyIfDone() {
   if (window.__kspAppInitDone && window.__kspModulesReady) {

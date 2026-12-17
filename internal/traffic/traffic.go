@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net"
 	"sort"
@@ -429,4 +430,36 @@ func resolveService(srcPort, dstPort int) string {
 		return s
 	}
 	return "TCP/UDP"
+}
+
+func (m *Manager) recordPacket(srcIP, dstIP string, srcPort, dstPort int, proto string, pktLen uint64) {
+	keyStr := fmt.Sprintf("%s:%d->%s:%d/%s", srcIP, srcPort, dstIP, dstPort, proto)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// Update interface totals
+	m.rxTotal += pktLen
+	m.rxPeriod += pktLen
+
+	tr, exists := m.trackers[keyStr]
+	if !exists {
+		tr = &flowTracker{
+			key: flowKey{
+				srcIP:   srcIP,
+				dstIP:   dstIP,
+				srcPort: srcPort,
+				dstPort: dstPort,
+				proto:   proto,
+			},
+			protocol: proto,
+		}
+		m.trackers[keyStr] = tr
+	}
+
+	tr.mu.Lock()
+	tr.totalBytes += pktLen
+	tr.bytes2s += pktLen
+	tr.lastPacket = time.Now()
+	tr.mu.Unlock()
 }

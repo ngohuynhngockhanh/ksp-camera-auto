@@ -53,14 +53,20 @@ func loadOrCreateKey() ([]byte, error) {
 		return h[:], nil
 	}
 	p := keyPath()
-	if b, err := os.ReadFile(p); err == nil && len(b) >= 32 {
-		return b[:32], nil
+	if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
+		if unsealed, uerr := unsealKeyBytes(b); uerr == nil && len(unsealed) >= 32 {
+			return unsealed[:32], nil
+		}
 	}
 	key := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, key); err != nil {
 		return nil, fmt.Errorf("generate key: %w", err)
 	}
-	if err := os.WriteFile(p, key, 0o600); err != nil {
+	toWrite := key
+	if sealed, serr := sealKeyBytes(key); serr == nil && len(sealed) > 0 {
+		toWrite = sealed
+	}
+	if err := os.WriteFile(p, toWrite, 0o600); err != nil {
 		return nil, fmt.Errorf("write key %s: %w", p, err)
 	}
 	return key, nil

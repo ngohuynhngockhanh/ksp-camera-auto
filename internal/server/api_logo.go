@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 )
 
 const defaultLogoPath = "/opt/ksp-cam/logo.png"
@@ -19,10 +21,7 @@ func (s *Server) handleLogoFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	candidates := []string{
-		defaultLogoPath,
-		"logo.png",
-	}
+	candidates := config.DefaultLogoCandidates(s.cfg.ConfigPath)
 	for _, p := range candidates {
 		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
 			w.Header().Set("Cache-Control", "no-cache")

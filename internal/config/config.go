@@ -244,9 +244,89 @@ func (s *ShinobiConfig) UnmarshalYAML(value *yaml.Node) error {
 
 // MCPConfig holds configuration for the embedded Model Context Protocol (MCP) server.
 type MCPConfig struct {
-	Enabled                      bool   `yaml:"enabled"`
-	APIKey                       string `yaml:"api_key"`
-	AllowUnauthenticatedLoopback bool   `yaml:"allow_unauthenticated_loopback"`
+	Enabled                      bool     `yaml:"enabled"`
+	APIKey                       string   `yaml:"api_key"`
+	AllowUnauthenticatedLoopback bool     `yaml:"allow_unauthenticated_loopback"`
+	AllowedOrigins               []string `yaml:"allowed_origins,omitempty"`
+}
+
+// LiveHubConfig tunes concurrent upstream camera sessions in internal/livehub.
+// Zero values preserve RAM-aware safe ARM defaults (4/8/12 main, 10/20/32 sub).
+type LiveHubConfig struct {
+	MaxStreams    int `yaml:"max_streams,omitempty" json:"max_streams,omitempty"`
+	MaxSubStreams int `yaml:"max_sub_streams,omitempty" json:"max_sub_streams,omitempty"`
+}
+
+// VMSUplinkConfig controls the hardware-locked /api/vms/* feeder exposed to KSP VMS Desktop.
+type VMSUplinkConfig struct {
+	Enabled            bool   `yaml:"enabled" json:"enabled"`
+	BoxID              string `yaml:"box_id,omitempty" json:"box_id,omitempty"`
+	BoxName            string `yaml:"box_name,omitempty" json:"box_name,omitempty"`
+	Ed25519KeyPath     string `yaml:"ed25519_key_path,omitempty" json:"ed25519_key_path,omitempty"`
+	BoxCertPath        string `yaml:"box_cert_path,omitempty" json:"box_cert_path,omitempty"`
+	PairingToken       string `yaml:"pairing_token,omitempty" json:"-"` // AES-256-GCM encrypted ("enc:") at rest
+	RequireAttestation bool   `yaml:"require_attestation" json:"require_attestation"`
+	SessionTTLHours    int    `yaml:"session_ttl_hours,omitempty" json:"session_ttl_hours,omitempty"`
+}
+
+// EventStoreConfig configures the persistent pure-Go SQLite WAL + Vietnamese FTS5 store.
+type EventStoreConfig struct {
+	Enabled       bool   `yaml:"enabled" json:"enabled"`
+	DBPath        string `yaml:"db_path,omitempty" json:"db_path,omitempty"`
+	RetentionDays int    `yaml:"retention_days,omitempty" json:"retention_days,omitempty"`
+	MaxEvents     int    `yaml:"max_events,omitempty" json:"max_events,omitempty"`
+	MaxAuditRows  int    `yaml:"max_audit_rows,omitempty" json:"max_audit_rows,omitempty"`
+}
+
+// TelegramBotConfig configures optional 2-way interactive Telegram Bot polling (/pair, /status, /snap, /arm, /disarm).
+type TelegramBotConfig struct {
+	Enabled         bool     `yaml:"enabled" json:"enabled"`
+	Polling         bool     `yaml:"polling" json:"polling"`
+	AllowedChatIDs  []string `yaml:"allowed_chat_ids,omitempty" json:"allowed_chat_ids,omitempty"`
+	QuietHoursStart string   `yaml:"quiet_hours_start,omitempty" json:"quiet_hours_start,omitempty"`
+	QuietHoursEnd   string   `yaml:"quiet_hours_end,omitempty" json:"quiet_hours_end,omitempty"`
+}
+
+// HAExportConfig configures Home Assistant MQTT Auto-Discovery export.
+type HAExportConfig struct {
+	Enabled         bool   `yaml:"enabled" json:"enabled"`
+	DiscoveryPrefix string `yaml:"discovery_prefix,omitempty" json:"discovery_prefix,omitempty"`
+	BaseTopic       string `yaml:"base_topic,omitempty" json:"base_topic,omitempty"`
+}
+
+// KioskConfig controls operator Kiosk auto-lock with PBKDF2-HMAC-SHA256 PIN verification.
+type KioskConfig struct {
+	Enabled         bool   `yaml:"enabled" json:"enabled"`
+	PinHash         string `yaml:"pin_hash,omitempty" json:"-"`
+	IdleLockMinutes int    `yaml:"idle_lock_minutes,omitempty" json:"idle_lock_minutes,omitempty"`
+}
+
+// UpdaterConfig configures Ed25519 + SHA-256 signed self-OTA updates.
+type UpdaterConfig struct {
+	Enabled              bool   `yaml:"enabled" json:"enabled"`
+	ManifestURL          string `yaml:"manifest_url,omitempty" json:"manifest_url,omitempty"`
+	Ed25519Pubkey        string `yaml:"ed25519_pubkey,omitempty" json:"ed25519_pubkey,omitempty"`
+	Channel              string `yaml:"channel,omitempty" json:"channel,omitempty"`
+	CheckIntervalMinutes int    `yaml:"check_interval_minutes,omitempty" json:"check_interval_minutes,omitempty"`
+}
+
+// TalkConfig controls pure-Go 2-way Audio PTT and multi-camera broadcast limits.
+type TalkConfig struct {
+	Enabled             bool `yaml:"enabled" json:"enabled"`
+	MaxBroadcastTargets int  `yaml:"max_broadcast_targets,omitempty" json:"max_broadcast_targets,omitempty"`
+}
+
+// ForensicConfig controls 6-part Evidence .zip and 2x2 grid export behavior.
+type ForensicConfig struct {
+	AllowTranscodeWatermark bool `yaml:"allow_transcode_watermark" json:"allow_transcode_watermark"`
+	MaxConcurrentJobs       int  `yaml:"max_concurrent_jobs,omitempty" json:"max_concurrent_jobs,omitempty"`
+}
+
+// IPRecoveryConfig controls background DHCP MAC/Serial auto-IP recovery for offline cameras.
+type IPRecoveryConfig struct {
+	Enabled         bool `yaml:"enabled" json:"enabled"`
+	IntervalMinutes int  `yaml:"interval_minutes,omitempty" json:"interval_minutes,omitempty"`
+	AutoApply       bool `yaml:"auto_apply" json:"auto_apply"`
 }
 
 // RedbidaConfig describes the local OTA-MQTT bridge used by the RedBida
@@ -787,9 +867,19 @@ type Config struct {
 	AntiA       AntiAConfig     `yaml:"anti_a"`
 	Events      EventsConfig    `yaml:"events"`
 	MQTT        MQTTConfig      `yaml:"mqtt,omitempty" json:"mqtt"`
-	Bridge      BridgeConfig    `yaml:"bridge"`
-	Scheduler   SchedulerConfig `yaml:"scheduler"`
-	Proxy       ProxyConfig     `yaml:"proxy,omitempty"`
+	Bridge      BridgeConfig      `yaml:"bridge"`
+	Scheduler   SchedulerConfig   `yaml:"scheduler"`
+	Proxy       ProxyConfig       `yaml:"proxy,omitempty"`
+	LiveHub     LiveHubConfig     `yaml:"livehub,omitempty"`
+	VMSUplink   VMSUplinkConfig   `yaml:"vms_uplink,omitempty"`
+	EventStore  EventStoreConfig  `yaml:"event_store,omitempty"`
+	TelegramBot TelegramBotConfig `yaml:"telegram_bot,omitempty"`
+	HAExport    HAExportConfig    `yaml:"ha_export,omitempty"`
+	Kiosk       KioskConfig       `yaml:"kiosk,omitempty"`
+	Updater     UpdaterConfig     `yaml:"updater,omitempty"`
+	Talk        TalkConfig        `yaml:"talk,omitempty"`
+	Forensic    ForensicConfig    `yaml:"forensic,omitempty"`
+	IPRecovery  IPRecoveryConfig  `yaml:"ip_recovery,omitempty"`
 
 	// ConfigPath records the path passed to Load (not persisted in YAML).
 	ConfigPath string `yaml:"-"`
@@ -870,11 +960,11 @@ func Default() Config {
 		},
 		MQTT: MQTTConfig{
 			Enabled:  false,
-			SpoolDir: "/var/lib/kspcam/mqtt-spool",
+			SpoolDir: DefaultMQTTSpoolDir(),
 		},
 		Bridge: BridgeConfig{
 			Enabled:        true,
-			SpoolDir:       "/dev/shm/kspcam-clips",
+			SpoolDir:       DefaultSpoolDir(),
 			MaxSpoolMB:     0, // 0 = auto-detect by system RAM (120 MB on <=1.3GB, 240 MB on >=2GB)
 			ClipTTLSeconds: 600,
 			MaxPerNVR:      2,
@@ -888,6 +978,52 @@ func Default() Config {
 			Enabled: false,
 			NoProxy: proxy.DefaultNoProxy,
 			Strict:  &strictDefault,
+		},
+		LiveHub: LiveHubConfig{
+			MaxStreams:    0, // 0 = RAM-aware ARM default
+			MaxSubStreams: 0,
+		},
+		VMSUplink: VMSUplinkConfig{
+			Enabled:            true,
+			RequireAttestation: true,
+			SessionTTLHours:    12,
+		},
+		EventStore: EventStoreConfig{
+			Enabled:       true,
+			RetentionDays: 30,
+			MaxEvents:     50000,
+			MaxAuditRows:  20000,
+		},
+		TelegramBot: TelegramBotConfig{
+			Enabled: false,
+			Polling: true,
+		},
+		HAExport: HAExportConfig{
+			Enabled:         false,
+			DiscoveryPrefix: "homeassistant",
+			BaseTopic:       "kspcam",
+		},
+		Kiosk: KioskConfig{
+			Enabled:         false,
+			IdleLockMinutes: 10,
+		},
+		Updater: UpdaterConfig{
+			Enabled:              false,
+			Channel:              "stable",
+			CheckIntervalMinutes: 60,
+		},
+		Talk: TalkConfig{
+			Enabled:             true,
+			MaxBroadcastTargets: 8,
+		},
+		Forensic: ForensicConfig{
+			AllowTranscodeWatermark: false, // Safe Tier-1 ARM default; enable on Tier 2/3
+			MaxConcurrentJobs:       2,
+		},
+		IPRecovery: IPRecoveryConfig{
+			Enabled:         false,
+			IntervalMinutes: 10,
+			AutoApply:       false,
 		},
 	}
 }
@@ -1051,12 +1187,81 @@ func decryptMQTTSecrets(m *MQTTConfig) {
 	}
 }
 
+func encryptVMSUplinkForDisk(v VMSUplinkConfig) VMSUplinkConfig {
+	out := v
+	if tok := strings.TrimSpace(out.PairingToken); tok != "" && !strings.HasPrefix(tok, encPrefix) {
+		if enc, err := Encrypt(tok); err == nil {
+			out.PairingToken = enc
+		}
+	}
+	return out
+}
+
+// SaveSection atomically updates a single top-level YAML mapping key in path,
+// preserving all other keys and comments verbatim.
+func SaveSection(path, sectionKey string, val any, fallback Config) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fallback.Save(path)
+		}
+		return fmt.Errorf("read config %s: %w", path, err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if doc.Kind == 0 || len(doc.Content) == 0 {
+		return fallback.Save(path)
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return fmt.Errorf("config %s root is not a YAML mapping", path)
+	}
+	secBytes, err := yaml.Marshal(val)
+	if err != nil {
+		return fmt.Errorf("marshal %s config: %w", sectionKey, err)
+	}
+	var secDoc yaml.Node
+	if err := yaml.Unmarshal(secBytes, &secDoc); err != nil || len(secDoc.Content) == 0 {
+		return fmt.Errorf("encode %s yaml node: %w", sectionKey, err)
+	}
+	secValNode := secDoc.Content[0]
+	replaced := false
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == sectionKey {
+			root.Content[i+1] = secValNode
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		root.Content = append(root.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: sectionKey},
+			secValNode,
+		)
+	}
+	outBytes, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("marshal config %s: %w", path, err)
+	}
+	return writeFileAtomic(path, outBytes, 0o640)
+}
+
+// SaveVMSUplinkConfig atomically persists the vms_uplink section with PairingToken encrypted.
+func SaveVMSUplinkConfig(path string, v VMSUplinkConfig, fallback Config) error {
+	enc := encryptVMSUplinkForDisk(v)
+	fallback.VMSUplink = v
+	return SaveSection(path, "vms_uplink", &enc, fallback)
+}
+
 // Save writes the Config to path as YAML atomically, encrypting Proxy.URL,
-// Events secrets, and MQTT secrets at rest.
+// Events secrets, MQTT secrets, and VMSUplink.PairingToken at rest.
 func (c *Config) Save(path string) error {
 	out := *c
 	out.Proxy = encryptProxyForDisk(out.Proxy)
 	out.Events = encryptEventsForDisk(out.Events)
+	out.VMSUplink = encryptVMSUplinkForDisk(out.VMSUplink)
 	encMQTT, err := encryptMQTTForDisk(out.MQTT)
 	if err != nil {
 		return err
@@ -1284,6 +1489,14 @@ func Load(path string) (Config, error) {
 	}
 	decryptEventsSecrets(&cfg.Events)
 	decryptMQTTSecrets(&cfg.MQTT)
+	if strings.HasPrefix(cfg.VMSUplink.PairingToken, encPrefix) {
+		if pt, derr := Decrypt(cfg.VMSUplink.PairingToken); derr == nil {
+			cfg.VMSUplink.PairingToken = pt
+		} else {
+			log.Printf("config: failed to decrypt vms_uplink.pairing_token: %v", derr)
+			cfg.VMSUplink.PairingToken = ""
+		}
+	}
 	cfg.applyDefaults()
 	if !filepath.IsAbs(cfg.Scheduler.SchedulesFile) {
 		if dir := filepath.Dir(path); dir != "" && dir != "." {
@@ -1445,5 +1658,41 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Scheduler.SchedulesFile == "" {
 		c.Scheduler.SchedulesFile = d.Scheduler.SchedulesFile
+	}
+	if c.VMSUplink.SessionTTLHours <= 0 {
+		c.VMSUplink.SessionTTLHours = d.VMSUplink.SessionTTLHours
+	}
+	if c.EventStore.RetentionDays <= 0 {
+		c.EventStore.RetentionDays = d.EventStore.RetentionDays
+	}
+	if c.EventStore.MaxEvents <= 0 {
+		c.EventStore.MaxEvents = d.EventStore.MaxEvents
+	}
+	if c.EventStore.MaxAuditRows <= 0 {
+		c.EventStore.MaxAuditRows = d.EventStore.MaxAuditRows
+	}
+	if c.HAExport.DiscoveryPrefix == "" {
+		c.HAExport.DiscoveryPrefix = d.HAExport.DiscoveryPrefix
+	}
+	if c.HAExport.BaseTopic == "" {
+		c.HAExport.BaseTopic = d.HAExport.BaseTopic
+	}
+	if c.Kiosk.IdleLockMinutes <= 0 {
+		c.Kiosk.IdleLockMinutes = d.Kiosk.IdleLockMinutes
+	}
+	if c.Updater.Channel == "" {
+		c.Updater.Channel = d.Updater.Channel
+	}
+	if c.Updater.CheckIntervalMinutes <= 0 {
+		c.Updater.CheckIntervalMinutes = d.Updater.CheckIntervalMinutes
+	}
+	if c.Talk.MaxBroadcastTargets <= 0 {
+		c.Talk.MaxBroadcastTargets = d.Talk.MaxBroadcastTargets
+	}
+	if c.Forensic.MaxConcurrentJobs <= 0 {
+		c.Forensic.MaxConcurrentJobs = d.Forensic.MaxConcurrentJobs
+	}
+	if c.IPRecovery.IntervalMinutes <= 0 {
+		c.IPRecovery.IntervalMinutes = d.IPRecovery.IntervalMinutes
 	}
 }

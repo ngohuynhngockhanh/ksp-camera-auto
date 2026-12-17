@@ -4,7 +4,6 @@ package traffic
 
 import (
 	"context"
-	"time"
 )
 
 func (m *Manager) sniffLoop(ctx context.Context, ifaceName string) {

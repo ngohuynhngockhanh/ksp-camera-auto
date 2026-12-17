@@ -329,7 +329,7 @@ type FirmwareSSEEvent struct {
 }
 
 func (s *Server) savePreFirmwareBackup(d config.Device, ident *dahua.UpgraderIdentity, tables map[string]json.RawMessage) string {
-	dir := "/opt/ksp-cam/backups"
+	dir := config.DefaultBackupsDir(s.cfg.ConfigPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		dir = filepath.Join(os.TempDir(), "kspcam-backups")
 		_ = os.MkdirAll(dir, 0o700)

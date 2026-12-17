@@ -146,7 +146,7 @@ func newNVRBridge(s *Server) *nvrBridge {
 
 	spoolDir := strings.TrimSpace(s.cfg.Bridge.SpoolDir)
 	if spoolDir == "" {
-		spoolDir = "/dev/shm/kspcam-clips"
+		spoolDir = config.DefaultSpoolDir()
 	}
 	if err := os.MkdirAll(spoolDir, 0o750); err != nil {
 		spoolDir = filepath.Join(os.TempDir(), "kspcam-clips")
