@@ -1,0 +1,62 @@
+{
+  "id": "./#live-wall",
+  "name": "iNut KSP Camera — Live Wall & Giám Sát",
+  "short_name": "KSP Camera",
+  "description": "Tường trực tiếp 1–35 camera, e-PTZ 1–8×, Spot Monitor cảnh báo và xem lại lưu trữ nội bộ.",
+  "lang": "vi",
+  "dir": "ltr",
+  "start_url": "./#live-wall",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0f172a",
+  "theme_color": "#071a24",
+  "categories": ["security", "utilities", "productivity"],
+  "icons": [
+    {
+      "src": "./logo.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='96' fill='%23071a24'/%3E%3Crect x='76' y='136' width='236' height='240' rx='36' fill='none' stroke='%2338bdf8' stroke-width='28'/%3E%3Cpath d='M312 216l124-68v216l-124-68z' fill='none' stroke='%2338bdf8' stroke-width='28' stroke-linejoin='round'/%3E%3Ccircle cx='194' cy='256' r='36' fill='%2338bdf8'/%3E%3C/svg%3E",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Tường trực tiếp (Live Wall)",
+      "short_name": "Live Wall",
+      "description": "Mở lưới camera trực tiếp 1–35 ô",
+      "url": "./#live-wall"
+    },
+    {
+      "name": "Spot Monitor",
+      "short_name": "Spot",
+      "description": "Màn hình cảnh báo ưu tiên tự nhảy camera",
+      "url": "./?mode=spot#live-wall"
+    },
+    {
+      "name": "Xem lại bản ghi",
+      "short_name": "Xem lại",
+      "description": "Xem lại timeline và cắt tải video",
+      "url": "./#review"
+    },
+    {
+      "name": "Sự kiện & Cảnh báo",
+      "short_name": "Sự kiện",
+      "description": "Theo dõi sự kiện AI và cảnh báo thời gian thực",
+      "url": "./#events"
+    }
+  ]
+}
