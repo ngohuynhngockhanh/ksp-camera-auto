@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/config"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/eventbus"
+	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/eventstore"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/redbida"
 	"github.com/ngohuynhngockhanh/ksp-camera-auto/internal/shinobi"
 )
@@ -33,16 +35,20 @@ type EventProvisionFunc func(ctx context.Context, deviceID, callbackHost string,
 
 // Server implements the core Model Context Protocol (MCP) server.
 type Server struct {
-	cfg              *config.Config
-	inv              *config.Inventory
-	shinobi          *shinobi.Client
-	redbida          *redbida.Service
-	registry         *Registry
-	events           *eventbus.Bus
-	eventProvisioner EventProvisionFunc
-	mqttRelay        MQTTRelayService
-	mu               sync.RWMutex
-	sessions         map[string]*Session
+	cfg               *config.Config
+	inv               *config.Inventory
+	shinobi           *shinobi.Client
+	redbida           *redbida.Service
+	registry          *Registry
+	events            *eventbus.Bus
+	eventStore        *eventstore.Store
+	eventProvisioner  EventProvisionFunc
+	mqttRelay         MQTTRelayService
+	telegramBotStatus TelegramBotStatusProvider
+	haDiscoveryStatus HADiscoveryStatusProvider
+	healthSummaryFn   func(ctx context.Context) map[string]any
+	mu                sync.RWMutex
+	sessions          map[string]*Session
 }
 
 // NewServer initializes a new MCP server and registers all standard tools.
@@ -105,6 +111,59 @@ func (s *Server) EventBus() *eventbus.Bus {
 	return s.events
 }
 
+// SetEventStore binds a persistent SQLite WAL EventStore to the MCP server.
+func (s *Server) SetEventStore(st *eventstore.Store) {
+	s.mu.Lock()
+	s.eventStore = st
+	s.mu.Unlock()
+}
+
+// EventStore returns the bound EventStore instance (if any).
+func (s *Server) EventStore() *eventstore.Store {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.eventStore
+}
+
+// SetTelegramBotStatusProvider binds a read-only Telegram Bot status callback.
+func (s *Server) SetTelegramBotStatusProvider(fn TelegramBotStatusProvider) {
+	s.mu.Lock()
+	s.telegramBotStatus = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) telegramBotStatusProvider() TelegramBotStatusProvider {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.telegramBotStatus
+}
+
+// SetHADiscoveryStatusProvider binds a read-only Home Assistant discovery status callback.
+func (s *Server) SetHADiscoveryStatusProvider(fn HADiscoveryStatusProvider) {
+	s.mu.Lock()
+	s.haDiscoveryStatus = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) haDiscoveryStatusProvider() HADiscoveryStatusProvider {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.haDiscoveryStatus
+}
+
+// SetHealthSummaryProvider binds an optional runtime telemetry supplier for kspcam://health/summary.
+func (s *Server) SetHealthSummaryProvider(fn func(ctx context.Context) map[string]any) {
+	s.mu.Lock()
+	s.healthSummaryFn = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) healthSummaryProvider() func(ctx context.Context) map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.healthSummaryFn
+}
+
 // SetEventProvisioner binds the server's tokenized webhook provisioning callback
 // used by the kspcam_events_provision MCP tool.
 func (s *Server) SetEventProvisioner(fn EventProvisionFunc) {
@@ -140,6 +199,21 @@ func (s *Server) Registry() *Registry {
 	return s.registry
 }
 
+func (s *Server) safeDeviceList() []config.Device {
+	if s == nil || s.inv == nil {
+		return nil
+	}
+	return s.inv.List()
+}
+
+// isNotificationRequest reports whether req is a JSON-RPC 2.0 notification.
+func isNotificationRequest(req JSONRPCRequest) bool {
+	if req.ID == nil && strings.HasPrefix(req.Method, "notifications/") {
+		return true
+	}
+	return req.Method == "notifications/initialized" && req.ID == nil
+}
+
 // ProcessRequest executes an incoming JSON-RPC 2.0 request and generates the matching response.
 // If the message is a notification, isNotification returns true and the response should not be sent.
 func (s *Server) ProcessRequest(ctx context.Context, req JSONRPCRequest) (resp JSONRPCResponse, isNotification bool) {
@@ -153,8 +227,13 @@ func (s *Server) ProcessRequest(ctx context.Context, req JSONRPCRequest) (resp J
 		return resp, false
 	}
 
-	// Notifications have no ID (or ID is nil) and start with "notifications/" or are notifications/initialized
-	if req.ID == nil && req.Method == "notifications/initialized" {
+	if strings.TrimSpace(req.Method) == "" {
+		resp.Error = NewJSONRPCError(CodeInvalidRequest, "missing jsonrpc method", nil)
+		return resp, false
+	}
+
+	// Per MCP 2025-03-26 & JSON-RPC 2.0, all notifications/* without an ID produce no JSON body.
+	if isNotificationRequest(req) {
 		return resp, true
 	}
 
@@ -162,26 +241,37 @@ func (s *Server) ProcessRequest(ctx context.Context, req JSONRPCRequest) (resp J
 	case "initialize":
 		var params InitializeParams
 		if len(req.Params) > 0 {
-			_ = json.Unmarshal(req.Params, &params)
+			if err := json.Unmarshal(req.Params, &params); err != nil {
+				resp.Error = NewJSONRPCError(CodeInvalidParams, "failed to parse initialize params: "+err.Error(), nil)
+				return resp, false
+			}
 		}
 
+		negotiated := NegotiateProtocolVersion(params.ProtocolVersion)
 		res := InitializeResult{
-			ProtocolVersion: ProtocolVersion,
+			ProtocolVersion: negotiated,
 			Capabilities: ServerCapabilities{
 				Tools: &ToolsCapability{
+					ListChanged: false,
+				},
+				Resources: &ResourcesCapability{
+					Subscribe:   false,
+					ListChanged: false,
+				},
+				Prompts: &PromptsCapability{
 					ListChanged: false,
 				},
 			},
 			ServerInfo: ServerInfo{
 				Name:    "kspcam",
-				Version: "1.0.0",
+				Version: "2.0.0",
 			},
 		}
 		resp.Result = res
 		return resp, false
 
 	case "notifications/initialized":
-		// Handshake completion notification
+		// Legacy tolerance if client sent notifications/initialized even with a dummy ID.
 		return resp, true
 
 	case "ping":
@@ -196,22 +286,84 @@ func (s *Server) ProcessRequest(ctx context.Context, req JSONRPCRequest) (resp J
 		return resp, false
 
 	case "tools/call":
+		if len(req.Params) == 0 {
+			resp.Error = NewJSONRPCError(CodeInvalidParams, "tools/call requires params", nil)
+			return resp, false
+		}
 		var params ToolCallParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			resp.Error = NewJSONRPCError(CodeInvalidParams, "failed to parse tools/call params: "+err.Error(), nil)
 			return resp, false
 		}
+		if strings.TrimSpace(params.Name) == "" {
+			resp.Error = NewJSONRPCError(CodeInvalidParams, "tools/call requires non-empty tool name", nil)
+			return resp, false
+		}
 
 		toolResult, err := s.registry.Call(ctx, params.Name, params.Arguments)
-		if err != nil && len(toolResult.Content) == 0 {
-			resp.Error = NewJSONRPCError(CodeInternalError, err.Error(), nil)
-			return resp, false
+		if err != nil {
+			if len(toolResult.Content) == 0 {
+				toolResult = NewErrorResult(err.Error())
+			} else {
+				toolResult.IsError = true
+			}
 		}
 
 		resp.Result = toolResult
 		return resp, false
 
+	case "resources/list":
+		resp.Result = ResourcesListResult{
+			Resources: s.listResources(),
+		}
+		return resp, false
+
+	case "resources/read":
+		if len(req.Params) == 0 {
+			resp.Error = NewJSONRPCError(CodeInvalidParams, "resources/read requires params", nil)
+			return resp, false
+		}
+		var params ResourceReadParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			resp.Error = NewJSONRPCError(CodeInvalidParams, "failed to parse resources/read params: "+err.Error(), nil)
+			return resp, false
+		}
+		res, rpcErr := s.readResource(ctx, params.URI)
+		if rpcErr != nil {
+			resp.Error = rpcErr
+			return resp, false
+		}
+		resp.Result = res
+		return resp, false
+
+	case "prompts/list":
+		resp.Result = PromptsListResult{
+			Prompts: s.listPrompts(),
+		}
+		return resp, false
+
+	case "prompts/get":
+		if len(req.Params) == 0 {
+			resp.Error = NewJSONRPCError(CodeInvalidParams, "prompts/get requires params", nil)
+			return resp, false
+		}
+		var params PromptGetParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			resp.Error = NewJSONRPCError(CodeInvalidParams, "failed to parse prompts/get params: "+err.Error(), nil)
+			return resp, false
+		}
+		res, rpcErr := s.getPrompt(params.Name, params.Arguments)
+		if rpcErr != nil {
+			resp.Error = rpcErr
+			return resp, false
+		}
+		resp.Result = res
+		return resp, false
+
 	default:
+		if strings.HasPrefix(req.Method, "notifications/") && req.ID == nil {
+			return resp, true
+		}
 		resp.Error = NewJSONRPCError(CodeMethodNotFound, fmt.Sprintf("method %q not found", req.Method), nil)
 		return resp, false
 	}

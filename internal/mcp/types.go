@@ -1,17 +1,26 @@
 // Package mcp implements the Model Context Protocol (MCP) server for kspcam.
-// It supports both Stdio and HTTP/SSE transports over JSON-RPC 2.0.
+// It supports Stdio, legacy HTTP/SSE (2024-11-05), and Streamable HTTP
+// (2025-03-26) transports over JSON-RPC 2.0.
 package mcp
 
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // Standard JSON-RPC 2.0 and MCP protocol versions and error codes.
 const (
-	JSONRPCVersion     = "2.0"
-	ProtocolVersion    = "2024-11-05"
-	ProtocolVersionOld = "2024-10-07"
+	JSONRPCVersion          = "2.0"
+	ProtocolVersionLatest   = "2025-03-26"
+	ProtocolVersion20250326 = "2025-03-26"
+	ProtocolVersion20241105 = "2024-11-05"
+	ProtocolVersion         = ProtocolVersion20241105
+	ProtocolVersionOld      = "2024-10-07"
+
+	// HTTP transport header names defined by MCP 2025-03-26 Streamable HTTP.
+	HeaderSessionID       = "Mcp-Session-Id"
+	HeaderProtocolVersion = "MCP-Protocol-Version"
 
 	CodeParseError        = -32700
 	CodeInvalidRequest    = -32600
@@ -21,6 +30,27 @@ const (
 	CodeUnauthorized      = -32001
 	CodeDeviceUnreachable = -32002
 )
+
+// SupportedProtocolVersions returns the MCP protocol versions supported by this server,
+// ordered newest first.
+func SupportedProtocolVersions() []string {
+	return []string{ProtocolVersion20250326, ProtocolVersion20241105}
+}
+
+// NegotiateProtocolVersion picks the mutually supported MCP protocol version
+// for an initialize request. Both "2025-03-26" and "2024-11-05" are explicitly
+// supported; unknown or empty client versions negotiate to the latest supported
+// protocol version ("2025-03-26") per the MCP lifecycle specification.
+func NegotiateProtocolVersion(requested string) string {
+	switch strings.TrimSpace(requested) {
+	case ProtocolVersion20250326:
+		return ProtocolVersion20250326
+	case ProtocolVersion20241105, ProtocolVersionOld:
+		return ProtocolVersion20241105
+	default:
+		return ProtocolVersionLatest
+	}
+}
 
 // JSONRPCRequest represents an incoming JSON-RPC 2.0 request.
 type JSONRPCRequest struct {
@@ -89,9 +119,22 @@ type ToolsCapability struct {
 	ListChanged bool `json:"listChanged"`
 }
 
+// ResourcesCapability indicates server resource support.
+type ResourcesCapability struct {
+	Subscribe   bool `json:"subscribe,omitempty"`
+	ListChanged bool `json:"listChanged"`
+}
+
+// PromptsCapability indicates server prompt template support.
+type PromptsCapability struct {
+	ListChanged bool `json:"listChanged"`
+}
+
 // ServerCapabilities defines features offered by the MCP server.
 type ServerCapabilities struct {
-	Tools *ToolsCapability `json:"tools,omitempty"`
+	Tools     *ToolsCapability     `json:"tools,omitempty"`
+	Resources *ResourcesCapability `json:"resources,omitempty"`
+	Prompts   *PromptsCapability   `json:"prompts,omitempty"`
 }
 
 // InitializeResult is returned in response to "initialize".
@@ -127,7 +170,7 @@ type ToolCallParams struct {
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 }
 
-// ContentItem represents a single content element (text or image) in a ToolResult.
+// ContentItem represents a single content element (text or image) in a ToolResult or PromptMessage.
 type ContentItem struct {
 	Type     string `json:"type"` // "text" or "image"
 	Text     string `json:"text,omitempty"`
@@ -139,6 +182,74 @@ type ContentItem struct {
 type ToolResult struct {
 	Content []ContentItem `json:"content"`
 	IsError bool          `json:"isError,omitempty"`
+}
+
+// Resource defines a read-only MCP resource exposed via "resources/list".
+type Resource struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	MIMEType    string `json:"mimeType,omitempty"`
+}
+
+// ResourcesListResult is returned by "resources/list".
+type ResourcesListResult struct {
+	Resources []Resource `json:"resources"`
+}
+
+// ResourceReadParams describes arguments for "resources/read".
+type ResourceReadParams struct {
+	URI string `json:"uri"`
+}
+
+// ResourceContent represents one payload returned by "resources/read".
+type ResourceContent struct {
+	URI      string `json:"uri"`
+	MIMEType string `json:"mimeType,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Blob     string `json:"blob,omitempty"`
+}
+
+// ResourceReadResult is returned by "resources/read".
+type ResourceReadResult struct {
+	Contents []ResourceContent `json:"contents"`
+}
+
+// PromptArgument describes one parameter for an MCP prompt template.
+type PromptArgument struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+}
+
+// Prompt defines a reusable operational prompt exposed via "prompts/list".
+type Prompt struct {
+	Name        string           `json:"name"`
+	Description string           `json:"description,omitempty"`
+	Arguments   []PromptArgument `json:"arguments,omitempty"`
+}
+
+// PromptsListResult is returned by "prompts/list".
+type PromptsListResult struct {
+	Prompts []Prompt `json:"prompts"`
+}
+
+// PromptGetParams describes arguments for "prompts/get".
+type PromptGetParams struct {
+	Name      string            `json:"name"`
+	Arguments map[string]string `json:"arguments,omitempty"`
+}
+
+// PromptMessage represents a single rendered message in a PromptGetResult.
+type PromptMessage struct {
+	Role    string      `json:"role"` // "user" or "assistant"
+	Content ContentItem `json:"content"`
+}
+
+// PromptGetResult is returned by "prompts/get".
+type PromptGetResult struct {
+	Description string          `json:"description,omitempty"`
+	Messages    []PromptMessage `json:"messages"`
 }
 
 // NewTextResult builds a successful ToolResult containing plain text.
