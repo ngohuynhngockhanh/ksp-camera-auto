@@ -47,10 +47,16 @@ const LOADERS = {
   maint: () => maint.load(ctx.cam()),
 };
 const loaded = new Set();
-let pendingChannel = 0;
+let pendingChannel = null;
 let previewURL = null;
 let live = null;
 let openSeq = 0;
+
+function defaultChannelForCam(cam) {
+  return cam && !cam.nvrId && Number(cam.nvrChannel) > 1
+    ? Math.max(0, Number(cam.nvrChannel) - 1)
+    : 0;
+}
 
 export function setPendingDetailChannel(ch) { pendingChannel = ch; }
 
@@ -191,13 +197,15 @@ function applyCapabilities(cam) {
 }
 
 // populateChannels fills the channel picker from the device (an NVR lists its
-// channels; a plain camera has one) and honours a pending channel request.
-async function populateChannels(cam) {
+// channels; a plain camera has one) and honours a pending channel request or
+// a virtual per-channel NVR entry's own nvrChannel.
+async function populateChannels(cam, initialCh) {
   const select = $('detail-channel');
-  select.innerHTML = '<option value="0">Kênh 1</option>';
+  const fallbackCh = Math.max(0, Number(initialCh) || 0);
+  select.innerHTML = `<option value="${fallbackCh}">Kênh ${fallbackCh + 1}</option>`;
   select.disabled = true;
   if (cam.vendor === 'seetong') {
-    pendingChannel = 0;
+    pendingChannel = null;
     return;
   }
   let chans = [];
@@ -220,17 +228,18 @@ async function populateChannels(cam) {
       return `<option value="${idx}">${label}</option>`;
     }).join('');
     select.disabled = false;
-    cam.isNvr = true;
+    if (!(Number(cam.nvrChannel) > 0)) cam.isNvr = true;
   } else if (chans.length === 1 && chans[0] && chans[0].name) {
-    select.innerHTML = `<option value="0">Kênh 1 — ${escapeHtml(chans[0].name)}</option>`;
+    select.innerHTML = `<option value="${fallbackCh}">Kênh ${fallbackCh + 1} — ${escapeHtml(chans[0].name)}</option>`;
     select.disabled = true;
   }
-  const wanted = String(pendingChannel || 0);
-  pendingChannel = 0;
-  if (wanted !== '0' && Array.from(select.options).some(o => o.value === wanted) && ctx.tile && ctx.tile.camId === cam.id) {
+  const wanted = String(fallbackCh);
+  if (Array.from(select.options).some(o => o.value === wanted) && ctx.tile && ctx.tile.camId === cam.id) {
     select.value = wanted;
-    ctx.tile = { ...ctx.tile, channel: parseInt(wanted, 10) || 0 };
-    PER_CHANNEL_TABS.forEach(t => loaded.delete(t));
+    if (ctx.tile.channel !== fallbackCh) {
+      ctx.tile = { ...ctx.tile, channel: fallbackCh };
+      PER_CHANNEL_TABS.forEach(t => loaded.delete(t));
+    }
   }
 }
 
@@ -262,11 +271,16 @@ export async function openCameraDetail(sel) {
     live?.stop();
     revokePreview();
     resetTabs();
-    ctx.tile = { camId: cam.id, camName: cam.name || cam.host, channel: 0, stream: 0 };
+    const initialCh = pendingChannel !== null ? Math.max(0, Number(pendingChannel) || 0) : defaultChannelForCam(cam);
+    pendingChannel = null;
+    ctx.tile = { camId: cam.id, camName: cam.name || cam.host, channel: initialCh, stream: 0 };
     $('detail-name').textContent = cam.name || cam.host;
-    $('detail-meta').textContent = `${cam.host}:${cam.port} · ${cam.vendor}${cam.isNvr ? ' · đầu ghi' : ''}`;
+    const chSuffix = !cam.nvrId && Number(cam.nvrChannel) > 0
+      ? ` · Kênh ${cam.nvrChannel}`
+      : (cam.isNvr ? ' · đầu ghi' : '');
+    $('detail-meta').textContent = `${cam.host}:${cam.port} · ${cam.vendor}${chSuffix}`;
     applyCapabilities(cam);
-    await populateChannels(cam);
+    await populateChannels(cam, initialCh);
     if (seq !== openSeq || !ctx.tile || ctx.tile.camId !== cam.id) return;
     loadPreview(false);
     osd.load(ctx.tile);

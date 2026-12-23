@@ -50,8 +50,8 @@ func (s *Server) handlePTZPresets(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	id := q.Get("id")
-	channel := atoiDefault(q.Get("channel"), 0)
-	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, id, atoiDefault(q.Get("timeoutSeconds"), 0))
+	reqChannel := atoiDefault(q.Get("channel"), 0)
+	cam, channel, ctx, cancel, ok := s.openDeviceCameraForChannel(w, r, id, reqChannel, atoiDefault(q.Get("timeoutSeconds"), 0))
 	if !ok {
 		return
 	}
@@ -481,7 +481,7 @@ func (s *Server) handleImouPTZExtras(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleImouPTZExtrasGet(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, q.Get("id"), atoiDefault(q.Get("timeoutSeconds"), 0))
+	cam, effChannel, ctx, cancel, ok := s.openDeviceCameraForChannel(w, r, q.Get("id"), atoiDefault(q.Get("channel"), 0), atoiDefault(q.Get("timeoutSeconds"), 0))
 	if !ok {
 		return
 	}
@@ -493,7 +493,7 @@ func (s *Server) handleImouPTZExtrasGet(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusNotImplemented, "thiết bị không hỗ trợ Imou PTZ Extras")
 		return
 	}
-	info, err := im.GetImouPTZExtras(ctx, atoiDefault(q.Get("channel"), 0))
+	info, err := im.GetImouPTZExtras(ctx, effChannel)
 	if err != nil {
 		writeIVMSCameraErr(w, err)
 		return
@@ -514,7 +514,7 @@ func (s *Server) handleImouPTZExtrasSet(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, req.ID, req.TimeoutSeconds)
+	cam, effChannel, ctx, cancel, ok := s.openDeviceCameraForChannel(w, r, req.ID, req.Channel, req.TimeoutSeconds)
 	if !ok {
 		return
 	}
@@ -526,7 +526,7 @@ func (s *Server) handleImouPTZExtrasSet(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusNotImplemented, "thiết bị không hỗ trợ Imou PTZ Extras")
 		return
 	}
-	info, err := im.SetImouPTZExtras(ctx, req.Channel, req.ImouPTZExtrasUpdate)
+	info, err := im.SetImouPTZExtras(ctx, effChannel, req.ImouPTZExtrasUpdate)
 	if err != nil {
 		writeIVMSCameraErr(w, err)
 		return

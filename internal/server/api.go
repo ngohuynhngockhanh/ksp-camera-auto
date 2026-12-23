@@ -897,6 +897,52 @@ func (s *Server) openDeviceCamera(w http.ResponseWriter, r *http.Request, id str
 	return cam, ctx, cancel, true
 }
 
+// openDeviceCameraForChannel opens a device for a channel-scoped operation
+// (PTZ, PTZ presets, Imou PTZ extras) and returns the effective 0-based channel.
+//   - Virtual per-channel NVR entries (IsNVR=false, NVRID="", NVRChannel>1) map
+//     channel=0 to NVRChannel-1 via Device.ResolveChannel.
+//   - Virtual linked entries (NVRID!="" with same host as parent NVR) route
+//     directly to the parent NVR on NVRChannel-1.
+//   - Standalone NVR-linked cameras try direct first and fall back to the parent
+//     NVR on NVRChannel-1 if direct connection fails.
+func (s *Server) openDeviceCameraForChannel(w http.ResponseWriter, r *http.Request, id string, reqChannel, timeoutSeconds int) (cam camera.Camera, effChannel int, ctx context.Context, cancel context.CancelFunc, ok bool) {
+	d, found := s.inv.Get(id)
+	if !found {
+		writeErr(w, http.StatusNotFound, "device not found")
+		return nil, 0, nil, nil, false
+	}
+	src := d
+	effChannel = d.ResolveChannel(reqChannel)
+	var fallbackNVR *config.Device
+	if d.NVRID != "" && d.NVRID != d.ID && d.NVRChannel > 0 {
+		if nvr, hasNVR := s.inv.Get(d.NVRID); hasNVR {
+			if strings.EqualFold(strings.TrimSpace(d.Host), strings.TrimSpace(nvr.Host)) {
+				src = nvr
+				effChannel = d.NVRChannel - 1
+			} else {
+				nvrCopy := nvr
+				fallbackNVR = &nvrCopy
+			}
+		}
+	}
+	to := s.reqTimeout(timeoutSeconds)
+	ctx, cancel = context.WithTimeout(r.Context(), to)
+	cam, err := openCamera(ctx, src, to)
+	if err != nil && fallbackNVR != nil {
+		if nvrCam, nvrErr := openCamera(ctx, *fallbackNVR, to); nvrErr == nil {
+			cam = nvrCam
+			effChannel = d.NVRChannel - 1
+			err = nil
+		}
+	}
+	if err != nil {
+		cancel()
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return nil, 0, nil, nil, false
+	}
+	return cam, effChannel, ctx, cancel, true
+}
+
 // nvrDeviceFrom builds an NVR config.Device from a scan/link request, defaulting
 // the port (per-vendor: Dahua's DVRIP port or Hik's ISAPI port) and carrying an
 // existing stored password when the field is blank. vendor is whatever the
@@ -1306,7 +1352,11 @@ func (s *Server) recordingSource(cam config.Device, reqChannel int) (config.Devi
 // NVR channel (so an offline camera still shows a picture).
 func (s *Server) liveSource(cam config.Device, reqChannel int) (config.Device, int) {
 	if cam.NVRID == "" {
-		return cam, reqChannel
+		return cam, cam.ResolveChannel(reqChannel)
+	}
+	if nvr, ok := s.inv.Get(cam.NVRID); ok && cam.NVRID != cam.ID && cam.NVRChannel > 0 &&
+		strings.EqualFold(strings.TrimSpace(cam.Host), strings.TrimSpace(nvr.Host)) {
+		return nvr, cam.NVRChannel - 1
 	}
 	probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	conn, err := s.dialContextForDevice(cam, 2*time.Second)(probeCtx, "tcp", cam.Addr())
@@ -2209,7 +2259,7 @@ func (s *Server) handlePTZ(w http.ResponseWriter, r *http.Request) {
 			start = true
 		}
 	}
-	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, req.ID, req.TimeoutSeconds)
+	cam, effChannel, ctx, cancel, ok := s.openDeviceCameraForChannel(w, r, req.ID, req.Channel, req.TimeoutSeconds)
 	if !ok {
 		return
 	}
@@ -2221,7 +2271,7 @@ func (s *Server) handlePTZ(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, notDahuaErr)
 		return
 	}
-	if err := ptz.PTZMove(ctx, req.Channel, req.Code, speed, start); err != nil {
+	if err := ptz.PTZMove(ctx, effChannel, req.Code, speed, start); err != nil {
 		writeIVMSCameraErr(w, err)
 		return
 	}

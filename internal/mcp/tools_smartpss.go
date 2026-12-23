@@ -396,7 +396,8 @@ func registerSmartPSSTools(r *Registry, cfg *config.Config, inv *config.Inventor
 			err := fmt.Errorf("camera %s (%s) does not support Imou PTZ extras", dev.ID, dev.Vendor)
 			return NewErrorResult(err.Error()), err
 		}
-		info, err := im.GetImouPTZExtras(callCtx, req.Channel)
+		effCh := dev.ResolveChannel(req.Channel)
+		info, err := im.GetImouPTZExtras(callCtx, effCh)
 		if err != nil {
 			return NewErrorResult("get imou ptz extras failed: " + err.Error()), err
 		}
@@ -408,7 +409,7 @@ func registerSmartPSSTools(r *Registry, cfg *config.Config, inv *config.Inventor
 		}{
 			Status:            "success",
 			ID:                dev.ID,
-			Channel:           req.Channel,
+			Channel:           effCh,
 			ImouPTZExtrasInfo: info,
 		})
 	})
@@ -458,11 +459,12 @@ func registerSmartPSSTools(r *Registry, cfg *config.Config, inv *config.Inventor
 			err := fmt.Errorf("camera %s (%s) does not support Imou PTZ extras", dev.ID, dev.Vendor)
 			return NewErrorResult(err.Error()), err
 		}
-		info, err := im.SetImouPTZExtras(callCtx, req.Channel, req.ImouPTZExtrasUpdate)
+		effCh := dev.ResolveChannel(req.Channel)
+		info, err := im.SetImouPTZExtras(callCtx, effCh, req.ImouPTZExtrasUpdate)
 		if err != nil {
 			return NewErrorResult("set imou ptz extras failed: " + err.Error()), err
 		}
-		return NewJSONResult(map[string]any{"status": "success", "id": dev.ID, "channel": req.Channel, "imouExtras": info})
+		return NewJSONResult(map[string]any{"status": "success", "id": dev.ID, "channel": effCh, "imouExtras": info})
 	})
 
 	// 9. kspcam_get_nvr_channels_live

@@ -462,13 +462,14 @@ func registerIVMSTools(r *Registry, cfg *config.Config, inv *config.Inventory) {
 			err := fmt.Errorf("camera %s (%s) does not support PTZ control", dev.ID, dev.Vendor)
 			return NewErrorResult(err.Error()), err
 		}
-		if err := ptz.PTZMove(callCtx, req.Channel, req.Code, speed, start); err != nil {
+		effCh := dev.ResolveChannel(req.Channel)
+		if err := ptz.PTZMove(callCtx, effCh, req.Code, speed, start); err != nil {
 			return NewErrorResult("ptz move failed: " + err.Error()), err
 		}
 		return NewJSONResult(map[string]any{
 			"status":  "success",
 			"id":      dev.ID,
-			"channel": req.Channel,
+			"channel": effCh,
 			"code":    req.Code,
 			"speed":   speed,
 			"start":   start,
@@ -549,13 +550,14 @@ func registerIVMSTools(r *Registry, cfg *config.Config, inv *config.Inventory) {
 			err := fmt.Errorf("camera %s (%s) does not support PTZ presets", dev.ID, dev.Vendor)
 			return NewErrorResult(err.Error()), err
 		}
-		if err := ptz.PTZMove(callCtx, req.Channel, code, req.Preset, true); err != nil {
+		effCh := dev.ResolveChannel(req.Channel)
+		if err := ptz.PTZMove(callCtx, effCh, code, req.Preset, true); err != nil {
 			return NewErrorResult("ptz preset failed: " + err.Error()), err
 		}
 		return NewJSONResult(map[string]any{
 			"status":  "success",
 			"id":      dev.ID,
-			"channel": req.Channel,
+			"channel": effCh,
 			"code":    code,
 			"preset":  req.Preset,
 		})

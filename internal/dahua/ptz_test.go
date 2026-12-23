@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestPTZControl_PresetsAndSpeedClamping(t *testing.T) {
@@ -272,4 +273,53 @@ func TestImouPTZExtras_FamB_FamA_AndStandardDahua(t *testing.T) {
 			t.Fatalf("expected context.Canceled, got %v", err)
 		}
 	})
+}
+
+func TestPTZControl_StopFallsBackWhenStopMoveSilent(t *testing.T) {
+	srv := newFakeMediaDVRIPServer(t)
+	srv.dropMethods = map[string]bool{"ptz.stopMove": true}
+
+	var mu sync.Mutex
+	var stopCh int = -1
+	var stopCode string
+	srv.customRPC = func(req mediaRPCReq) (fakeMediaRPCResult, bool) {
+		switch req.Method {
+		case "ptz.factory.instance":
+			return fakeMediaRPCResult{Result: int64(7701)}, true
+		case "ptz.destroy":
+			return fakeMediaRPCResult{Result: true}, true
+		case "ptz.stop":
+			var p struct {
+				Channel int    `json:"channel"`
+				Code    string `json:"code"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			mu.Lock()
+			stopCh = p.Channel
+			stopCode = p.Code
+			mu.Unlock()
+			return fakeMediaRPCResult{Result: true}, true
+		}
+		return fakeMediaRPCResult{}, false
+	}
+
+	c := srv.dialClient(t)
+	c.timeout = 8 * time.Second
+
+	start := time.Now()
+	if err := c.PTZControl(22, "Stop", 0, false); err != nil {
+		t.Fatalf("PTZControl(Stop) with silent ptz.stopMove failed: %v", err)
+	}
+	elapsed := time.Since(start)
+	if elapsed > 4*time.Second {
+		t.Fatalf("PTZControl(Stop) took %v, expected <= 4s (bounded ptz.stopMove probe)", elapsed)
+	}
+	if c.timeout != 8*time.Second {
+		t.Fatalf("client timeout was not restored: got %v, want 8s", c.timeout)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if stopCh != 22 || stopCode != "Up" {
+		t.Fatalf("fallback ptz.stop = (ch=%d, code=%q), want (22, \"Up\")", stopCh, stopCode)
+	}
 }

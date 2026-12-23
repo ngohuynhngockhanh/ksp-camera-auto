@@ -51,6 +51,19 @@ func cloneDevice(d Device) Device {
 // Addr returns host:port for dialling.
 func (d Device) Addr() string { return fmt.Sprintf("%s:%d", d.Host, d.Port) }
 
+// ResolveChannel maps an incoming 0-based channel index to the effective 0-based
+// channel on the device. For virtual per-channel NVR entries in inventory
+// (e.g. "192.168.1.73:37777_c23" with NVRChannel=23, NVRID="", IsNVR=false),
+// callers that omit channel (or pass legacy 0) target NVRChannel-1 instead of
+// accidentally controlling channel 0 on the NVR. Explicit non-zero channels and
+// parent NVR devices (IsNVR=true) are preserved unchanged.
+func (d Device) ResolveChannel(reqChannel int) int {
+	if reqChannel == 0 && !d.IsNVR && d.NVRID == "" && d.NVRChannel > 1 {
+		return d.NVRChannel - 1
+	}
+	return reqChannel
+}
+
 // Inventory is a concurrency-safe, file-backed set of devices.
 type Inventory struct {
 	mu      sync.RWMutex

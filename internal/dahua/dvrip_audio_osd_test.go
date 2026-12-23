@@ -45,6 +45,7 @@ type fakeMediaDVRIPServer struct {
 	rejectIndexed  bool // if true, getConfig/setConfig("Name[ch]") returns result=false
 	rejectIndexSet bool // if true, getConfig("Name[ch]") works but setConfig("Name[ch]") returns result=false
 	customRPC      func(req mediaRPCReq) (fakeMediaRPCResult, bool)
+	dropMethods    map[string]bool
 	calls          []mediaRPCReq
 }
 
@@ -173,6 +174,15 @@ func (s *fakeMediaDVRIPServer) handleConn(conn net.Conn) {
 		var req mediaRPCReq
 		if err := json.Unmarshal(bytesTrimNull(body), &req); err != nil {
 			return
+		}
+		s.mu.Lock()
+		drop := s.dropMethods[req.Method]
+		if drop {
+			s.calls = append(s.calls, req)
+		}
+		s.mu.Unlock()
+		if drop {
+			continue
 		}
 
 		res := s.dispatch(req)

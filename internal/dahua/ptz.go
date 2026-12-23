@@ -128,10 +128,20 @@ func (c *Client) PTZControl(channel int, code string, speed int, start bool) err
 	}()
 
 	if normCode == "Stop" {
-		if resp, serr := c.CallObject("ptz.stopMove", objID, nil); serr == nil && resp.ok() {
+		// Older Dahua NVRs (e.g. DH-NVR4232-HDS2, 2019 firmware) do not implement
+		// ptz.stopMove and silently drop the RPC without replying, hanging the
+		// full socket timeout. Bound the ptz.stopMove probe to <=1.5s so we fall
+		// back promptly to ptz.stop on firmware that ignores ptz.stopMove.
+		prevTimeout := c.timeout
+		if c.timeout <= 0 || c.timeout > 1500*time.Millisecond {
+			c.timeout = 1500 * time.Millisecond
+		}
+		resp, serr := c.CallObject("ptz.stopMove", objID, nil)
+		c.timeout = prevTimeout
+		if serr == nil && resp.ok() {
 			return nil
 		}
-		resp, serr := c.CallObject("ptz.stop", objID, map[string]any{
+		resp, serr = c.CallObject("ptz.stop", objID, map[string]any{
 			"channel": channel, "code": "Up", "arg1": 0, "arg2": 0, "arg3": 0,
 		})
 		if serr != nil {

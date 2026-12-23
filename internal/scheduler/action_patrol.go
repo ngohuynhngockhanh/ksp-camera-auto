@@ -187,7 +187,8 @@ func gotoPresetOnce(ctx context.Context, dev config.Device, channel, preset int,
 	if !ok {
 		return fmt.Errorf("camera %s (%s) does not support PTZ control", dev.ID, dev.Vendor)
 	}
-	if err := ptz.PTZMove(cctx, channel, "GotoPreset", preset, true); err != nil {
+	effChannel := dev.ResolveChannel(channel)
+	if err := ptz.PTZMove(cctx, effChannel, "GotoPreset", preset, true); err != nil {
 		return fmt.Errorf("camera %s GotoPreset %d failed: %w", dev.ID, preset, err)
 	}
 	return nil

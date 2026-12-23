@@ -208,12 +208,18 @@ export function openSerialQRSheet(c) {
   openSheetModal(dlg, { size: 'sm', mobileSheet: true });
 }
 
+function defaultChannelForCam(c) {
+  return c && !c.nvrId && Number(c.nvrChannel) > 1
+    ? Math.max(0, Number(c.nvrChannel) - 1)
+    : 0;
+}
+
 function sendQuickPTZ(code, start) {
   if (!quickPtzCam) return;
   const speed = parseInt(document.getElementById('quick-ptz-speed')?.value, 10) || 5;
   api.post('api/ptz', {
     id: quickPtzCam.id,
-    channel: 0,
+    channel: defaultChannelForCam(quickPtzCam),
     code,
     speed,
     start,
@@ -224,10 +230,14 @@ function sendQuickPTZ(code, start) {
 export function openQuickPtz(c) {
   quickPtzLive?.stop();
   quickPtzCam = c;
+  const ch = defaultChannelForCam(c);
   const dlg = document.getElementById('quick-ptz-dialog');
   if (!dlg) return;
   const title = document.getElementById('quick-ptz-title');
-  if (title) title.textContent = `Điều khiển PTZ nhanh — ${c.name || c.host}`;
+  if (title) {
+    const chTag = ch > 0 ? ` (Kênh ${ch + 1})` : '';
+    title.textContent = `Điều khiển PTZ nhanh — ${c.name || c.host}${chTag}`;
+  }
   const liveStart = document.getElementById('quick-ptz-live-start');
   if (liveStart) {
     const liveOk = supportsLive(c.vendor);
@@ -236,7 +246,7 @@ export function openQuickPtz(c) {
   }
   const wrap = document.getElementById('quick-ptz-img-wrap');
   if (wrap) {
-    const snapUrl = buildApiUrl('api/snapshot', { id: c.id, channel: 0, stream: 1, _r: Date.now() });
+    const snapUrl = buildApiUrl('api/snapshot', { id: c.id, channel: ch, stream: 1, _r: Date.now() });
     wrap.innerHTML = `<img src="${snapUrl}" alt="${escapeHtml(c.name || c.host)}">`;
   }
   openSheetModal(dlg, {
@@ -422,7 +432,7 @@ export function initCameraModals() {
       start: document.getElementById('quick-ptz-live-start'),
       stop: document.getElementById('quick-ptz-live-stop'),
       status: document.getElementById('quick-ptz-live-status'),
-    }, () => quickPtzCam ? { id: quickPtzCam.id, channel: 0, vendor: quickPtzCam.vendor } : null);
+    }, () => quickPtzCam ? { id: quickPtzCam.id, channel: defaultChannelForCam(quickPtzCam), vendor: quickPtzCam.vendor } : null);
 
     document.getElementById('quick-ptz-close')?.addEventListener('click', () => {
       quickPtzLive?.stop();
@@ -431,8 +441,10 @@ export function initCameraModals() {
     document.getElementById('quick-ptz-goto-detail')?.addEventListener('click', () => {
       if (!quickPtzCam) return;
       const id = quickPtzCam.id;
+      const ch = defaultChannelForCam(quickPtzCam);
       quickPtzLive?.stop();
       closeSheetModal(ptzDlg);
+      bridge().setPendingDetailChannel?.(ch);
       bridge().gotoDetail?.(id, 'ptz');
     });
 

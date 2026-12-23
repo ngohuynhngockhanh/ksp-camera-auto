@@ -497,6 +497,11 @@ func (s *Server) handlePTZPatrol(w http.ResponseWriter, r *http.Request) {
 		if devID == "" {
 			devID = strings.TrimSpace(req.DeviceAlt)
 		}
+		if devID != "" {
+			if dev, ok := s.inv.Get(devID); ok {
+				req.Channel = dev.ResolveChannel(req.Channel)
+			}
+		}
 		action := strings.ToLower(strings.TrimSpace(req.Action))
 		if action == "" {
 			if req.Schedule != nil {

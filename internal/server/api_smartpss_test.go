@@ -40,7 +40,11 @@ type fakeSrvDVRIP struct {
 	restoreCalled        bool
 	restoredTables       []string
 	lastPTZCode          string
+	lastPTZArg1          int
 	lastPTZArg2          int
+	lastPTZChannel       int
+	lastPTZInstanceCh    int
+	lastPresetsChannel   int
 	lightState           string
 	speakerState         string
 	smartTrack           bool
@@ -323,14 +327,26 @@ func (s *fakeSrvDVRIP) handleRPC(method string, object int64, params map[string]
 	case "magicBox.getUpTime":
 		return true, map[string]any{"time": float64(36000)}, nil
 	case "ptz.factory.instance":
+		if v, ok := params["channel"].(float64); ok {
+			s.lastPTZInstanceCh = int(v)
+		}
 		return float64(502), nil, nil
 	case "ptz.start":
 		s.lastPTZCode, _ = params["code"].(string)
+		if v, ok := params["channel"].(float64); ok {
+			s.lastPTZChannel = int(v)
+		}
+		if v, ok := params["arg1"].(float64); ok {
+			s.lastPTZArg1 = int(v)
+		}
 		if v, ok := params["arg2"].(float64); ok {
 			s.lastPTZArg2 = int(v)
 		}
 		return true, nil, nil
 	case "ptz.getPresets":
+		if v, ok := params["channel"].(float64); ok {
+			s.lastPresetsChannel = int(v)
+		}
 		return true, map[string]any{"presets": []any{map[string]any{"Index": float64(1), "Name": "Home", "Enable": true}}}, nil
 	case "ptz.destroy":
 		return true, nil, nil
