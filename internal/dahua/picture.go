@@ -28,22 +28,96 @@ import (
 // drift from what a given device actually exposes. Callers (the picture API
 // handler, the UI) work generically off these maps; SetPicture accepts the
 // same shape back for the fields being changed.
-func (c *Client) GetPicture(ch int) (color, options map[string]any, err error) {
-	colorTable, err := c.getTable("VideoColor")
-	if err != nil {
-		return nil, nil, err
+func (c *Client) getVideoColorChannel(ch int) (slots []any, obj map[string]any, indexed bool, err error) {
+	if ch < 0 {
+		return nil, nil, false, fmt.Errorf("channel %d out of range for VideoColor", ch)
 	}
-	colorObj, err := videoColorObj(colorTable, ch)
+	// Prefer per-channel indexed getConfig("VideoColor[ch]") so 32-ch NVRs
+	// (e.g. DH-NVR4232-HDS2) fetch only the requested channel (~10-30ms) instead
+	// of pulling every channel in one table.
+	if resp, gerr := c.Call("configManager.getConfig", map[string]any{"name": fmt.Sprintf("VideoColor[%d]", ch)}); gerr == nil && resp.ok() {
+		var p struct {
+			Table any `json:"table"`
+		}
+		if uerr := json.Unmarshal(resp.Params, &p); uerr == nil {
+			switch t := p.Table.(type) {
+			case []any:
+				if len(t) > 0 {
+					if m, ok := t[0].(map[string]any); ok {
+						return t, m, true, nil
+					}
+				}
+			case map[string]any:
+				return []any{t}, t, true, nil
+			}
+		}
+	}
+	table, err := c.getTable("VideoColor")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
+	}
+	m, err := videoColorObj(table, ch)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if arr, ok := table[ch].([]any); ok {
+		return arr, m, false, nil
+	}
+	return []any{m}, m, false, nil
+}
+
+func (c *Client) getVideoInOptionsChannel(ch int) (map[string]any, error) {
+	if ch < 0 {
+		return nil, fmt.Errorf("channel %d out of range for VideoInOptions", ch)
+	}
+	// Prefer per-channel indexed getConfig("VideoInOptions[ch]") — on busy 32-ch
+	// NVRs (e.g. DH-NVR4232-HDS2), full getConfig("VideoInOptions") fans out to
+	// all 32 remote IPCs at once and returns null for timed-out slots (causing
+	// "VideoInOptions channel N: unexpected shape"), while indexed [ch] queries
+	// only the target camera reliably (~0.7s). Retry once on transient null.
+	indexedName := fmt.Sprintf("VideoInOptions[%d]", ch)
+	for attempt := 0; attempt < 2; attempt++ {
+		if resp, gerr := c.Call("configManager.getConfig", map[string]any{"name": indexedName}); gerr == nil && resp.ok() {
+			var p struct {
+				Table any `json:"table"`
+			}
+			if uerr := json.Unmarshal(resp.Params, &p); uerr == nil {
+				switch t := p.Table.(type) {
+				case map[string]any:
+					if len(t) > 0 {
+						return t, nil
+					}
+				case []any:
+					if len(t) > 0 {
+						if m, ok := t[0].(map[string]any); ok && len(m) > 0 {
+							return m, nil
+						}
+					}
+				}
+			}
+		}
+		if attempt == 0 {
+			time.Sleep(200 * time.Millisecond)
+		}
 	}
 	optsTable, err := c.getTable("VideoInOptions")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	optsObj, err := channelObj(optsTable, "VideoInOptions", ch)
+	return channelObj(optsTable, "VideoInOptions", ch)
+}
+
+func (c *Client) GetPicture(ch int) (color, options map[string]any, err error) {
+	_, colorObj, _, err := c.getVideoColorChannel(ch)
 	if err != nil {
 		return nil, nil, err
+	}
+	optsObj, optsErr := c.getVideoInOptionsChannel(ch)
+	if optsErr != nil {
+		// On NVRs where a remote channel transiently fails VideoInOptions while
+		// VideoColor succeeded, degrade gracefully to an empty options map so
+		// basic color sliders (Brightness/Contrast/Saturation/Hue/Gamma) still load.
+		return colorObj, map[string]any{}, nil
 	}
 	return colorObj, optsObj, nil
 }
@@ -57,19 +131,37 @@ func (c *Client) GetPicture(ch int) (color, options map[string]any, err error) {
 // the same tri-state situation GOP/bitrate handle in camera.go).
 func (c *Client) SetPicture(ch int, colorChanges, optionsChanges map[string]any) (color, options map[string]any, err error) {
 	if len(colorChanges) > 0 {
-		table, err := c.getTable("VideoColor")
-		if err != nil {
-			return nil, nil, err
-		}
-		obj, err := videoColorObj(table, ch)
+		slots, obj, indexed, err := c.getVideoColorChannel(ch)
 		if err != nil {
 			return nil, nil, err
 		}
 		for k, v := range colorChanges {
 			obj[k] = v
 		}
-		if err := c.setTable("VideoColor", table); err != nil {
-			return nil, nil, err
+		wroteIndexed := false
+		if indexed {
+			if resp, serr := c.Call("configManager.setConfig", map[string]any{
+				"name":  fmt.Sprintf("VideoColor[%d]", ch),
+				"table": slots,
+			}); serr == nil && resp.ok() {
+				wroteIndexed = true
+			}
+		}
+		if !wroteIndexed {
+			table, err := c.getTable("VideoColor")
+			if err != nil {
+				return nil, nil, err
+			}
+			fullObj, err := videoColorObj(table, ch)
+			if err != nil {
+				return nil, nil, err
+			}
+			for k, v := range colorChanges {
+				fullObj[k] = v
+			}
+			if err := c.setTable("VideoColor", table); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	if len(optionsChanges) > 0 {
@@ -82,11 +174,7 @@ func (c *Client) SetPicture(ch int, colorChanges, optionsChanges map[string]any)
 			cleanOpts[k] = v
 		}
 		if len(cleanOpts) > 0 {
-			table, err := c.getTable("VideoInOptions")
-			if err != nil {
-				return nil, nil, err
-			}
-			obj, err := channelObj(table, "VideoInOptions", ch)
+			obj, err := c.getVideoInOptionsChannel(ch)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -104,7 +192,7 @@ func (c *Client) SetPicture(ch int, colorChanges, optionsChanges map[string]any)
 					}
 				}
 			}
-			if err := c.setTable("VideoInOptions", table); err != nil {
+			if err := c.setChannelTable("VideoInOptions", ch, obj); err != nil {
 				return nil, nil, err
 			}
 			if _, hasDNC := cleanOpts["DayNightColor"]; hasDNC {

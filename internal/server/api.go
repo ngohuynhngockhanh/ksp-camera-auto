@@ -1762,10 +1762,10 @@ func (s *Server) handleChannelInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	id := q.Get("id")
-	channel := atoiDefault(q.Get("channel"), 0)
+	reqChannel := atoiDefault(q.Get("channel"), 0)
 	timeoutSeconds := atoiDefault(q.Get("timeoutSeconds"), 0)
 
-	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, id, timeoutSeconds)
+	cam, channel, ctx, cancel, ok := s.openDeviceCameraForChannel(w, r, id, reqChannel, timeoutSeconds)
 	if !ok {
 		return
 	}
@@ -1809,14 +1809,14 @@ func (s *Server) handleChannelName(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, req.ID, req.TimeoutSeconds)
+	cam, effChannel, ctx, cancel, ok := s.openDeviceCameraForChannel(w, r, req.ID, req.Channel, req.TimeoutSeconds)
 	if !ok {
 		return
 	}
 	defer cancel()
 	defer cam.Close()
 
-	if err := cam.SetChannelName(ctx, req.Channel, req.Name); err != nil {
+	if err := cam.SetChannelName(ctx, effChannel, req.Name); err != nil {
 		writeIVMSCameraErr(w, err)
 		return
 	}
@@ -1836,14 +1836,14 @@ func (s *Server) handleOSD(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, req.ID, req.TimeoutSeconds)
+	cam, effChannel, ctx, cancel, ok := s.openDeviceCameraForChannel(w, r, req.ID, req.Channel, req.TimeoutSeconds)
 	if !ok {
 		return
 	}
 	defer cancel()
 	defer cam.Close()
 
-	applied, err := cam.SetOSDLines(ctx, req.Channel, req.Lines, req.Enabled)
+	applied, err := cam.SetOSDLines(ctx, effChannel, req.Lines, req.Enabled)
 	if err != nil {
 		writeIVMSCameraErr(w, err)
 		return
@@ -1876,10 +1876,10 @@ func (s *Server) handlePicture(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePictureGet(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	id := q.Get("id")
-	channel := atoiDefault(q.Get("channel"), 0)
+	reqChannel := atoiDefault(q.Get("channel"), 0)
 	timeoutSeconds := atoiDefault(q.Get("timeoutSeconds"), 0)
 
-	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, id, timeoutSeconds)
+	cam, channel, ctx, cancel, ok := s.openDeviceCameraForChannel(w, r, id, reqChannel, timeoutSeconds)
 	if !ok {
 		return
 	}
@@ -1896,7 +1896,7 @@ func (s *Server) handlePictureGet(w http.ResponseWriter, r *http.Request) {
 		writeIVMSCameraErr(w, err)
 		return
 	}
-	resp := map[string]any{"color": color, "options": options}
+	resp := map[string]any{"color": color, "options": options, "channel": channel}
 	if caps, err := ps.GetPictureCaps(ctx, channel); err == nil {
 		resp["caps"] = caps
 	} else {
@@ -1927,7 +1927,7 @@ func (s *Server) handlePictureSet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	cam, ctx, cancel, ok := s.openDeviceCamera(w, r, req.ID, req.TimeoutSeconds)
+	cam, effChannel, ctx, cancel, ok := s.openDeviceCameraForChannel(w, r, req.ID, req.Channel, req.TimeoutSeconds)
 	if !ok {
 		return
 	}
@@ -1939,12 +1939,12 @@ func (s *Server) handlePictureSet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, notDahuaErr)
 		return
 	}
-	color, options, err := ps.SetPicture(ctx, req.Channel, req.Color, req.Options)
+	color, options, err := ps.SetPicture(ctx, effChannel, req.Color, req.Options)
 	if err != nil {
 		writeIVMSCameraErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "color": color, "options": options})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": effChannel, "color": color, "options": options})
 }
 
 // handleNetwork handles GET /api/network?id=&timeoutSeconds= (read the

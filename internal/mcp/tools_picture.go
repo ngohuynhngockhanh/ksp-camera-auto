@@ -78,7 +78,8 @@ func registerPictureTools(r *Registry, cfg *config.Config, inv *config.Inventory
 			return NewErrorResult(fmt.Sprintf("camera %s (%s) does not support picture settings", req.ID, dev.Vendor)), fmt.Errorf("picture settings unsupported")
 		}
 
-		color, options, err := ps.GetPicture(callCtx, req.Channel)
+		effCh := dev.ResolveChannel(req.Channel)
+		color, options, err := ps.GetPicture(callCtx, effCh)
 		if err != nil {
 			return NewErrorResult(fmt.Sprintf("get picture failed: %v", err)), err
 		}
@@ -86,11 +87,11 @@ func registerPictureTools(r *Registry, cfg *config.Config, inv *config.Inventory
 		out := map[string]any{
 			"status":  "success",
 			"id":      req.ID,
-			"channel": req.Channel,
+			"channel": effCh,
 			"color":   color,
 			"options": options,
 		}
-		if caps, cerr := ps.GetPictureCaps(callCtx, req.Channel); cerr == nil {
+		if caps, cerr := ps.GetPictureCaps(callCtx, effCh); cerr == nil {
 			out["caps"] = caps
 		} else {
 			out["capsError"] = cerr.Error()
@@ -182,7 +183,8 @@ func registerPictureTools(r *Registry, cfg *config.Config, inv *config.Inventory
 			return NewErrorResult(fmt.Sprintf("camera %s (%s) does not support picture settings", req.ID, dev.Vendor)), fmt.Errorf("picture settings unsupported")
 		}
 
-		color, options, err := ps.SetPicture(callCtx, req.Channel, req.Color, req.Options)
+		effCh := dev.ResolveChannel(req.Channel)
+		color, options, err := ps.SetPicture(callCtx, effCh, req.Color, req.Options)
 		if err != nil {
 			return NewErrorResult(fmt.Sprintf("set picture failed: %v", err)), err
 		}
@@ -190,7 +192,7 @@ func registerPictureTools(r *Registry, cfg *config.Config, inv *config.Inventory
 		return NewJSONResult(map[string]any{
 			"status":  "success",
 			"id":      req.ID,
-			"channel": req.Channel,
+			"channel": effCh,
 			"config":  req.Config,
 			"color":   color,
 			"options": options,
